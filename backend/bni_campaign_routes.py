@@ -500,6 +500,89 @@ async def test_settings(request: Request):
     return data
 
 
+class WabaDiscover(BaseModel):
+    business_id: str
+
+
+def _meta_err_fields(resp_json: dict) -> dict:
+    err = (resp_json or {}).get("error") or {}
+    return {
+        "code": err.get("code"),
+        "subcode": err.get("error_subcode"),
+        "type": err.get("type"),
+        "fbtrace_id": err.get("fbtrace_id"),
+        "message": err.get("error_user_msg") or err.get("message") or "Unknown error from Meta",
+    }
+
+
+@bni_campaign_router.post("/settings/discover-waba")
+async def discover_waba(payload: WabaDiscover, request: Request):
+    """Read-only: with the saved token, list the WABAs of a Business portfolio,
+    find which one holds the saved Phone Number ID, and test /message_templates
+    on it. Every Graph call is reported with Meta's code, subcode and
+    fbtrace_id so a mismatch between the saved WABA ID and the real one shows."""
+    from server import get_current_user, db
+    await get_current_user(request)
+    s = await _get_settings(db)
+    _require_configured(s)
+    business_id = re.sub(r"\D", "", payload.business_id or "")
+    if not business_id:
+        raise HTTPException(status_code=400, detail="Enter the Business portfolio ID (digits only)")
+
+    steps = []
+
+    async def call(client, path, params):
+        resp = await client.get(_graph(s, path), params=params, headers=_auth(s))
+        data = resp.json() if resp.content else {}
+        ok = resp.status_code == 200
+        steps.append({
+            "call": f"GET {s['api_version']}/{path}",
+            "ok": ok,
+            "count": len(data.get("data") or []) if ok else None,
+            "error": None if ok else _meta_err_fields(data),
+        })
+        return data if ok else None
+
+    wabas = {}
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        for edge, source in (("owned_whatsapp_business_accounts", "owned"), ("client_whatsapp_business_accounts", "shared with you")):
+            data = await call(client, f"{business_id}/{edge}", {"fields": "id,name", "limit": 100})
+            for w in (data or {}).get("data") or []:
+                wabas.setdefault(w["id"], {"id": w["id"], "name": w.get("name", ""), "source": source})
+        if s.get("waba_id") and s["waba_id"] not in wabas:
+            wabas[s["waba_id"]] = {"id": s["waba_id"], "name": "", "source": "saved in Setup (not returned by the portfolio)"}
+
+        for w in wabas.values():
+            data = await call(client, f"{w['id']}/phone_numbers", {"fields": "id,display_phone_number,verified_name"})
+            numbers = (data or {}).get("data") or []
+            w["phone_numbers"] = [
+                {"id": n.get("id"), "display": n.get("display_phone_number"), "name": n.get("verified_name")} for n in numbers
+            ]
+            w["has_saved_phone"] = s["phone_number_id"] in {n.get("id") for n in numbers}
+            w["is_saved_waba"] = w["id"] == s.get("waba_id")
+            if w["has_saved_phone"] or w["is_saved_waba"]:
+                data = await call(client, f"{w['id']}/message_templates", {"fields": "name,status,language", "limit": 5})
+                w["templates_ok"] = data is not None
+                w["templates"] = [
+                    {"name": t.get("name"), "status": t.get("status"), "language": t.get("language")}
+                    for t in (data or {}).get("data") or []
+                ]
+                w["templates_error"] = None if data is not None else steps[-1]["error"]
+        token_check = (await _token_diagnosis(client, s)).replace(" Token check → ", "").strip()
+
+    match = next((w["id"] for w in wabas.values() if w.get("has_saved_phone")), None)
+    return {
+        "business_id": business_id,
+        "api_version": s["api_version"],
+        "phone_number_id": s["phone_number_id"],
+        "saved_waba_id": s.get("waba_id", ""),
+        "matching_waba_id": match,
+        "wabas": list(wabas.values()),
+        "steps": steps,
+        "token_check": token_check,
+    }
+
+
 # ============================ templates ============================
 
 def _parse_template(t: dict) -> dict:

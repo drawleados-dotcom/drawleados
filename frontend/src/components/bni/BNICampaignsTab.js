@@ -1072,6 +1072,9 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
   const [syncing, setSyncing] = useState(false);
   const [showGuide, setShowGuide] = useState(!settings?.configured);
   const [showNewTemplate, setShowNewTemplate] = useState(false);
+  const [businessId, setBusinessId] = useState('');
+  const [discovering, setDiscovering] = useState(false);
+  const [discovery, setDiscovery] = useState(null);
 
   useEffect(() => {
     if (!settings) return;
@@ -1123,7 +1126,29 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
       setSyncing(false);
     }
   };
+  const discoverWaba = async () => {
+    setDiscovering(true);
+    setDiscovery(null);
+    try {
+      setDiscovery((await api.post('/bni/campaigns/settings/discover-waba', { business_id: businessId })).data);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'WABA lookup failed', { duration: 30000 });
+    } finally {
+      setDiscovering(false);
+    }
+  };
+  const applyWaba = async (id) => {
+    try {
+      await api.put('/bni/campaigns/settings', { waba_id: id });
+      toast.success(`WABA ID set to ${id}`);
+      reloadSettings();
+      setDiscovery(null);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to save WABA ID');
+    }
+  };
   const copy = async (v) => { try { await navigator.clipboard.writeText(v); toast.success('Copied'); } catch (e) { toast.error('Copy failed'); } };
+  const errText = (er) => er && `code ${er.code}${er.subcode ? `, subcode ${er.subcode}` : ''}${er.fbtrace_id ? `, fbtrace_id ${er.fbtrace_id}` : ''} — ${er.message}`;
   const verifyToken = form.verify_token;
 
   const field = (label, key, props = {}) => (
@@ -1221,6 +1246,66 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
             {testResult.waba_ok && <> · WABA ID: <b className="text-[#22c55e]">OK</b></>}
           </div>
         )}
+
+        <div className={`border-t ${borderColor} pt-3 space-y-2`}>
+          <p className={`text-sm font-medium ${textPrimary}`}>Find the right WABA ID</p>
+          <p className={`text-xs ${textSecondary}`}>
+            Lists the WhatsApp accounts of your Business portfolio with the saved token, finds the one that holds Phone Number ID {settings.phone_number_id || '—'}, and tests its templates. Portfolio ID: Business Settings → Business info (or the <code>business_id=</code> in the business.facebook.com URL).
+          </p>
+          <div className="flex gap-2 flex-wrap">
+            <Input
+              value={businessId}
+              onChange={(e) => setBusinessId(e.target.value)}
+              placeholder="Business portfolio ID"
+              className={`max-w-xs ${bgSecondary} border ${borderColor} ${textPrimary}`}
+              data-testid="bni-wa-business-id"
+            />
+            <Button variant="outline" onClick={discoverWaba} disabled={discovering || !businessId.trim() || !settings.configured}>
+              {discovering ? 'Checking…' : 'Find WABA'}
+            </Button>
+          </div>
+          {discovery && (
+            <div className={`text-sm rounded-lg p-3 space-y-3 ${bgSecondary} ${textPrimary}`} data-testid="bni-wa-discovery">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p>
+                  {discovery.matching_waba_id
+                    ? <>Phone Number ID is in WABA <b className="font-mono">{discovery.matching_waba_id}</b>{discovery.matching_waba_id === discovery.saved_waba_id ? ' (the saved one)' : <> — saved WABA ID is <span className="font-mono">{discovery.saved_waba_id || 'empty'}</span></>}</>
+                    : <span className="text-[#ef4444]">No WABA in this portfolio holds Phone Number ID {discovery.phone_number_id}.</span>}
+                </p>
+                <Button size="sm" variant="ghost" onClick={() => copy(JSON.stringify(discovery, null, 2))}><Copy className="h-3.5 w-3.5 mr-1" /> Copy report</Button>
+              </div>
+              {discovery.wabas.map(w => (
+                <div key={w.id} className={`rounded border ${borderColor} p-2 space-y-1`}>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p><b className="font-mono">{w.id}</b> {w.name && <>· {w.name}</>} <span className={textSecondary}>· {w.source}</span></p>
+                    {w.has_saved_phone && w.templates_ok && !w.is_saved_waba && (
+                      <Button size="sm" onClick={() => applyWaba(w.id)} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white">Use this WABA ID</Button>
+                    )}
+                  </div>
+                  <p className={`text-xs ${textSecondary}`}>
+                    Numbers: {(w.phone_numbers || []).map(n => `${n.display} (ID ${n.id})`).join(', ') || 'none / not readable'}
+                    {w.has_saved_phone && <b className="text-[#22c55e]"> · has your Phone Number ID</b>}
+                  </p>
+                  {'templates_ok' in w && (
+                    <p className={`text-xs ${w.templates_ok ? 'text-[#22c55e]' : 'text-[#ef4444]'}`}>
+                      /message_templates: {w.templates_ok
+                        ? `OK — ${w.templates.map(t => `${t.name} (${t.status})`).join(', ') || 'no templates'}`
+                        : `FAILED — ${errText(w.templates_error)}`}
+                    </p>
+                  )}
+                </div>
+              ))}
+              <div className="text-xs space-y-0.5">
+                {discovery.steps.map((st, i) => (
+                  <p key={i} className={st.ok ? textSecondary : 'text-[#ef4444]'}>
+                    {st.ok ? '✓' : '✗'} {st.call}{st.ok ? ` — ${st.count} result(s)` : ` — ${errText(st.error)}`}
+                  </p>
+                ))}
+              </div>
+              {discovery.token_check && <p className={`text-xs ${textSecondary}`}>Token: {discovery.token_check}</p>}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Templates */}
