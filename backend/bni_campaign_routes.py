@@ -285,16 +285,26 @@ def _meta_error(resp_json: dict) -> str:
     return f"{base} (code {code}{', ' + ids if ids else ''}){reason}" if code else base
 
 
+async def _debug_token(client, s: dict) -> dict:
+    try:
+        r = await client.get(_graph(s, "debug_token"), params={"input_token": s["access_token"]}, headers=_auth(s))
+        return (r.json() if r.content else {}).get("data") or {}
+    except Exception:
+        return {}
+
+
+def _granted_targets(d: dict) -> Dict[str, List[str]]:
+    """scope -> asset IDs the token is limited to (WABA IDs for the two
+    WhatsApp scopes). A scope missing here applies to every assigned asset."""
+    return {g["scope"]: g.get("target_ids") or [] for g in d.get("granular_scopes") or [] if g.get("scope")}
+
+
 async def _token_diagnosis(client, s: dict) -> str:
     """Ask Meta what the saved token can do — whether it carries
     whatsapp_business_management (needed to read/create templates; sending
-    only needs whatsapp_business_messaging) and which WABAs it is assigned to.
+    only needs whatsapp_business_messaging) and which WABAs each scope covers.
     Best effort: returns "" if Meta won't say."""
-    try:
-        r = await client.get(_graph(s, "debug_token"), params={"input_token": s["access_token"]}, headers=_auth(s))
-        d = (r.json() if r.content else {}).get("data") or {}
-    except Exception:
-        return ""
+    d = await _debug_token(client, s)
     if not d:
         return ""
     scopes = d.get("scopes") or []
@@ -303,15 +313,14 @@ async def _token_diagnosis(client, s: dict) -> str:
         f"Token: {d.get('type') or 'unknown type'}, {'valid' if d.get('is_valid') else 'NOT valid'}",
         f"whatsapp_business_management permission: {'yes' if has_mgmt else 'NO — template sync/create needs it'}",
     ]
-    for g in d.get("granular_scopes") or []:
-        if g.get("scope") == "whatsapp_business_management":
-            targets = g.get("target_ids")
-            if targets:
-                assigned = s.get("waba_id") in targets
-                parts.append(
-                    f"WABAs this token can manage: {', '.join(targets)}"
-                    + ("" if assigned else f" — {s.get('waba_id')} is NOT one of them (assign it to the system user)")
-                )
+    targets = _granted_targets(d)
+    if "business_management" not in scopes:
+        parts.append("business_management permission: no (portfolio WABA listing may come back empty)")
+    for scope, label in (("whatsapp_business_messaging", "can message for"), ("whatsapp_business_management", "can manage templates for")):
+        ids = targets.get(scope)
+        if ids:
+            note = "" if s.get("waba_id") in ids else f" — saved WABA {s.get('waba_id')} is NOT one of them"
+            parts.append(f"WABAs this token {label}: {', '.join(ids)}{note}")
     return " Token check → " + "; ".join(parts) + "."
 
 
@@ -549,8 +558,14 @@ async def discover_waba(payload: WabaDiscover, request: Request):
             data = await call(client, f"{business_id}/{edge}", {"fields": "id,name", "limit": 100})
             for w in (data or {}).get("data") or []:
                 wabas.setdefault(w["id"], {"id": w["id"], "name": w.get("name", ""), "source": source})
+        # The token's own grants name the WABAs it was given — this finds the
+        # production WABA even when the portfolio listing comes back empty.
+        token_targets = _granted_targets(await _debug_token(client, s))
+        for scope, label in (("whatsapp_business_messaging", "token: messaging access"), ("whatsapp_business_management", "token: template access")):
+            for wid in token_targets.get(scope, []):
+                wabas.setdefault(wid, {"id": wid, "name": "", "source": label})
         if s.get("waba_id") and s["waba_id"] not in wabas:
-            wabas[s["waba_id"]] = {"id": s["waba_id"], "name": "", "source": "saved in Setup (not returned by the portfolio)"}
+            wabas[s["waba_id"]] = {"id": s["waba_id"], "name": "", "source": "saved in Setup (not returned by the portfolio or token)"}
 
         for w in wabas.values():
             data = await call(client, f"{w['id']}/phone_numbers", {"fields": "id,display_phone_number,verified_name"})
