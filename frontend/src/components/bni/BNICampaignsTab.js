@@ -1106,7 +1106,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
       setTestResult((await api.post('/bni/campaigns/settings/test')).data);
       toast.success('Connected to WhatsApp');
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Connection test failed');
+      toast.error(e.response?.data?.detail || 'Connection test failed', { duration: 30000 });
     } finally {
       setTesting(false);
     }
@@ -1118,7 +1118,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
       toast.success(`Synced ${res.data.total} templates · ${res.data.approved} approved`);
       reloadTemplates();
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Failed to sync templates');
+      toast.error(e.response?.data?.detail || 'Failed to sync templates', { duration: 30000 });
     } finally {
       setSyncing(false);
     }

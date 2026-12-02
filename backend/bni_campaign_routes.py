@@ -278,7 +278,41 @@ def _meta_error(resp_json: dict) -> str:
     )
     base = friendly or meta_reason or "Unknown error from Meta"
     reason = f" Meta says: {meta_reason}" if friendly and meta_reason else ""
-    return f"{base} (code {code}){reason}" if code else base
+    # Subcode + fbtrace_id are what Meta support / the error-code docs need.
+    ids = ", ".join(
+        f"{label} {err[key]}" for key, label in (("error_subcode", "subcode"), ("fbtrace_id", "fbtrace_id")) if err.get(key)
+    )
+    return f"{base} (code {code}{', ' + ids if ids else ''}){reason}" if code else base
+
+
+async def _token_diagnosis(client, s: dict) -> str:
+    """Ask Meta what the saved token can do — whether it carries
+    whatsapp_business_management (needed to read/create templates; sending
+    only needs whatsapp_business_messaging) and which WABAs it is assigned to.
+    Best effort: returns "" if Meta won't say."""
+    try:
+        r = await client.get(_graph(s, "debug_token"), params={"input_token": s["access_token"]}, headers=_auth(s))
+        d = (r.json() if r.content else {}).get("data") or {}
+    except Exception:
+        return ""
+    if not d:
+        return ""
+    scopes = d.get("scopes") or []
+    has_mgmt = "whatsapp_business_management" in scopes
+    parts = [
+        f"Token: {d.get('type') or 'unknown type'}, {'valid' if d.get('is_valid') else 'NOT valid'}",
+        f"whatsapp_business_management permission: {'yes' if has_mgmt else 'NO — template sync/create needs it'}",
+    ]
+    for g in d.get("granular_scopes") or []:
+        if g.get("scope") == "whatsapp_business_management":
+            targets = g.get("target_ids")
+            if targets:
+                assigned = s.get("waba_id") in targets
+                parts.append(
+                    f"WABAs this token can manage: {', '.join(targets)}"
+                    + ("" if assigned else f" — {s.get('waba_id')} is NOT one of them (assign it to the system user)")
+                )
+    return " Token check → " + "; ".join(parts) + "."
 
 
 def _now():
@@ -429,6 +463,21 @@ async def test_settings(request: Request):
             )
             if waba_id == s["phone_number_id"]:
                 raise HTTPException(status_code=400, detail=f"WABA ID is the same as the Phone Number ID. {wrong_id_hint}")
+            # Same request Sync templates makes, so a pass here means Sync works.
+            tresp = await client.get(
+                _graph(s, f"{waba_id}/message_templates"),
+                params={"fields": "name,status", "limit": 1},
+                headers=_auth(s),
+            )
+            tdata = tresp.json() if tresp.content else {}
+            if tresp.status_code != 200:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Phone number works, but GET {s['api_version']}/{waba_id}/message_templates failed: "
+                        f"{_meta_error(tdata)}{await _token_diagnosis(client, s)}"
+                    ),
+                )
             wresp = await client.get(
                 _graph(s, f"{waba_id}/phone_numbers"),
                 params={"fields": "id,display_phone_number"},
@@ -513,7 +562,13 @@ async def sync_templates(request: Request):
             resp = await client.get(url, params=params, headers=_auth(s))
             data = resp.json() if resp.content else {}
             if resp.status_code != 200:
-                raise HTTPException(status_code=400, detail=_meta_error(data))
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"GET {s['api_version']}/{s['waba_id']}/message_templates failed: "
+                        f"{_meta_error(data)}{await _token_diagnosis(client, s)}"
+                    ),
+                )
             fetched.extend(data.get("data") or [])
             url = (data.get("paging") or {}).get("next")
             params = None  # the `next` URL already carries them
