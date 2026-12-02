@@ -50,6 +50,7 @@ import BNIOutreachPage from './pages/BNIOutreachPage';
 import AutomationPage from './pages/AutomationPage';
 import LinkedInPartnershipPage from './pages/LinkedInPartnershipPage';
 import LinkedInConnectionsPage from './pages/LinkedInConnectionsPage';
+import LegalPage from './pages/LegalPage';
 import './App.css';
 
 // "/" and any unmatched route both land here — same landingPathFor() as
@@ -80,6 +81,8 @@ function AppRouter() {
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/privacy-policy" element={<LegalPage kind="privacy" />} />
+      <Route path="/terms-and-conditions" element={<LegalPage kind="terms" />} />
       <Route path="/admin" element={<AdminSignupPage />} />
       {/* Client Portal — separate auth from staff accounts, no ProtectedRoute */}
       <Route path="/client-portal/:projectId" element={<ClientPortalLoginPage />} />

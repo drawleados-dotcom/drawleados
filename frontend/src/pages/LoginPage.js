@@ -225,6 +225,11 @@ export default function LoginPage() {
             </form>
           )}
         </div>
+        <p className="mt-5 text-center text-xs text-[#71717a]" data-testid="login-legal-links">
+          <Link to="/privacy-policy" className="hover:text-[#a1a1aa] transition-colors">Privacy Policy</Link>
+          <span className="mx-2">·</span>
+          <Link to="/terms-and-conditions" className="hover:text-[#a1a1aa] transition-colors">Terms &amp; Conditions</Link>
+        </p>
       </div>
     </div>
   );
