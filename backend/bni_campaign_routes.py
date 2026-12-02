@@ -267,10 +267,18 @@ def verify_signature(app_secret: str, body: bytes, header: str) -> bool:
 def _meta_error(resp_json: dict) -> str:
     err = (resp_json or {}).get("error") or {}
     code = err.get("code")
-    details = (err.get("error_data") or {}).get("details") or ""
     friendly = _META_ERRORS.get(code)
-    base = friendly or err.get("message") or "Unknown error from Meta"
-    return f"{base} (code {code}){' — ' + details if details and not friendly else ''}" if code else base
+    # Meta's own explanation names the bad field (e.g. which parameter is
+    # invalid), so it's always shown — the friendly hint alone hides it.
+    meta_reason = (
+        err.get("error_user_msg")
+        or (err.get("error_data") or {}).get("details")
+        or err.get("message")
+        or ""
+    )
+    base = friendly or meta_reason or "Unknown error from Meta"
+    reason = f" Meta says: {meta_reason}" if friendly and meta_reason else ""
+    return f"{base} (code {code}){reason}" if code else base
 
 
 def _now():
@@ -395,7 +403,10 @@ async def update_settings(payload: SettingsUpdate, request: Request):
 @bni_campaign_router.post("/settings/test")
 async def test_settings(request: Request):
     """Ask Meta about the configured number — proves the token + Phone Number
-    ID work and shows the number's quality rating and messaging tier."""
+    ID work and shows the number's quality rating and messaging tier. When a
+    WABA ID is set, also checks it is a WhatsApp Business Account the token can
+    read and that the phone number belongs to it — templates are created on the
+    WABA, so a wrong WABA ID only shows up as a vague error at submit time."""
     from server import get_current_user, db
     await get_current_user(request)
     s = await _get_settings(db)
@@ -406,9 +417,37 @@ async def test_settings(request: Request):
             params={"fields": "display_phone_number,verified_name,quality_rating,messaging_limit_tier,code_verification_status"},
             headers=_auth(s),
         )
-    data = resp.json() if resp.content else {}
-    if resp.status_code != 200:
-        raise HTTPException(status_code=400, detail=_meta_error(data))
+        data = resp.json() if resp.content else {}
+        if resp.status_code != 200:
+            raise HTTPException(status_code=400, detail=_meta_error(data))
+
+        waba_id = s.get("waba_id")
+        if waba_id:
+            wrong_id_hint = (
+                "Use the WhatsApp Business Account ID shown in Meta → WhatsApp → API Setup "
+                "(not the App ID, Business portfolio ID or Phone Number ID)."
+            )
+            if waba_id == s["phone_number_id"]:
+                raise HTTPException(status_code=400, detail=f"WABA ID is the same as the Phone Number ID. {wrong_id_hint}")
+            wresp = await client.get(
+                _graph(s, f"{waba_id}/phone_numbers"),
+                params={"fields": "id,display_phone_number"},
+                headers=_auth(s),
+            )
+            wdata = wresp.json() if wresp.content else {}
+            if wresp.status_code != 200:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Phone number works, but WABA ID {waba_id} can't be used: {_meta_error(wdata)} {wrong_id_hint}",
+                )
+            numbers = wdata.get("data") or []
+            if s["phone_number_id"] not in {n.get("id") for n in numbers}:
+                listed = ", ".join(f"{n.get('display_phone_number')} (ID {n.get('id')})" for n in numbers) or "none"
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Phone Number ID {s['phone_number_id']} isn't in WABA {waba_id}. Numbers in that WABA: {listed}.",
+                )
+            data["waba_ok"] = True
     return data
 
 

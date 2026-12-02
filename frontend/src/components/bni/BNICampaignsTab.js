@@ -1218,6 +1218,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
           <div className={`text-sm rounded-lg p-3 ${bgSecondary} ${textPrimary}`}>
             {testResult.display_phone_number} · {testResult.verified_name} · Quality: <b>{testResult.quality_rating || '—'}</b>
             {testResult.messaging_limit_tier && <> · Tier: <b>{testResult.messaging_limit_tier}</b></>}
+            {testResult.waba_ok && <> · WABA ID: <b className="text-[#22c55e]">OK</b></>}
           </div>
         )}
       </div>
