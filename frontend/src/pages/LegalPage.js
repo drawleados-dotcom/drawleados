@@ -90,7 +90,7 @@ const PRIVACY_SECTIONS = [
   {
     title: 'Your choices and rights',
     body: [
-      `You can view much of your own information in your profile, disconnect connected services at any time, and turn off push notifications in your browser. To request access to, correction of or deletion of your personal information, or to raise a privacy concern, email ${CONTACT_EMAIL}. Some records cannot be deleted while we are legally required to keep them. These rights apply under India's Digital Personal Data Protection Act, 2023 and other applicable law.`,
+      `You can view much of your own information in your profile, disconnect connected services at any time, and turn off push notifications in your browser. To request access to, correction of or deletion of your personal information, or to raise a privacy concern, email ${CONTACT_EMAIL}; deletion steps are at os.drawlead.com/data-deletion. Some records cannot be deleted while we are legally required to keep them. These rights apply under India's Digital Personal Data Protection Act, 2023 and other applicable law.`,
     ],
   },
   {
@@ -190,8 +190,47 @@ const TERMS_SECTIONS = [
   },
 ];
 
+const DELETION_SECTIONS = [
+  {
+    title: 'How to request deletion',
+    body: [
+      `To delete the personal data ${PRODUCT} holds about you, email ${CONTACT_EMAIL} from the email address linked to your account, with the subject "Data deletion request". Include your full name and, if you are a client, your company name. If you cannot use that address, tell us in the email and we will verify your identity another way.`,
+      'We confirm receipt, verify the request, and complete the deletion within 30 days, then email you to confirm what was deleted.',
+    ],
+  },
+  {
+    title: 'What we delete',
+    list: [
+      'Your account and profile details, and your sign-in and two-factor authentication data.',
+      'Access tokens and data imported from services you connected, such as Google, Facebook / Meta, LinkedIn or Notion.',
+      'Push-notification subscriptions, and other personal data not covered by the next section.',
+    ],
+  },
+  {
+    title: 'What we may need to keep',
+    body: [
+      'Some records must be kept by law even after a deletion request, such as payroll, payslip, tax, invoice and statutory employment records. These are kept only for as long as the law requires, are not used for any other purpose, and are deleted once that period ends. Business records you created for clients may be kept with your personal details removed.',
+    ],
+  },
+  {
+    title: 'Remove access from connected apps',
+    body: ['You can also stop sharing data with us straight away from the other service:'],
+    list: [
+      'Facebook: Settings & privacy → Settings → Apps and websites → remove Drawlead OS.',
+      'Google: myaccount.google.com/permissions → Drawlead OS → Remove access.',
+      'LinkedIn: Settings → Data privacy → Permitted services → remove Drawlead OS.',
+    ],
+    after: 'Removing access stops new data reaching us. To also delete what was already imported, send the email request above.',
+  },
+  {
+    title: 'Contact',
+    body: [`${COMPANY}, ${ADDRESS}. Email: ${CONTACT_EMAIL}.`],
+  },
+];
+
 const PAGES = {
   privacy: { title: 'Privacy Policy', sections: PRIVACY_SECTIONS, other: { to: '/terms-and-conditions', label: 'Terms & Conditions' } },
+  deletion: { title: 'User Data Deletion', sections: DELETION_SECTIONS, other: { to: '/privacy-policy', label: 'Privacy Policy' } },
   terms: { title: 'Terms & Conditions', sections: TERMS_SECTIONS, other: { to: '/privacy-policy', label: 'Privacy Policy' } },
 };
 

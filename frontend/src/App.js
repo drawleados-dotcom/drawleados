@@ -83,6 +83,7 @@ function AppRouter() {
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
       <Route path="/privacy-policy" element={<LegalPage kind="privacy" />} />
       <Route path="/terms-and-conditions" element={<LegalPage kind="terms" />} />
+      <Route path="/data-deletion" element={<LegalPage kind="deletion" />} />
       <Route path="/admin" element={<AdminSignupPage />} />
       {/* Client Portal — separate auth from staff accounts, no ProtectedRoute */}
       <Route path="/client-portal/:projectId" element={<ClientPortalLoginPage />} />
