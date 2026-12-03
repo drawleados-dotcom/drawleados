@@ -1075,6 +1075,8 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
   const [businessId, setBusinessId] = useState('');
   const [discovering, setDiscovering] = useState(false);
   const [discovery, setDiscovery] = useState(null);
+  const [tokenChecking, setTokenChecking] = useState(false);
+  const [tokenCheck, setTokenCheck] = useState(null);
 
   useEffect(() => {
     if (!settings) return;
@@ -1135,6 +1137,17 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
       toast.error(e.response?.data?.detail || 'WABA lookup failed', { duration: 30000 });
     } finally {
       setDiscovering(false);
+    }
+  };
+  const runTokenCheck = async () => {
+    setTokenChecking(true);
+    setTokenCheck(null);
+    try {
+      setTokenCheck((await api.post('/bni/campaigns/settings/token-check')).data);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Token check failed', { duration: 30000 });
+    } finally {
+      setTokenChecking(false);
     }
   };
   const applyWaba = async (id) => {
@@ -1246,6 +1259,38 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
             {testResult.waba_ok && <> · WABA ID: <b className="text-[#22c55e]">OK</b></>}
           </div>
         )}
+
+        <div className={`border-t ${borderColor} pt-3 space-y-2`}>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <p className={`text-sm font-medium ${textPrimary}`}>Saved token check</p>
+            <Button variant="outline" size="sm" onClick={runTokenCheck} disabled={tokenChecking || !settings.configured} data-testid="bni-wa-token-check">
+              {tokenChecking ? 'Checking…' : 'Check saved token (v27.0)'}
+            </Button>
+          </div>
+          {tokenCheck && (
+            <div className={`text-xs rounded-lg p-3 space-y-1 ${bgSecondary} ${textPrimary}`} data-testid="bni-wa-token-check-result">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className={tokenCheck.ok ? 'text-[#22c55e]' : 'text-[#ef4444]'}>
+                  <b>{tokenCheck.call}</b> → {tokenCheck.ok
+                    ? `OK (${tokenCheck.templates.map(t => `${t.name} ${t.status}`).join(', ') || 'no templates'})`
+                    : `FAILED — ${errText(tokenCheck.error)}`}
+                </p>
+                <Button size="sm" variant="ghost" onClick={() => copy(JSON.stringify(tokenCheck, null, 2))}><Copy className="h-3.5 w-3.5 mr-1" /> Copy</Button>
+              </div>
+              <p className={textSecondary}>
+                Header: <span className="font-mono">{tokenCheck.token.authorization_header}</span> · Bearer prefixes: {tokenCheck.token.bearer_prefix_count}
+                {' '}· Source: {tokenCheck.token.source} · Length saved/used: {tokenCheck.token.length_saved}/{tokenCheck.token.length_used}
+                {' '}· Whitespace: {tokenCheck.token.leading_or_trailing_whitespace || tokenCheck.token.inner_whitespace_or_newlines ? 'found (removed)' : 'none'}
+                {tokenCheck.token.had_bearer_prefix && ' · Saved token had a "Bearer" prefix (removed)'}
+              </p>
+              <p className={textSecondary}>
+                Token belongs to: {tokenCheck.token_owner.type || '—'} · app {tokenCheck.token_owner.app_name || '—'} ({tokenCheck.token_owner.app_id || '—'})
+                {tokenCheck.token_owner.user_id && <> · user/system user ID {tokenCheck.token_owner.user_id}</>}
+                {' '}· scopes: {tokenCheck.token_owner.scopes.join(', ') || '—'}
+              </p>
+            </div>
+          )}
+        </div>
 
         <div className={`border-t ${borderColor} pt-3 space-y-2`}>
           <p className={`text-sm font-medium ${textPrimary}`}>Find the right WABA ID</p>

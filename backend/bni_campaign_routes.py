@@ -287,7 +287,7 @@ def _meta_error(resp_json: dict) -> str:
 
 async def _debug_token(client, s: dict) -> dict:
     try:
-        r = await client.get(_graph(s, "debug_token"), params={"input_token": s["access_token"]}, headers=_auth(s))
+        r = await client.get(_graph(s, "debug_token"), params={"input_token": _clean_token(s["access_token"])}, headers=_auth(s))
         return (r.json() if r.content else {}).get("data") or {}
     except Exception:
         return {}
@@ -364,8 +364,15 @@ def _graph(s: dict, path: str) -> str:
     return f"https://graph.facebook.com/{s['api_version']}/{path.lstrip('/')}"
 
 
+def _clean_token(raw: str) -> str:
+    """Tokens pasted from Meta can carry a newline/space or a "Bearer " prefix;
+    either one silently breaks the Authorization header."""
+    tok = re.sub(r"\s+", "", raw or "")
+    return re.sub(r"^(bearer)+", "", tok, flags=re.IGNORECASE)
+
+
 def _auth(s: dict) -> dict:
-    return {"Authorization": f"Bearer {s['access_token']}"}
+    return {"Authorization": f"Bearer {_clean_token(s['access_token'])}"}
 
 
 def _mask(token: str) -> str:
@@ -428,7 +435,7 @@ async def update_settings(payload: SettingsUpdate, request: Request):
         if v is None:
             continue
         if isinstance(v, str):
-            v = v.strip()
+            v = _clean_token(v) if k == "access_token" else v.strip()
             if k in ("access_token", "app_secret") and not v:
                 continue
         data[k] = v
@@ -595,6 +602,62 @@ async def discover_waba(payload: WabaDiscover, request: Request):
         "wabas": list(wabas.values()),
         "steps": steps,
         "token_check": token_check,
+    }
+
+
+@bni_campaign_router.post("/settings/token-check")
+async def token_check(request: Request):
+    """Run GET /v27.0/{waba}/message_templates from the server with the exact
+    saved token, and report — without revealing the token — whether it had
+    stray whitespace or a pasted "Bearer" prefix, the Authorization header's
+    shape, and which app/system user the token belongs to (to compare with
+    the token used in Graph API Explorer)."""
+    from server import get_current_user, db
+    await get_current_user(request)
+    s = await _get_settings(db)
+    _require_configured(s, need_waba=True)
+    doc = await db.wa_settings.find_one({"key": "default"}, {"_id": 0, "access_token": 1}) or {}
+    raw = s["access_token"]
+    clean = _clean_token(raw)
+    header = _auth(s)["Authorization"]
+    token_report = {
+        "source": "saved in Setup" if doc.get("access_token") else "WHATSAPP_ACCESS_TOKEN env var",
+        "length_saved": len(raw),
+        "length_used": len(clean),
+        "leading_or_trailing_whitespace": raw != raw.strip(),
+        "inner_whitespace_or_newlines": bool(re.search(r"\s", raw.strip())),
+        "had_bearer_prefix": bool(re.match(r"\s*bearer", raw, re.IGNORECASE)),
+        "authorization_header": f"Bearer {_mask(clean)}",
+        "bearer_prefix_count": len(re.findall(r"bearer", header, re.IGNORECASE)),
+    }
+    v27 = {**s, "api_version": "v27.0"}
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.get(
+            _graph(v27, f"{s['waba_id']}/message_templates"),
+            params={"fields": "name,status,language", "limit": 10},
+            headers=_auth(s),
+        )
+        data = resp.json() if resp.content else {}
+        dbg = await _debug_token(client, v27)
+    ok = resp.status_code == 200
+    return {
+        "call": f"GET v27.0/{s['waba_id']}/message_templates",
+        "ok": ok,
+        "http_status": resp.status_code,
+        "templates": [
+            {"name": t.get("name"), "status": t.get("status"), "language": t.get("language")} for t in data.get("data") or []
+        ] if ok else [],
+        "error": None if ok else _meta_err_fields(data),
+        "token": token_report,
+        "token_owner": {
+            "type": dbg.get("type"),
+            "app_id": dbg.get("app_id"),
+            "app_name": dbg.get("application"),
+            "user_id": dbg.get("user_id"),
+            "is_valid": dbg.get("is_valid"),
+            "scopes": dbg.get("scopes") or [],
+            "granted_waba_ids": _granted_targets(dbg),
+        },
     }
 
 
