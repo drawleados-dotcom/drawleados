@@ -856,7 +856,9 @@ def _boss_lead_as_member(lead: dict) -> dict:
         "location": "",
         "location_type": "local",
         "status": "",
-        "phone": lead.get("phone", ""),
+        # Keep the number resolved at import time even if Setup's default
+        # country code changes before this lead is added to a campaign.
+        "phone": f"+{lead['wa_phone']}" if lead.get("wa_phone") else lead.get("phone", ""),
         "wa_opt_out": lead.get("wa_opt_out", False),
     }
 
@@ -886,7 +888,7 @@ async def _resolve_audience(db, f: AudienceFilter, s: dict):
     seen_phones = set()
     for r in rows:
         loc_type = r.get("location_type") or _guess_location_type(r.get("location", ""))
-        if f.location_type in ("local", "international") and loc_type != f.location_type:
+        if f.source == "outreach" and f.location_type in ("local", "international") and loc_type != f.location_type:
             continue
         if r["outreach_id"] in exclude:
             skipped["excluded"] += 1
