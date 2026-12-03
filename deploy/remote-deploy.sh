@@ -55,7 +55,7 @@ docker compose --env-file .env up -d --no-build backend frontend
 step "Wait for /api/health"
 ok=0
 for _ in $(seq 1 90); do
-  if curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:8080/api/health; then ok=1; break; fi
+  if curl -fs -o /dev/null --max-time 2 http://127.0.0.1:8080/api/health; then ok=1; break; fi
   sleep 1
 done
 if [ "$ok" != 1 ]; then
