@@ -983,6 +983,13 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
             <option value="">Choose a template to preview</option>
             {templates.map((t) => <option key={t.template_id} value={t.template_id}>{t.name} ({t.status})</option>)}
           </select>
+          {templates.length === 0 && (
+            <p className="text-xs text-[#b45309]">
+              No templates yet, so Message preview has nothing to show.{' '}
+              <button type="button" className="underline" onClick={() => setTab('templates')}>Create one in WhatsApp templates</button>
+              {' '}— it appears here once Meta accepts it.
+            </p>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -1008,7 +1015,17 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
                   <td className={`px-4 py-2.5 ${textSecondary}`}>{l.category || '—'}</td>
                   <td className="px-4 py-2.5 space-y-1">
                     {l.preview_link && <a href={l.preview_link} target="_blank" rel="noopener noreferrer" className="block text-[#6366f1] underline">Open preview link</a>}
-                    <button type="button" disabled={!chosenTemplate} onClick={() => setPreviewLead(l)} className="text-[#6366f1] underline disabled:opacity-40">Message preview</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (chosenTemplate) { setPreviewLead(l); return; }
+                        toast.info(templates.length
+                          ? 'Pick a template in “Choose a template to preview” above, then click Message preview.'
+                          : 'No WhatsApp templates yet — create one in the “WhatsApp templates” tab first.');
+                      }}
+                      title={chosenTemplate ? `Preview “${chosenTemplate.name}” for this lead` : 'Choose a template above first'}
+                      className={`text-[#6366f1] underline ${chosenTemplate ? '' : 'opacity-60'}`}
+                    >Message preview</button>
                   </td>
                   <td className={`px-4 py-2.5 ${textSecondary}`}>{fmtDateTime(l.created_at)}</td>
                   <td className="px-4 py-2.5 text-right">
