@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import {
   BarChart3, Megaphone, MessagesSquare, Inbox, Settings2, Plus, Play, Pause, Eye, Trash2, RefreshCw,
-  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound,
+  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound, Pencil,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -749,6 +749,7 @@ function TemplateMessage({ template, lead, bgSecondary, textPrimary, textSeconda
 
 function BossTemplatesPanel({ templates, reloadTemplates, onUse, ...shared }) {
   const [showNew, setShowNew] = useState(false);
+  const [editing, setEditing] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const { bgCard, textPrimary, textSecondary, borderColor } = shared;
   const sync = async () => {
@@ -773,10 +774,14 @@ function BossTemplatesPanel({ templates, reloadTemplates, onUse, ...shared }) {
         {t.rejected_reason && <p className="text-sm text-red-500">{t.rejected_reason}</p>}
         {t.supported === false && <p className="text-sm text-amber-500">{t.unsupported_reason}</p>}
         {t.header?.format === 'IMAGE' && !t.image_url && <p className="text-sm text-amber-500">Create this template here with an uploaded image to send it.</p>}
-        <Button variant="outline" onClick={() => onUse(t.template_id)}>Preview with leads</Button>
+        <div className="flex gap-2 flex-wrap">
+          <Button variant="outline" onClick={() => onUse(t.template_id)}>Preview with leads</Button>
+          <Button variant="outline" onClick={() => setEditing(t)}><Pencil className="h-4 w-4 mr-1" /> Edit</Button>
+        </div>
       </div>)}
     </div>
     {showNew && <NewTemplateDialog bossMode onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); reloadTemplates(); }} {...shared} />}
+    {editing && <NewTemplateDialog bossMode template={editing} onClose={() => setEditing(null)} onCreated={() => { setEditing(null); reloadTemplates(); }} {...shared} />}
   </div>;
 }
 
@@ -1435,6 +1440,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
   const [syncing, setSyncing] = useState(false);
   const [showGuide, setShowGuide] = useState(!settings?.configured);
   const [showNewTemplate, setShowNewTemplate] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState(null);
   const [businessId, setBusinessId] = useState('');
   const [discovering, setDiscovering] = useState(false);
   const [discovery, setDiscovery] = useState(null);
@@ -1739,6 +1745,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
                 <span className={`text-xs ${textSecondary}`}>{t.language} · {t.category}</span>
                 <Badge className={`border ${templateStatusColor(t.status)}`}>{t.status}</Badge>
                 {t.supported === false && <Badge className="border bg-[#71717a]/15 text-[#71717a] border-[#71717a]/40" title={t.unsupported_reason}>Can't use in campaigns</Badge>}
+                <Button size="sm" variant="outline" className="ml-auto" disabled={!settings.configured} onClick={() => setEditingTemplate(t)}><Pencil className="h-3.5 w-3.5 mr-1" /> Edit</Button>
               </div>
               <p className={`text-sm whitespace-pre-wrap ${textSecondary}`}>{t.body}</p>
               {t.rejected_reason && t.rejected_reason !== 'NONE' && <p className="text-xs text-[#ef4444]">Rejected: {t.rejected_reason}</p>}
@@ -1755,14 +1762,42 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
           bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor}
         />
       )}
+      {editingTemplate && (
+        <NewTemplateDialog
+          template={editingTemplate}
+          onClose={() => setEditingTemplate(null)}
+          onCreated={() => { setEditingTemplate(null); reloadTemplates(); }}
+          bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor}
+        />
+      )}
     </div>
   );
 }
 
 const SAMPLE = { name: 'Hitesh', phone: '+919876543210', industry_name: 'Hitesh Electrical', brand_name: 'Hitesh Electrical', preview_link: 'https://example.com/preview/hitesh', company: 'Hitesh Electrical', category: 'Electrical Contractor', category_name: 'Electrical Contractor', chapter: 'Gazelles', location: 'Dubai' };
 
-function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
-  const [form, setForm] = useState({
+// Stored bodies use Meta's {{1}}, {{2}}…; turn them back into the named
+// tokens the editor uses. Custom variables stay positional (the server asks
+// for a named token on save).
+const SOURCE_TOKEN = { name: 'name', brand_name: 'company', category_name: 'category', chapter_name: 'chapter', location: 'location', phone: 'phone', preview_link: 'preview_link' };
+const templateToForm = (t, bossMode) => {
+  const urlBtn = (t.buttons || []).find((b) => b.type === 'URL');
+  return {
+    name: t.name, language: t.language, category: t.category === 'UTILITY' ? 'UTILITY' : 'MARKETING',
+    body: String(t.body || '').replace(/\{\{\s*(\d+)\s*\}\}/g, (m, n) => {
+      const src = (t.variable_map || [])[Number(n) - 1];
+      const tok = bossMode && src === 'brand_name' ? 'industry_name' : SOURCE_TOKEN[src];
+      return tok ? `{{${tok}}}` : m;
+    }),
+    footer: t.footer || '',
+    quick_replies: (t.buttons || []).filter((b) => b.type === 'QUICK_REPLY').map((b) => b.text).join(', '),
+    booking_url: urlBtn?.url || '', booking_button_text: urlBtn?.text || 'Book a free consultation',
+  };
+};
+
+function NewTemplateDialog({ onClose, onCreated, bossMode = false, template = null, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const isEdit = !!template;
+  const [form, setForm] = useState(() => isEdit ? templateToForm(template, bossMode) : {
     name: bossMode ? 'boss2026_consultation' : 'bni_one_to_one_intro',
     language: 'en',
     category: 'MARKETING',
@@ -1773,7 +1808,8 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
   });
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [headerImage, setHeaderImage] = useState(null);
+  const [headerImage, setHeaderImage] = useState(isEdit && template.image_id ? { image_id: template.image_id, url: template.image_url } : null);
+  const lostImage = isEdit && template.header?.format === 'IMAGE' && !headerImage;
   const uploadImage = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1799,15 +1835,17 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
     if (bossMode && !form.booking_url.trim()) { toast.error('Enter the consultation booking URL'); return; }
     setSaving(true);
     try {
-      await api.post('/bni/campaigns/templates', {
+      const body = {
         ...form,
-        source: bossMode ? 'boss2026' : 'outreach', image_id: headerImage?.image_id || '',
+        source: template?.source || (bossMode ? 'boss2026' : 'outreach'), image_id: headerImage?.image_id || '',
         quick_replies: form.quick_replies.split(',').map((s) => s.trim()).filter(Boolean),
-      });
-      toast.success('Submitted to Meta for approval — sync templates in a few minutes');
+      };
+      if (isEdit) await api.put(`/bni/campaigns/templates/${template.template_id}`, body);
+      else await api.post('/bni/campaigns/templates', body);
+      toast.success(isEdit ? 'Changes sent to Meta for review — sync approval status in a few minutes' : 'Submitted to Meta for approval — sync templates in a few minutes');
       onCreated();
     } catch (e) {
-      toast.error(e.response?.data?.detail || 'Meta rejected the template');
+      toast.error(e.response?.data?.detail || (isEdit ? 'Meta rejected the edit' : 'Meta rejected the template'), { duration: 10000 });
     } finally {
       setSaving(false);
     }
@@ -1816,16 +1854,19 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className={`${bgCard} max-w-2xl max-h-[90vh] overflow-y-auto`}>
-        <DialogHeader><DialogTitle className={textPrimary}>New WhatsApp Template</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className={textPrimary}>{isEdit ? `Edit ${template.name}` : 'New WhatsApp Template'}</DialogTitle></DialogHeader>
         <div className="space-y-3">
+          {isEdit && <p className={`text-xs rounded-lg border p-2 ${borderColor} ${textSecondary}`}>
+            Meta reviews every edit again. Name and language can't change{template.status === 'APPROVED' ? ', nor the category of an approved template. An approved template can be edited once a day, up to 10 times a month' : ''}.
+          </p>}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-1">
               <Label className={textPrimary}>Template name</Label>
-              <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_') })} className={`${bgSecondary} border ${borderColor}`} />
+              <Input value={form.name} disabled={isEdit} onChange={(e) => setForm({ ...form, name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_') })} className={`${bgSecondary} border ${borderColor}`} />
             </div>
             <div>
               <Label className={textPrimary}>Language</Label>
-              <Select value={form.language} onValueChange={(v) => setForm({ ...form, language: v })}>
+              <Select value={form.language} disabled={isEdit} onValueChange={(v) => setForm({ ...form, language: v })}>
                 <SelectTrigger className={`${bgSecondary} border ${borderColor} ${textPrimary}`}><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {[['en', 'English'], ['en_US', 'English (US)'], ['en_GB', 'English (UK)'], ['ta', 'Tamil'], ['hi', 'Hindi'], ['ar', 'Arabic']].map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
@@ -1834,7 +1875,7 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
             </div>
             <div>
               <Label className={textPrimary}>Category</Label>
-              <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v })}>
+              <Select value={form.category} disabled={isEdit && template.status === 'APPROVED'} onValueChange={(v) => setForm({ ...form, category: v })}>
                 <SelectTrigger className={`${bgSecondary} border ${borderColor} ${textPrimary}`}><SelectValue /></SelectTrigger>
                 <SelectContent><SelectItem value="MARKETING">Marketing</SelectItem><SelectItem value="UTILITY">Utility</SelectItem></SelectContent>
               </Select>
@@ -1856,6 +1897,7 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
             <Label className={textPrimary}>Header image (optional, JPEG or PNG, up to 5 MB)</Label>
             <Input type="file" accept="image/jpeg,image/png" disabled={uploading || saving} onChange={uploadImage} />
             {uploading && <p className={textSecondary}>Uploading image…</p>}
+            {lostImage && <p className="text-xs text-amber-500">This template has an image header. Upload the image again to keep it — saving without one removes the header.</p>}
             {headerImage && <div className="flex items-center gap-3"><img src={headerImage.url} alt="Uploaded header" className="h-24 rounded object-contain" /><Button variant="outline" onClick={() => setHeaderImage(null)}>Remove</Button></div>}
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1883,7 +1925,7 @@ function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSec
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving || uploading} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white">{saving ? 'Submitting…' : 'Submit for approval'}</Button>
+          <Button onClick={submit} disabled={saving || uploading} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white">{saving ? 'Submitting…' : isEdit ? 'Save & resubmit' : 'Submit for approval'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -852,18 +852,9 @@ class TemplateCreate(BaseModel):
     source: str = "outreach"
 
 
-@bni_campaign_router.post("/templates")
-async def create_template(payload: TemplateCreate, request: Request):
-    """Write a message in the OS and submit it to Meta for approval."""
-    from server import get_current_user, db
-    user = await get_current_user(request)
-    s = await _get_settings(db)
-    _require_configured(s, need_waba=True)
-    name = payload.name.strip().lower().replace(" ", "_")
-    if not re.fullmatch(r"[a-z0-9_]{1,512}", name):
-        raise HTTPException(status_code=400, detail="Template name: lowercase letters, numbers and underscores only")
-    if payload.category not in ("MARKETING", "UTILITY"):
-        raise HTTPException(status_code=400, detail="Category must be MARKETING or UTILITY")
+async def _template_components(db, payload, text_header=None):
+    """Validate a template written in the OS and build Meta's components.
+    Returns (components, body, var_map, buttons, image)."""
     try:
         body, var_map = convert_tokens(payload.body.strip())
     except ValueError as e:
@@ -892,12 +883,30 @@ async def create_template(payload: TemplateCreate, request: Request):
     components = [body_component]
     if image:
         components.insert(0, {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": [image["handle"]]}})
+    elif text_header:
+        components.insert(0, {"type": "HEADER", "format": "TEXT", "text": text_header})
     if payload.footer.strip():
         components.append({"type": "FOOTER", "text": payload.footer.strip()[:60]})
     buttons = ([{"type": "URL", "text": payload.booking_button_text.strip(), "url": booking_url}] if booking_url else [])
     buttons.extend({"type": "QUICK_REPLY", "text": r} for r in replies)
     if buttons:
         components.append({"type": "BUTTONS", "buttons": buttons})
+    return components, body, var_map, buttons, image
+
+
+@bni_campaign_router.post("/templates")
+async def create_template(payload: TemplateCreate, request: Request):
+    """Write a message in the OS and submit it to Meta for approval."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    s = await _get_settings(db)
+    _require_configured(s, need_waba=True)
+    name = payload.name.strip().lower().replace(" ", "_")
+    if not re.fullmatch(r"[a-z0-9_]{1,512}", name):
+        raise HTTPException(status_code=400, detail="Template name: lowercase letters, numbers and underscores only")
+    if payload.category not in ("MARKETING", "UTILITY"):
+        raise HTTPException(status_code=400, detail="Category must be MARKETING or UTILITY")
+    components, body, var_map, buttons, image = await _template_components(db, payload)
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
@@ -934,6 +943,58 @@ async def create_template(payload: TemplateCreate, request: Request):
     }
     await db.bni_wa_templates.update_one({"name": name, "language": payload.language}, {"$set": doc}, upsert=True)
     return doc
+
+
+@bni_campaign_router.put("/templates/{template_id}")
+async def edit_template(template_id: str, payload: TemplateCreate, request: Request):
+    """Edit an existing template in Meta (name and language can't change).
+    Meta re-reviews the edit; an approved template can be edited once a day,
+    up to 10 times a month, and its category can't change."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    s = await _get_settings(db)
+    _require_configured(s, need_waba=True)
+    tpl = await db.bni_wa_templates.find_one({"template_id": template_id}, {"_id": 0})
+    if not tpl:
+        raise HTTPException(status_code=404, detail="Template not found — sync templates first")
+    if not tpl.get("meta_template_id"):
+        raise HTTPException(status_code=400, detail="This template has no Meta ID yet — sync templates, then edit it")
+    header = tpl.get("header") or {}
+    text_header = header.get("text") if header.get("format") == "TEXT" and not count_variables(header.get("text", "")) else None
+    components, body, var_map, buttons, image = await _template_components(db, payload, text_header=text_header)
+    edit = {"components": components}
+    category_changed = payload.category in ("MARKETING", "UTILITY") and payload.category != tpl.get("category")
+    if category_changed:
+        if tpl.get("status") == "APPROVED":
+            raise HTTPException(status_code=400, detail="Meta doesn't allow changing the category of an approved template")
+        edit["category"] = payload.category
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(_graph(s, tpl["meta_template_id"]), json=edit, headers=_auth(s))
+    data = resp.json() if resp.content else {}
+    if resp.status_code not in (200, 201) or data.get("success") is False:
+        raise HTTPException(status_code=400, detail=_meta_error(data))
+
+    update = {
+        "status": "PENDING",
+        "category": payload.category if category_changed else tpl.get("category"),
+        "body": body,
+        "header": {"format": "IMAGE"} if image else ({"format": "TEXT", "text": text_header} if text_header else None),
+        "image_id": payload.image_id if image else "",
+        "image_url": _image_url(request, payload.image_id) if image else "",
+        "footer": payload.footer.strip(),
+        "buttons": buttons,
+        "variable_count": len(var_map),
+        "variable_map": var_map,
+        "supported": True,
+        "unsupported_reason": "",
+        "rejected_reason": "",
+        "edited_by": user.user_id,
+        "edited_at": _iso(),
+        "synced_at": _iso(),
+    }
+    await db.bni_wa_templates.update_one({"template_id": template_id}, {"$set": update})
+    return {**tpl, **update}
 
 
 # ============================ audience ============================
