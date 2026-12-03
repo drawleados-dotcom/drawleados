@@ -65,11 +65,12 @@ def test_count_variables():
     assert c.count_variables("No vars") == 0
 
 
-def test_parse_template_flags_media_header_unsupported():
+@pytest.mark.parametrize("format,supported", [("IMAGE", True), ("VIDEO", False), ("DOCUMENT", False)])
+def test_parse_template_media_header_support(format, supported):
     t = c._parse_template({"name": "x", "language": "en", "status": "APPROVED", "components": [
-        {"type": "HEADER", "format": "IMAGE"}, {"type": "BODY", "text": "Hi {{1}}, hello"},
+        {"type": "HEADER", "format": format}, {"type": "BODY", "text": "Hi {{1}}, hello"},
     ]})
-    assert t["variable_count"] == 1 and t["supported"] is False
+    assert t["variable_count"] == 1 and t["supported"] is supported
 
 
 # ------------------------------------------------------------ statuses

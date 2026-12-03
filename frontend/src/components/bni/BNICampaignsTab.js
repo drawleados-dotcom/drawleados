@@ -30,13 +30,15 @@ const RESPONSE_STATUSES = ['Pending', 'Replied', 'Interested', 'Not Interested',
 const OUTREACH_STATUSES = ['To do', 'New Lead', 'Contacted', 'RNR', 'Brochure', 'Follow Up', 'Scheduled One to One', 'One to One Completed', 'Not Interested', 'Relationship', 'Lead', 'Later'];
 const VARIABLE_SOURCES = [
   { value: 'name', label: 'Member name' },
+  { value: 'phone', label: 'Phone number' },
+  { value: 'preview_link', label: 'Preview link' },
   { value: 'brand_name', label: 'Company / brand' },
   { value: 'category_name', label: 'Business category' },
   { value: 'chapter_name', label: 'Chapter' },
   { value: 'location', label: 'Location' },
   { value: 'custom', label: 'Custom text (same for all)' },
 ];
-const TEMPLATE_TOKENS = ['name', 'company', 'category', 'chapter', 'location'];
+const TEMPLATE_TOKENS = ['name', 'phone', 'industry_name', 'preview_link', 'company', 'category', 'chapter', 'location'];
 
 // Time zones offered for "one time zone" scheduling and the Setup default.
 // "Each member's local time" works out the zone from the phone's country
@@ -180,7 +182,7 @@ const BNICampaignsTab = ({ categories, bgCard, bgSecondary, textPrimary, textSec
       )}
       {sub === 'boss2026' && (
         <Boss2026Panel
-          templates={templates} categories={categories} settings={settings} onGoSetup={() => setSub('setup')}
+          templates={templates} categories={categories} settings={settings} reloadTemplates={loadTemplates} onGoSetup={() => setSub('setup')}
           onCampaignCreated={() => { loadCampaigns(); setSub('campaigns'); }} {...shared}
         />
       )}
@@ -422,13 +424,13 @@ function CampaignsPanel({ campaigns, templates, categories, settings, reload, on
   );
 }
 
-function NewCampaignDialog({ templates, categories, settings, onClose, onCreated, onGoSetup, initialSource = 'outreach', bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
-  const approved = useMemo(() => templates.filter((t) => t.status === 'APPROVED' && t.supported !== false), [templates]);
+function NewCampaignDialog({ templates, categories, settings, onClose, onCreated, onGoSetup, initialSource = 'outreach', selectedLeadIds = null, initialTemplateId = '', bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const approved = useMemo(() => templates.filter((t) => t.status === 'APPROVED' && t.supported !== false && (t.header?.format !== 'IMAGE' || t.image_url)), [templates]);
   const [source, setSource] = useState(initialSource); // outreach | boss2026
   const [bossCategories, setBossCategories] = useState([]);
   const isBoss = source === 'boss2026';
   const [name, setName] = useState('');
-  const [templateId, setTemplateId] = useState('');
+  const [templateId, setTemplateId] = useState(initialTemplateId);
   const [variables, setVariables] = useState([]);
   const [catSearch, setCatSearch] = useState('');
   const [selectedCats, setSelectedCats] = useState([]);
@@ -467,7 +469,7 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
   }, [categories, bossCategories, isBoss, catSearch]);
 
   const audience = isBoss
-    ? { source, category_names: selectedCats, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [] }
+    ? { source, category_names: selectedCats, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [], include_outreach_ids: selectedLeadIds }
     : { source, category_names: selectedCats, location_type: locationType, statuses, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [] };
   const schedule = when === 'schedule' ? { date: schedDate, time: schedTime, mode: schedMode, timezone: schedMode === 'fixed' ? schedTz : '' } : null;
   // Any change to the audience or schedule invalidates the last preview.
@@ -524,7 +526,7 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
             {approved.length === 0 ? (
               <div className={`text-sm ${textSecondary} rounded-lg border ${borderColor} p-3`}>
                 No approved templates yet. WhatsApp only allows approved templates to start a conversation —{' '}
-                <button type="button" className="text-[#6366f1] underline" onClick={() => { onClose(); onGoSetup(); }}>write one in Setup</button> and sync once Meta approves it.
+                <button type="button" className="text-[#6366f1] underline" onClick={() => { onClose(); onGoSetup(); }}>{isBoss ? 'open WhatsApp templates' : 'write one in Setup'}</button> and sync once Meta approves it.
               </div>
             ) : (
               <Select value={templateId} onValueChange={setTemplateId}>
@@ -552,6 +554,7 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
                 ))}
                 <div className={`rounded-lg p-3 text-sm whitespace-pre-wrap ${bgSecondary} ${textPrimary}`}>
                   <p className={`text-[11px] uppercase tracking-wide mb-1 ${textSecondary}`}>Preview{sample ? ` — ${sample.name}` : ''}</p>
+                  {tpl.image_url && <img src={tpl.image_url} alt="Template header" className="w-full max-h-56 object-contain rounded mb-3" />}
                   {renderBody(tpl.body, sample ? valuesFor(sample, variables) : variables.map((v, i) => (v.source === 'custom' ? v.value || `{{${i + 1}}}` : `[${VARIABLE_SOURCES.find((s) => s.value === v.source)?.label}]`)))}
                   {tpl.footer && <p className={`text-xs mt-2 ${textSecondary}`}>{tpl.footer}</p>}
                   {(tpl.buttons || []).length > 0 && (
@@ -567,11 +570,12 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
             <p className={`font-semibold ${textPrimary}`}>2. Members</p>
             <div className={`inline-flex rounded-lg border ${borderColor} p-1 ${bgSecondary}`}>
               {[['outreach', 'BNI Outreach members'], ['boss2026', 'Boss2026 leads']].map(([k, l]) => (
-                <button key={k} type="button" onClick={() => setSource(k)} className={`px-4 py-1.5 text-sm font-medium rounded-md ${source === k ? 'bg-[#6366f1] text-white' : textSecondary}`} data-testid={`bni-campaign-source-${k}`}>{l}</button>
+                <button key={k} type="button" disabled={selectedLeadIds !== null} onClick={() => setSource(k)} className={`px-4 py-1.5 text-sm font-medium rounded-md ${source === k ? 'bg-[#6366f1] text-white' : textSecondary}`} data-testid={`bni-campaign-source-${k}`}>{l}</button>
               ))}
             </div>
             {isBoss && (
               <p className={`text-xs ${textSecondary}`}>
+                {selectedLeadIds !== null && <b>{selectedLeadIds.length} selected leads only. </b>}
                 For Boss2026 leads, the variable “Company / brand” uses the lead's <b>Industry Name</b> and “Business category” uses its <b>Category</b>.
               </p>
             )}
@@ -730,7 +734,58 @@ const apiUrl = (path) => {
   return `${base}${path}`;
 };
 
-function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignCreated, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+function TemplateMessage({ template, lead, bgSecondary, textPrimary, textSecondary }) {
+  const member = lead ? { name: lead.name, phone: lead.wa_phone ? `+${lead.wa_phone}` : lead.phone, brand_name: lead.industry_name, category_name: lead.category, preview_link: lead.preview_link } : null;
+  const values = (template.variable_map || []).map((key) => member ? (member[key] || `[Missing ${key}]`) : (SAMPLE[key] || `[${key}]`));
+  return <div className={`rounded-xl p-4 space-y-3 text-sm ${bgSecondary} ${textPrimary}`}>
+    {template.image_url && <img src={template.image_url} alt="Template header" className="rounded-lg w-full max-h-64 object-contain" />}
+    <p className="whitespace-pre-wrap">{renderBody(template.body, values)}</p>
+    {template.footer && <p className={`text-xs ${textSecondary}`}>{template.footer}</p>}
+    {(template.buttons || []).map((b, i) => b.type === 'URL'
+      ? <a key={i} href={b.url} target="_blank" rel="noopener noreferrer" className="block border rounded-lg p-2 text-center text-[#6366f1]">{b.text}</a>
+      : <div key={i} className="border rounded-lg p-2 text-center text-[#6366f1]">{b.text}</div>)}
+  </div>;
+}
+
+function BossTemplatesPanel({ templates, reloadTemplates, onUse, ...shared }) {
+  const [showNew, setShowNew] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const { bgCard, textPrimary, textSecondary, borderColor } = shared;
+  const sync = async () => {
+    setSyncing(true);
+    try { await api.post('/bni/campaigns/templates/sync'); await reloadTemplates(); toast.success('Approval statuses updated'); }
+    catch (e) { toast.error(e.response?.data?.detail || 'Could not sync templates'); }
+    finally { setSyncing(false); }
+  };
+  return <div className="space-y-4">
+    <div className={`p-4 rounded-xl border ${borderColor} ${bgCard} flex justify-between items-center gap-3 flex-wrap`}>
+      <div><h3 className={`font-semibold ${textPrimary}`}>WhatsApp templates</h3><p className={`text-sm ${textSecondary}`}>Personalize each message with lead details. Templates need Meta approval before sending.</p></div>
+      <div className="flex gap-2">
+        <Button variant="outline" disabled={syncing} onClick={sync}>{syncing ? 'Syncing…' : 'Sync approval status'}</Button>
+        <Button onClick={() => setShowNew(true)} className="bg-[#6366f1] text-white">New template</Button>
+      </div>
+    </div>
+    {!templates.length && <p className={textSecondary}>Create your first template with an image and a consultation booking button.</p>}
+    <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      {templates.map((t) => <div key={t.template_id} className={`rounded-xl border p-4 space-y-3 ${borderColor} ${bgCard}`}>
+        <div className="flex justify-between gap-2 flex-wrap"><b className={textPrimary}>{t.name}</b><Badge className={templateStatusColor(t.status)}>{t.status}</Badge></div>
+        <TemplateMessage template={t} {...shared} />
+        {t.rejected_reason && <p className="text-sm text-red-500">{t.rejected_reason}</p>}
+        {t.supported === false && <p className="text-sm text-amber-500">{t.unsupported_reason}</p>}
+        {t.header?.format === 'IMAGE' && !t.image_url && <p className="text-sm text-amber-500">Create this template here with an uploaded image to send it.</p>}
+        <Button variant="outline" onClick={() => onUse(t.template_id)}>Preview with leads</Button>
+      </div>)}
+    </div>
+    {showNew && <NewTemplateDialog bossMode onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); reloadTemplates(); }} {...shared} />}
+  </div>;
+}
+
+function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoSetup, onCampaignCreated, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const [tab, setTab] = useState('leads');
+  const [selected, setSelected] = useState([]);
+  const [sendIds, setSendIds] = useState([]);
+  const [templateId, setTemplateId] = useState('');
+  const [previewLead, setPreviewLead] = useState(null);
   const [leads, setLeads] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -738,23 +793,28 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
   const [showKey, setShowKey] = useState(false);
   const [showApi, setShowApi] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const requestVersion = useRef(0);
   const shared = { bgCard, bgSecondary, textPrimary, textSecondary, borderColor };
   const ingestUrl = apiUrl('/bni/campaigns/boss2026/ingest');
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current;
     setLoading(true);
     try {
-      setLeads((await api.get('/bni/campaigns/boss2026/leads', { params: search.trim() ? { search: search.trim() } : {} })).data || []);
+      const rows = (await api.get('/bni/campaigns/boss2026/leads', { params: search.trim() ? { search: search.trim() } : {} })).data || [];
+      if (version !== requestVersion.current) return;
+      setLeads(rows);
+      setSelected((prev) => prev.filter((id) => rows.some((l) => l.lead_id === id && !l.wa_opt_out)));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to load Boss2026 leads');
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
   }, [search]);
 
   useEffect(() => {
     const t = setTimeout(load, 300);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); requestVersion.current += 1; };
   }, [load]);
 
   const loadKey = async () => {
@@ -778,6 +838,7 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
     try {
       await api.delete(`/bni/campaigns/boss2026/leads/${lead.lead_id}`);
       setLeads((prev) => prev.filter((l) => l.lead_id !== lead.lead_id));
+      setSelected((prev) => prev.filter((id) => id !== lead.lead_id));
       toast.success('Lead deleted');
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to delete lead');
@@ -785,11 +846,21 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
   };
 
   const copy = async (v) => { try { await navigator.clipboard.writeText(v); toast.success('Copied'); } catch (e) { toast.error('Copy failed'); } };
-  const sampleBody = '{"name": "Ravi Kumar", "phone": "+91 98765 43210", "industry_name": "Kumar Constructions", "category": "Construction"}';
+  const sampleBody = '{"name": "Ravi Kumar", "phone": "+91 98765 43210", "industry_name": "Kumar Constructions", "category": "Construction", "preview_link": "https://example.com/preview/kumar"}';
+  const selectable = leads.filter((l) => !l.wa_opt_out);
+  const chosenTemplate = templates.find((t) => t.template_id === templateId);
+  const startSend = (ids) => { setSendIds(ids); setShowNew(true); };
   const curl = `curl -X POST "${ingestUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${showKey && apiKey ? apiKey : '<your API key>'}" \\\n  -d '${sampleBody}'`;
 
   return (
     <div className="space-y-4" data-testid="bni-boss2026">
+      <div className={`inline-flex rounded-lg border ${borderColor} p-1 ${bgSecondary}`}>
+        {[['leads', 'Boss2026 leads'], ['templates', 'WhatsApp templates']].map(([key, label]) => (
+          <button key={key} type="button" onClick={() => setTab(key)} className={`px-4 py-2 rounded-md text-sm font-medium ${tab === key ? 'bg-[#6366f1] text-white' : textSecondary}`}>{label}</button>
+        ))}
+      </div>
+      {tab === 'templates' && <BossTemplatesPanel templates={templates} reloadTemplates={reloadTemplates} onUse={(id) => { setTemplateId(id); setTab('leads'); }} {...shared} />}
+      {tab === 'leads' && <>
       {/* API details */}
       <div className={`${bgCard} border ${borderColor} rounded-xl`}>
         <button type="button" onClick={() => setShowApi(!showApi)} className={`w-full px-4 py-3 flex items-center justify-between font-semibold ${textPrimary}`}>
@@ -816,7 +887,7 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
             </div>
             <p>
               Body: one lead, a list of leads, or <code>{'{"leads": [...]}'}</code> (up to 1000 per request). Fields: <code>name</code>, <code>phone</code> (required),{' '}
-              <code>industry_name</code>, <code>category</code>. Numbers without a country code get +{settings?.local_country_code || '91'}. A phone that's already saved updates that lead instead of adding a duplicate.
+              <code>industry_name</code>, <code>category</code>, <code>preview_link</code> (optional HTTPS website/demo URL). Numbers without a country code get +{settings?.local_country_code || '91'}. A phone that's already saved updates that lead instead of adding a duplicate.
             </p>
             <div className={`relative rounded p-3 font-mono text-xs whitespace-pre-wrap break-all ${bgSecondary} ${textPrimary}`}>
               {curl}
@@ -834,19 +905,30 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
           <div className="flex items-center gap-2 flex-wrap">
             <div className="relative">
               <Search className={`absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 ${textSecondary}`} />
-              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, industry, category" className={`pl-9 w-64 ${bgSecondary} border ${borderColor}`} data-testid="bni-boss2026-search" />
+              <Input value={search} onChange={(e) => { setSearch(e.target.value); setLoading(true); setSelected([]); }} placeholder="Search name, phone, industry, category" className={`pl-9 w-64 ${bgSecondary} border ${borderColor}`} data-testid="bni-boss2026-search" />
             </div>
             <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /></Button>
-            <Button size="sm" onClick={() => setShowNew(true)} disabled={leads.length === 0} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="bni-boss2026-new-campaign">
-              <Send className="h-4 w-4 mr-1" /> WhatsApp campaign
+            <Button size="sm" onClick={() => startSend(selected)} disabled={loading || selected.length === 0} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="bni-boss2026-send-selected">
+              <Send className="h-4 w-4 mr-1" /> Send selected ({selected.length})
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => startSend(selectable.map((l) => l.lead_id))} disabled={loading || selectable.length === 0} data-testid="bni-boss2026-new-campaign">
+              Bulk send ({selectable.length})
             </Button>
           </div>
+        </div>
+        <div className={`px-4 py-3 text-sm ${textSecondary} space-y-2 border-b ${borderColor}`}>
+          <p>Bulk send uses all leads in the current search. Opted-out leads are excluded; review recipients before sending.</p>
+          <select aria-label="Template for lead previews" value={templateId} onChange={(e) => setTemplateId(e.target.value)} className={`rounded border p-2 max-w-full ${bgSecondary} ${borderColor} ${textPrimary}`}>
+            <option value="">Choose a template to preview</option>
+            {templates.map((t) => <option key={t.template_id} value={t.template_id}>{t.name} ({t.status})</option>)}
+          </select>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className={bgSecondary}>
               <tr>
-                {['Name', 'Phone Number', 'Industry Name', 'Category', 'Added', ''].map((h) => (
+                <th className="px-4 py-2.5"><input type="checkbox" aria-label="Select all shown leads" disabled={loading || !selectable.length} checked={selectable.length > 0 && selectable.every((l) => selected.includes(l.lead_id))} onChange={(e) => setSelected(e.target.checked ? selectable.map((l) => l.lead_id) : [])} /></th>
+                {['Name', 'Phone Number', 'Industry Name', 'Category', 'Preview link', 'Added', ''].map((h) => (
                   <th key={h} className={`px-4 py-2.5 text-left font-medium ${textSecondary}`}>{h}</th>
                 ))}
               </tr>
@@ -854,6 +936,7 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
             <tbody className={`divide-y ${borderColor}`}>
               {leads.map((l) => (
                 <tr key={l.lead_id} data-testid={`bni-boss2026-row-${l.lead_id}`}>
+                  <td className="px-4 py-2.5"><input type="checkbox" aria-label={`Select ${l.name || l.phone}`} disabled={loading || l.wa_opt_out} checked={selected.includes(l.lead_id)} onChange={(e) => setSelected((prev) => e.target.checked ? [...prev, l.lead_id] : prev.filter((id) => id !== l.lead_id))} /></td>
                   <td className={`px-4 py-2.5 ${textPrimary}`}>
                     {l.name || '—'}
                     {l.wa_opt_out && <Badge className="ml-2 bg-[#ef4444]/15 text-[#ef4444] border border-[#ef4444]/40">Opted out</Badge>}
@@ -862,6 +945,10 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
                   <td className={`px-4 py-2.5 font-mono text-xs ${textPrimary}`}>{l.phone || (l.wa_phone ? `+${l.wa_phone}` : '—')}</td>
                   <td className={`px-4 py-2.5 ${textSecondary}`}>{l.industry_name || '—'}</td>
                   <td className={`px-4 py-2.5 ${textSecondary}`}>{l.category || '—'}</td>
+                  <td className="px-4 py-2.5 space-y-1">
+                    {l.preview_link && <a href={l.preview_link} target="_blank" rel="noopener noreferrer" className="block text-[#6366f1] underline">Open preview link</a>}
+                    <button type="button" disabled={!chosenTemplate} onClick={() => setPreviewLead(l)} className="text-[#6366f1] underline disabled:opacity-40">Message preview</button>
+                  </td>
                   <td className={`px-4 py-2.5 ${textSecondary}`}>{fmtDateTime(l.created_at)}</td>
                   <td className="px-4 py-2.5 text-right">
                     <button type="button" onClick={() => remove(l)} className="text-[#ef4444] hover:opacity-70" title="Delete lead"><Trash2 className="h-4 w-4" /></button>
@@ -869,22 +956,30 @@ function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignC
                 </tr>
               ))}
               {!loading && leads.length === 0 && (
-                <tr><td colSpan={6} className={`px-4 py-10 text-center ${textSecondary}`}>
+                <tr><td colSpan={8} className={`px-4 py-10 text-center ${textSecondary}`}>
                   {search.trim() ? 'No leads match your search.' : 'No leads yet — they appear here as soon as your lead source sends them to the Lead API above.'}
                 </td></tr>
               )}
               {loading && leads.length === 0 && (
-                <tr><td colSpan={6} className={`px-4 py-10 text-center ${textSecondary}`}>Loading…</td></tr>
+                <tr><td colSpan={8} className={`px-4 py-10 text-center ${textSecondary}`}>Loading…</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </div>
 
+      </>}
+      {previewLead && chosenTemplate && <Dialog open onOpenChange={() => setPreviewLead(null)}>
+        <DialogContent className={bgCard}>
+          <DialogHeader><DialogTitle className={textPrimary}>Message preview — {previewLead.name || previewLead.phone}</DialogTitle></DialogHeader>
+          <p className={`text-sm ${textSecondary}`}>To: {previewLead.phone} · {chosenTemplate.status}</p>
+          <TemplateMessage template={chosenTemplate} lead={previewLead} {...shared} />
+        </DialogContent>
+      </Dialog>}
       {showNew && (
         <NewCampaignDialog
-          templates={templates} categories={categories || []} settings={settings} initialSource="boss2026"
-          onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); onCampaignCreated(); }} onGoSetup={onGoSetup} {...shared}
+          templates={templates} categories={categories || []} settings={settings} initialSource="boss2026" selectedLeadIds={sendIds} initialTemplateId={chosenTemplate?.status === 'APPROVED' ? templateId : ''}
+          onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); onCampaignCreated(); }} onGoSetup={() => setTab('templates')} {...shared}
         />
       )}
     </div>
@@ -1286,7 +1381,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
     if (!settings) return;
     setForm({
       access_token: '', app_secret: '',
-      phone_number_id: settings.phone_number_id, waba_id: settings.waba_id, verify_token: settings.verify_token,
+      phone_number_id: settings.phone_number_id, waba_id: settings.waba_id, verify_token: settings.verify_token, app_id: settings.app_id || '',
       api_version: settings.api_version, local_country_code: settings.local_country_code,
       international_country_code: settings.international_country_code, daily_send_cap: settings.daily_send_cap,
       default_timezone: settings.default_timezone || 'Asia/Kolkata',
@@ -1435,6 +1530,7 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {field('Phone number ID *', 'phone_number_id', { placeholder: 'e.g. 123456789012345' })}
           {field('WhatsApp Business Account ID *', 'waba_id', { placeholder: 'e.g. 109876543210987' })}
+          {field('Meta App ID (image uploads, auto-detected when available)', 'app_id', { placeholder: 'App dashboard → App ID' })}
           {field(`Access token *${settings.access_token_masked ? ` (saved: ${settings.access_token_masked})` : ''}`, 'access_token', { type: 'password', placeholder: settings.access_token_masked ? 'Leave blank to keep the saved token' : 'Permanent system-user token' })}
           {field(`App secret${settings.app_secret_set ? ' (saved)' : ''}`, 'app_secret', { type: 'password', placeholder: settings.app_secret_set ? 'Leave blank to keep the saved secret' : 'From App settings → Basic' })}
           {field('Webhook verify token', 'verify_token', { placeholder: 'Any random phrase — paste the same into Meta' })}
@@ -1599,18 +1695,31 @@ function SetupPanel({ settings, templates, reloadSettings, reloadTemplates, bgCa
   );
 }
 
-const SAMPLE = { name: 'Hitesh', company: 'Hitesh Electrical', category: 'Electrical Contractor', chapter: 'Gazelles', location: 'Dubai' };
+const SAMPLE = { name: 'Hitesh', phone: '+919876543210', industry_name: 'Hitesh Electrical', brand_name: 'Hitesh Electrical', preview_link: 'https://example.com/preview/hitesh', company: 'Hitesh Electrical', category: 'Electrical Contractor', category_name: 'Electrical Contractor', chapter: 'Gazelles', location: 'Dubai' };
 
-function NewTemplateDialog({ onClose, onCreated, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+function NewTemplateDialog({ onClose, onCreated, bossMode = false, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
   const [form, setForm] = useState({
-    name: 'bni_one_to_one_intro',
+    name: bossMode ? 'boss2026_consultation' : 'bni_one_to_one_intro',
     language: 'en',
     category: 'MARKETING',
-    body: 'Hi {{name}}, this is Vinoth from Drawlead (BNI). I came across {{company}} in the {{category}} category and would love to understand your business better.\n\nWould you be open to a quick 1-to-1 meeting this week?',
+    body: bossMode ? 'Hi {{name}}, we would love to help {{industry_name}} grow. Explore how Drawlead can support your business with a free consultation.\n\nBook a convenient time using the button below.' : 'Hi {{name}}, this is Vinoth from Drawlead (BNI). I came across {{company}} in the {{category}} category and would love to understand your business better.\n\nWould you be open to a quick 1-to-1 meeting this week?',
     footer: 'Reply STOP to opt out',
     quick_replies: 'Interested, Not now',
+    booking_url: '', booking_button_text: 'Book a free consultation',
   });
   const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [headerImage, setHeaderImage] = useState(null);
+  const uploadImage = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 5 * 1024 * 1024) { toast.error('Choose a JPEG or PNG image under 5 MB'); return; }
+    setUploading(true);
+    try { setHeaderImage((await api.post('/bni/campaigns/template-images', file, { headers: { 'Content-Type': file.type } })).data); }
+    catch (e) { toast.error(e.response?.data?.detail || 'Image upload failed'); }
+    finally { setUploading(false); }
+  };
   const bodyRef = useRef(null);
 
   const insertToken = (tok) => {
@@ -1623,10 +1732,12 @@ function NewTemplateDialog({ onClose, onCreated, bgCard, bgSecondary, textPrimar
   const preview = form.body.replace(/\{\{\s*([a-z_ ]+)\s*\}\}/gi, (m, t) => SAMPLE[t.trim().toLowerCase()] ?? m);
 
   const submit = async () => {
+    if (bossMode && !form.booking_url.trim()) { toast.error('Enter the consultation booking URL'); return; }
     setSaving(true);
     try {
       await api.post('/bni/campaigns/templates', {
         ...form,
+        source: bossMode ? 'boss2026' : 'outreach', image_id: headerImage?.image_id || '',
         quick_replies: form.quick_replies.split(',').map((s) => s.trim()).filter(Boolean),
       });
       toast.success('Submitted to Meta for approval — sync templates in a few minutes');
@@ -1677,6 +1788,16 @@ function NewTemplateDialog({ onClose, onCreated, bgCard, bgSecondary, textPrimar
             <Textarea ref={bodyRef} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} rows={6} className={`${bgSecondary} border ${borderColor} ${textPrimary}`} />
             <p className={`text-[11px] mt-1 ${textSecondary}`}>Don't start or end the message with a token. Intro messages to BNI members are normally approved as Marketing.</p>
           </div>
+          <div className={`space-y-2 rounded-lg border p-3 ${borderColor}`}>
+            <Label className={textPrimary}>Header image (optional, JPEG or PNG, up to 5 MB)</Label>
+            <Input type="file" accept="image/jpeg,image/png" disabled={uploading || saving} onChange={uploadImage} />
+            {uploading && <p className={textSecondary}>Uploading image…</p>}
+            {headerImage && <div className="flex items-center gap-3"><img src={headerImage.url} alt="Uploaded header" className="h-24 rounded object-contain" /><Button variant="outline" onClick={() => setHeaderImage(null)}>Remove</Button></div>}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div><Label className={textPrimary}>Consultation booking URL {bossMode ? '*' : '(optional)'}</Label><Input type="url" placeholder="https://your-booking-page.com" value={form.booking_url} onChange={(e) => setForm({ ...form, booking_url: e.target.value })} className={`${bgSecondary} border ${borderColor}`} /></div>
+            <div><Label className={textPrimary}>Button text</Label><Input maxLength={25} value={form.booking_button_text} onChange={(e) => setForm({ ...form, booking_button_text: e.target.value })} className={`${bgSecondary} border ${borderColor}`} /></div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <Label className={textPrimary}>Footer (optional)</Label>
@@ -1689,13 +1810,16 @@ function NewTemplateDialog({ onClose, onCreated, bgCard, bgSecondary, textPrimar
           </div>
           <div className={`rounded-lg p-3 text-sm whitespace-pre-wrap ${bgSecondary} ${textPrimary}`}>
             <p className={`text-[11px] uppercase tracking-wide mb-1 ${textSecondary}`}>Preview</p>
+            {headerImage && <img src={headerImage.url} alt="Message header preview" className="w-full max-h-56 object-contain rounded mb-3" />}
             {preview}
             {form.footer && <p className={`text-xs mt-2 ${textSecondary}`}>{form.footer}</p>}
+            {form.booking_url && <div className="mt-3 border rounded p-2 text-center text-[#6366f1]">{form.booking_button_text}</div>}
+            {form.quick_replies.split(',').filter((r) => r.trim()).map((r, i) => <div key={i} className="mt-2 border rounded p-2 text-center text-[#6366f1]">{r.trim()}</div>)}
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={saving} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white">{saving ? 'Submitting…' : 'Submit for approval'}</Button>
+          <Button onClick={submit} disabled={saving || uploading} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white">{saving ? 'Submitting…' : 'Submit for approval'}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

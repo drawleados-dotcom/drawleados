@@ -26,6 +26,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import io
 import logging
 import os
 import re
@@ -34,10 +35,11 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
 from bni_outreach_routes import _guess_location_type, _sync_cross_chapter_oto
@@ -79,16 +81,18 @@ REPLY_WINDOW_HOURS = 24
 
 # Values a template variable can be filled from — keys of a bni_outreach row,
 # plus "custom" (same fixed text for everyone).
-VARIABLE_SOURCES = ["name", "brand_name", "category_name", "chapter_name", "location", "custom"]
+VARIABLE_SOURCES = ["name", "phone", "preview_link", "brand_name", "category_name", "chapter_name", "location", "custom"]
 # Friendly tokens accepted when writing a new template in the OS.
 TOKEN_SOURCES = {
     "name": "name", "member": "name", "member_name": "name",
     "company": "brand_name", "brand": "brand_name", "brand_name": "brand_name",
     "category": "category_name", "chapter": "chapter_name", "location": "location",
+    "phone": "phone", "phone_number": "phone", "industry_name": "brand_name", "preview_link": "preview_link",
 }
 SAMPLE_VALUES = {
     "name": "Hitesh", "brand_name": "Hitesh Electrical", "category_name": "Electrical Contractor",
     "chapter_name": "Gazelles", "location": "Dubai", "custom": "sample",
+    "phone": "+919876543210", "preview_link": "https://example.com/preview/kumar",
 }
 
 # Strong references to running sender tasks (asyncio only keeps weak ones).
@@ -345,6 +349,7 @@ async def _get_settings(db) -> dict:
         "waba_id": os.environ.get("WHATSAPP_WABA_ID", ""),
         "verify_token": os.environ.get("WHATSAPP_VERIFY_TOKEN", ""),
         "app_secret": os.environ.get("WHATSAPP_APP_SECRET", ""),
+        "app_id": os.environ.get("WHATSAPP_APP_ID", ""),
     }
     s = {k: doc.get(k) or v for k, v in env.items()}
     s["api_version"] = doc.get("api_version") or DEFAULT_API_VERSION
@@ -391,6 +396,7 @@ def _phone_for(entry: dict, s: dict) -> str:
 
 
 class SettingsUpdate(BaseModel):
+    app_id: Optional[str] = None
     access_token: Optional[str] = None   # blank / omitted = keep the saved one
     phone_number_id: Optional[str] = None
     waba_id: Optional[str] = None
@@ -408,6 +414,7 @@ def _public_settings(s: dict) -> dict:
         "configured": bool(s.get("access_token") and s.get("phone_number_id")),
         "phone_number_id": s.get("phone_number_id", ""),
         "waba_id": s.get("waba_id", ""),
+        "app_id": s.get("app_id", ""),
         "access_token_masked": _mask(s.get("access_token", "")),
         "verify_token": s.get("verify_token", ""),
         "app_secret_set": bool(s.get("app_secret")),
@@ -664,6 +671,81 @@ async def token_check(request: Request):
 
 # ============================ templates ============================
 
+def _https_url(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+        return bool(parts.scheme == "https" and parts.hostname and not parts.username and not parts.password
+                    and not any(ch.isspace() for ch in value) and "{{" not in value and len(value) <= 2000)
+    except ValueError:
+        return False
+
+
+@bni_campaign_router.post("/template-images")
+async def upload_template_image(request: Request):
+    """Persist a small image and obtain Meta's template approval sample handle."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    s = await _get_settings(db)
+    _require_configured(s, need_waba=True)
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Choose a JPEG or PNG image under 5 MB")
+    content = bytes(content)
+    mime = "image/png" if content.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg" if content.startswith(b"\xff\xd8\xff") else ""
+    if not mime:
+        raise HTTPException(status_code=400, detail="Choose a JPEG or PNG image")
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(io.BytesIO(content)) as decoded:
+            if decoded.format not in ("PNG", "JPEG"):
+                raise ValueError("Unsupported image")
+            decoded.verify()
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(status_code=400, detail="The image is damaged or too large to decode. Choose another JPEG or PNG.")
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        app_id = s.get("app_id")
+        if not app_id:
+            debug = await client.get(_graph(s, "debug_token"), params={"input_token": _clean_token(s["access_token"])}, headers=_auth(s))
+            app_id = (debug.json().get("data") or {}).get("app_id") if debug.status_code == 200 else None
+        if not app_id:
+            raise HTTPException(status_code=400, detail="Add your Meta App ID in Campaigns > Setup to upload template images")
+        session = await client.post(_graph(s, f"{app_id}/uploads"),
+                                    params={"file_name": "template.png" if mime == "image/png" else "template.jpg",
+                                            "file_length": len(content), "file_type": mime}, headers=_auth(s))
+        data = session.json()
+        if session.status_code not in (200, 201) or not data.get("id"):
+            raise HTTPException(status_code=400, detail=_meta_error(data))
+        uploaded = await client.post(_graph(s, data["id"]), content=content,
+                                     headers={"Authorization": f"OAuth {_clean_token(s['access_token'])}", "file_offset": "0", "Content-Type": mime})
+        data = uploaded.json()
+        if uploaded.status_code not in (200, 201) or not data.get("h"):
+            raise HTTPException(status_code=400, detail=_meta_error(data))
+    image_id = uuid.uuid4().hex
+    await db.bni_template_images.insert_one({"image_id": image_id, "content": content, "mime": mime,
+                                            "handle": data["h"], "created_by": user.user_id, "created_at": _iso()})
+    return {"image_id": image_id, "url": _image_url(request, image_id)}
+
+
+def _image_url(request: Request, image_id: str) -> str:
+    url = str(request.url_for("get_template_image", image_id=image_id))
+    if request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https":
+        url = url.replace("http://", "https://", 1)
+    return url
+
+
+@bni_campaign_router.get("/template-images/{image_id}", name="get_template_image")
+async def get_template_image(image_id: str):
+    # Unguessable public asset URL: Meta must fetch the header when sending.
+    from server import db
+    image = await db.bni_template_images.find_one({"image_id": image_id})
+    if not image:
+        raise HTTPException(status_code=404, detail="Image not found")
+    return Response(content=bytes(image["content"]), media_type=image["mime"],
+                    headers={"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"})
+
+
 def _parse_template(t: dict) -> dict:
     body, header, footer, buttons = "", None, "", []
     supported, reason = True, ""
@@ -673,7 +755,7 @@ def _parse_template(t: dict) -> dict:
             body = c.get("text", "")
         elif ctype == "HEADER":
             header = {"format": c.get("format"), "text": c.get("text", "")}
-            if c.get("format") != "TEXT":
+            if c.get("format") not in ("TEXT", "IMAGE"):
                 supported, reason = False, f"{c.get('format', '').lower()} headers aren't supported for campaigns yet"
             elif count_variables(c.get("text", "")):
                 supported, reason = False, "header variables aren't supported for campaigns yet"
@@ -681,7 +763,7 @@ def _parse_template(t: dict) -> dict:
             footer = c.get("text", "")
         elif ctype == "BUTTONS":
             for b in c.get("buttons") or []:
-                buttons.append({"type": b.get("type"), "text": b.get("text", "")})
+                buttons.append({"type": b.get("type"), "text": b.get("text", ""), "url": b.get("url", "")})
                 if b.get("type") == "URL" and "{{" in (b.get("url") or ""):
                     supported, reason = False, "dynamic URL buttons aren't supported for campaigns yet"
     return {
@@ -764,6 +846,10 @@ class TemplateCreate(BaseModel):
     body: str                     # with {{name}}, {{company}}, {{category}}, {{chapter}}, {{location}}
     footer: str = ""
     quick_replies: List[str] = []  # e.g. ["Interested", "Not now"]
+    image_id: str = ""
+    booking_url: str = ""
+    booking_button_text: str = "Book a free consultation"
+    source: str = "outreach"
 
 
 @bni_campaign_router.post("/templates")
@@ -787,15 +873,31 @@ async def create_template(payload: TemplateCreate, request: Request):
     if re.match(r"^\s*\{\{", body) or re.search(r"\}\}\s*[.!?]?\s*$", body):
         raise HTTPException(status_code=400, detail="Meta rejects a message that starts or ends with a variable — add some words before/after it.")
     replies = [r.strip()[:25] for r in payload.quick_replies if r.strip()][:3]
+    booking_url = payload.booking_url.strip()
+    if booking_url and not _https_url(booking_url):
+        raise HTTPException(status_code=400, detail="Booking URL must be a complete HTTPS URL without variables")
+    if booking_url and not 1 <= len(payload.booking_button_text.strip()) <= 25:
+        raise HTTPException(status_code=400, detail="Button text must be between 1 and 25 characters")
+    if len(body) > 1024:
+        raise HTTPException(status_code=400, detail="Message body must be at most 1024 characters")
+    image = None
+    if payload.image_id:
+        image = await db.bni_template_images.find_one({"image_id": payload.image_id})
+        if not image:
+            raise HTTPException(status_code=400, detail="Upload the template image again")
 
     body_component = {"type": "BODY", "text": body}
     if var_map:
         body_component["example"] = {"body_text": [[SAMPLE_VALUES[v] for v in var_map]]}
     components = [body_component]
+    if image:
+        components.insert(0, {"type": "HEADER", "format": "IMAGE", "example": {"header_handle": [image["handle"]]}})
     if payload.footer.strip():
         components.append({"type": "FOOTER", "text": payload.footer.strip()[:60]})
-    if replies:
-        components.append({"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": r} for r in replies]})
+    buttons = ([{"type": "URL", "text": payload.booking_button_text.strip(), "url": booking_url}] if booking_url else [])
+    buttons.extend({"type": "QUICK_REPLY", "text": r} for r in replies)
+    if buttons:
+        components.append({"type": "BUTTONS", "buttons": buttons})
 
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
@@ -815,9 +917,12 @@ async def create_template(payload: TemplateCreate, request: Request):
         "status": data.get("status") or "PENDING",
         "category": data.get("category") or payload.category,
         "body": body,
-        "header": None,
+        "header": {"format": "IMAGE"} if image else None,
+        "image_id": payload.image_id,
+        "image_url": _image_url(request, payload.image_id) if image else "",
+        "source": payload.source,
         "footer": payload.footer.strip(),
-        "buttons": [{"type": "QUICK_REPLY", "text": r} for r in replies],
+        "buttons": buttons,
         "variable_count": len(var_map),
         "variable_map": var_map,
         "supported": True,
@@ -840,6 +945,7 @@ class AudienceFilter(BaseModel):
     statuses: List[str] = []             # outreach statuses; empty = any (outreach only)
     skip_previously_messaged: bool = True
     exclude_outreach_ids: List[str] = []
+    include_outreach_ids: Optional[List[str]] = None  # None = all; [] = nobody
 
 
 def _boss_lead_as_member(lead: dict) -> dict:
@@ -860,6 +966,7 @@ def _boss_lead_as_member(lead: dict) -> dict:
         # country code changes before this lead is added to a campaign.
         "phone": f"+{lead['wa_phone']}" if lead.get("wa_phone") else lead.get("phone", ""),
         "wa_opt_out": lead.get("wa_opt_out", False),
+        "preview_link": lead.get("preview_link", ""),
     }
 
 
@@ -870,6 +977,8 @@ async def _resolve_audience(db, f: AudienceFilter, s: dict):
         raise HTTPException(status_code=400, detail="Audience source must be 'outreach' or 'boss2026'")
     if f.source == "boss2026":
         query = {"category": {"$in": f.category_names}} if f.category_names else {}
+        if f.include_outreach_ids is not None:
+            query["lead_id"] = {"$in": f.include_outreach_ids}
         rows = [_boss_lead_as_member(x) for x in await db.boss2026_leads.find(query, {"_id": 0}).to_list(20000)]
     else:
         query = {}
@@ -877,6 +986,8 @@ async def _resolve_audience(db, f: AudienceFilter, s: dict):
             query["category_name"] = {"$in": f.category_names}
         if f.statuses:
             query["status"] = {"$in": f.statuses}
+        if f.include_outreach_ids is not None:
+            query["outreach_id"] = {"$in": f.include_outreach_ids}
         rows = await db.bni_outreach.find(query, {"_id": 0}).to_list(20000)
     messaged = set()
     if f.skip_previously_messaged:
@@ -967,7 +1078,7 @@ async def preview_audience(payload: PreviewRequest, request: Request):
         "skipped": skipped,
         "by_category": sorted([{"category_name": k, "count": v} for k, v in by_category.items()], key=lambda x: -x["count"]),
         "members": [
-            {k: e.get(k, "") for k in ("outreach_id", "name", "brand_name", "category_name", "chapter_name", "location", "status", "wa_phone")}
+            {k: e.get(k, "") for k in ("outreach_id", "name", "phone", "preview_link", "brand_name", "category_name", "chapter_name", "location", "status", "wa_phone")}
             for e in eligible[:500]
         ],
         "daily_send_cap": s["daily_send_cap"],
@@ -985,6 +1096,7 @@ _BOSS_FIELDS = {
     "phone": ("phone", "phone_number", "mobile", "mobile_number", "whatsapp", "whatsapp_number", "contact_number"),
     "industry_name": ("industry_name", "industry", "company", "company_name", "business_name", "brand_name"),
     "category": ("category", "category_name", "business_category"),
+    "preview_link": ("preview_link", "preview_url", "website_url", "website", "demo_url"),
 }
 
 
@@ -1039,6 +1151,9 @@ async def boss2026_ingest(request: Request):
             rejected.append({"index": i, "reason": "not an object"})
             continue
         lead = {f: _boss_pick(item, f) for f in _BOSS_FIELDS}
+        if lead["preview_link"] and not _https_url(lead["preview_link"]):
+            rejected.append({"index": i, "reason": "preview_link must be a complete HTTPS URL"})
+            continue
         wa_phone = normalize_phone(lead["phone"], s["local_country_code"])
         if not wa_phone:
             rejected.append({"index": i, "reason": "missing or invalid phone", "phone": lead["phone"]})
@@ -1228,6 +1343,8 @@ async def create_campaign(payload: CampaignCreate, request: Request):
     if not tpl.get("supported", True):
         raise HTTPException(status_code=400, detail=f'Template "{tpl["name"]}": {tpl.get("unsupported_reason")}')
     variables = [v.dict() for v in payload.variables][:tpl.get("variable_count", 0)]
+    if (tpl.get("header") or {}).get("format") == "IMAGE" and not tpl.get("image_url"):
+        raise HTTPException(status_code=400, detail="This image template has no saved image. Create an image template in Boss2026 > WhatsApp templates.")
     if len(variables) != tpl.get("variable_count", 0):
         raise HTTPException(status_code=400, detail=f"This template needs {tpl.get('variable_count', 0)} variable(s) mapped")
     for v in variables:
@@ -1240,6 +1357,10 @@ async def create_campaign(payload: CampaignCreate, request: Request):
     eligible, skipped = await _resolve_audience(db, payload.audience, s)
     if not eligible:
         raise HTTPException(status_code=400, detail="No members to send to with these filters")
+    if any(v["source"] == "preview_link" and not v.get("fallback") for v in variables):
+        missing_links = sum(not e.get("preview_link") for e in eligible)
+        if missing_links:
+            raise HTTPException(status_code=400, detail=f"{missing_links} selected leads have no preview link. Add their links or choose a template without a preview-link variable.")
     plan = _schedule_plan(payload.schedule, eligible, s) if payload.schedule else {}
     if plan and all(at <= _now() for _, at in plan.values()):
         raise HTTPException(status_code=400, detail="That time has already passed for every member — pick a later date or time.")
@@ -1253,6 +1374,8 @@ async def create_campaign(payload: CampaignCreate, request: Request):
         "template_name": tpl["name"],
         "template_language": tpl["language"],
         "template_body": tpl["body"],
+        "template_image_url": tpl.get("image_url", ""),
+        "template_buttons": tpl.get("buttons", []),
         "variables": variables,
         "audience": payload.audience.dict(),
         "skipped": skipped,
@@ -1369,8 +1492,13 @@ async def _send_template(client, s: dict, to: str, camp: dict, params: List[str]
         "type": "template",
         "template": {"name": camp["template_name"], "language": {"code": camp["template_language"]}},
     }
+    components = []
+    if camp.get("template_image_url"):
+        components.append({"type": "header", "parameters": [{"type": "image", "image": {"link": camp["template_image_url"]}}]})
     if params:
-        payload["template"]["components"] = [{"type": "body", "parameters": [{"type": "text", "text": p} for p in params]}]
+        components.append({"type": "body", "parameters": [{"type": "text", "text": p} for p in params]})
+    if components:
+        payload["template"]["components"] = components
     resp = await client.post(_graph(s, f"{s['phone_number_id']}/messages"), json=payload, headers=_auth(s))
     data = resp.json() if resp.content else {}
     if resp.status_code == 200 and data.get("messages"):

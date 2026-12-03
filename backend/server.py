@@ -177,6 +177,7 @@ async def startup_tasks():
             ("leads_v2", [("lead_owner", 1)], {}),
             ("push_subscriptions", [("user_id", 1)], {}),
             ("push_subscriptions", [("endpoint", 1)], {"unique": True}),
+            ("bni_template_images", [("image_id", 1)], {"unique": True}),
         ]
         for coll_name, keys, opts in idx_targets:
             try:
