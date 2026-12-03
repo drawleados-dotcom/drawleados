@@ -119,11 +119,17 @@ git push origin main
 ```
 
 Visit the **Actions** tab in your GitHub repo to watch the deploy run.
-It will:
-1. Build the frontend on GitHub's runner (sanity check)
-2. SSH into your VPS
-3. Pull latest code, rebuild frontend, restart backend
-4. Run a health check on https://seyalos.com/api
+It will (typically under a minute):
+1. Build the backend and frontend images on GitHub's runners, in parallel and
+   cached, and push them to GHCR (`ghcr.io/drawleados-dotcom/drawlead-*`).
+   Each image is tagged by a hash of its sources, so an unchanged side is skipped.
+2. SSH into the VPS and run `deploy/remote-deploy.sh`: sync the repo, pull the
+   two images, `docker compose up -d --no-build`. Nothing is compiled on the VPS.
+3. Wait for `/api/health` to answer, and fail the run if it does not.
+
+Secrets used: `HOST`, `USERNAME`, `PORT`, `SSH_PRIVATE_KEY` (plus optional
+`RESEND_API_KEY`, `VAPID_*`). The frontend's `REACT_APP_BACKEND_URL` is read
+from `/opt/drawlead/deploy/.env` on the VPS at build time.
 
 ---
 

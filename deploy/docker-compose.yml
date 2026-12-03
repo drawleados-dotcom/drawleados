@@ -3,8 +3,6 @@
 # Usage on VPS:
 #   docker compose --env-file .env up -d --build
 
-version: "3.9"
-
 services:
   # ---------- MongoDB ----------
   mongo:
@@ -27,6 +25,9 @@ services:
 
   # ---------- Backend (FastAPI) ----------
   backend:
+    # CI (.github/workflows/deploy.yml) sets BACKEND_IMAGE to a pre-built GHCR
+    # image and runs `up --no-build`. Unset, compose builds locally as before.
+    image: ${BACKEND_IMAGE:-deploy-backend}
     build:
       context: ..
       dockerfile: deploy/backend.Dockerfile
@@ -47,6 +48,7 @@ services:
 
   # ---------- Frontend (React + nginx) ----------
   frontend:
+    image: ${FRONTEND_IMAGE:-deploy-frontend}
     build:
       context: ..
       dockerfile: deploy/frontend.Dockerfile

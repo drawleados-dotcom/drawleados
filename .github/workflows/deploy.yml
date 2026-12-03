@@ -1,49 +1,239 @@
 name: Deploy Drawlead
 
+# Fast deploy: images are built here (in parallel, cached) and pushed to GHCR;
+# the VPS only pulls them and swaps containers (deploy/remote-deploy.sh).
+# Each image is tagged by a hash of its own sources, so a side that did not
+# change is neither rebuilt nor restarted.
+
 on:
   push:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  BACKEND_REPO: ghcr.io/drawleados-dotcom/drawlead-backend
+  FRONTEND_REPO: ghcr.io/drawleados-dotcom/drawlead-frontend
+  SRC_LABEL: org.opencontainers.image.source=https://github.com/drawleados-dotcom/drawleados
 
 jobs:
-  deploy:
+  backend:
     runs-on: ubuntu-latest
-
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
     steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/checkout@v4
+
+      - name: Compute image tag
+        id: meta
+        run: |
+          h='${{ hashFiles('backend/**', 'deploy/backend.Dockerfile', '.dockerignore') }}'
+          echo "image=$BACKEND_REPO:be-${h:0:20}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
         with:
-          host: ${{ secrets.HOST }}
-          username: ${{ secrets.USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: ${{ secrets.PORT }}
-          script: |
-            set -e
-            cd /opt/drawlead
-            git fetch origin main
-            git reset --hard origin/main
-            if [ -n "${{ secrets.RESEND_API_KEY }}" ]; then
-              if grep -q '^RESEND_API_KEY=' backend/.env 2>/dev/null; then
-                sed -i "s|^RESEND_API_KEY=.*|RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}|" backend/.env
-              else
-                echo "RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}" >> backend/.env
-              fi
-            fi
-            if [ -n "${{ secrets.VAPID_PUBLIC_KEY }}" ] && [ -n "${{ secrets.VAPID_PRIVATE_KEY }}" ]; then
-              for pair in \
-                "VAPID_PUBLIC_KEY=${{ secrets.VAPID_PUBLIC_KEY }}" \
-                "VAPID_PRIVATE_KEY=${{ secrets.VAPID_PRIVATE_KEY }}" \
-                "VAPID_CLAIMS_EMAIL=${{ secrets.VAPID_CLAIMS_EMAIL || 'admin@drawlead.com' }}"; do
-                key="${pair%%=*}"
-                if grep -q "^${key}=" backend/.env 2>/dev/null; then
-                  sed -i "s|^${key}=.*|${pair}|" backend/.env
-                else
-                  echo "${pair}" >> backend/.env
-                fi
-              done
-            fi
-            /root/deploy-drawlead.sh
-            # deploy-drawlead.sh does its own pm2 restart as part of the normal
-            # deploy, which (without --update-env) can reapply pm2's last-cached
-            # environment snapshot and silently undo the .env edits above. Force
-            # one more restart with --update-env last, so it's the final word.
-            pm2 restart drawlead-backend --update-env || true
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        run: |
+          if docker manifest inspect "${{ steps.meta.outputs.image }}" >/dev/null 2>&1; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "Backend unchanged, reusing image."
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.hit != 'true'
+
+      - name: Build and push backend
+        if: steps.exists.outputs.hit != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/backend.Dockerfile
+          push: true
+          provenance: false
+          labels: ${{ env.SRC_LABEL }}
+          tags: |
+            ${{ steps.meta.outputs.image }}
+            ${{ env.BACKEND_REPO }}:latest
+          # Inline cache on :latest: apt + pip layers are reused unless
+          # requirements.txt changes, so a code-only change builds in seconds.
+          cache-from: type=registry,ref=${{ env.BACKEND_REPO }}:latest
+          cache-to: type=inline
+
+  frontend:
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HOST }}
+          SSH_USER: ${{ secrets.USERNAME }}
+          SSH_PORT: ${{ secrets.PORT }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  LogLevel ERROR\n' \
+            "$SSH_HOST" "$SSH_USER" "${SSH_PORT:-22}" > ~/.ssh/config
+
+      # REACT_APP_BACKEND_URL is baked into the bundle at build time; production's
+      # value lives only in the VPS .env, so read it from there. When a frontend
+      # is already running, check the value really is the one its bundle uses.
+      - name: Read production REACT_APP_BACKEND_URL
+        id: url
+        run: |
+          url=$(ssh vps 'bash -s' <<'EOS'
+          set -e
+          u=$(sed -n 's/^REACT_APP_BACKEND_URL=//p' /opt/drawlead/deploy/.env | head -n1 | tr -d '\r')
+          u=${u#\"}; u=${u%\"}; u=${u#\'}; u=${u%\'}
+          [ -n "$u" ] || { echo "REACT_APP_BACKEND_URL is not set in /opt/drawlead/deploy/.env" >&2; exit 1; }
+          if docker ps --format '{{.Names}}' | grep -qx drawlead_frontend; then
+            docker exec drawlead_frontend grep -rqF -- "$u" /usr/share/nginx/html/static/js \
+              || { echo "REACT_APP_BACKEND_URL ($u) is not what the live bundle uses" >&2; exit 1; }
+          fi
+          printf '%s' "$u"
+          EOS
+          )
+          echo "REACT_APP_BACKEND_URL=$url"
+          echo "value=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Compute image tag
+        id: meta
+        env:
+          URL: ${{ steps.url.outputs.value }}
+        run: |
+          src='${{ hashFiles('frontend/**', 'deploy/nginx.conf', 'deploy/frontend.static.Dockerfile') }}'
+          tag=$(printf '%s|%s' "$src" "$URL" | sha256sum | cut -c1-20)
+          echo "image=$FRONTEND_REPO:fe-$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already built?
+        id: exists
+        run: |
+          if docker manifest inspect "${{ steps.meta.outputs.image }}" >/dev/null 2>&1; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"; echo "Frontend unchanged, reusing image."
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.exists.outputs.hit != 'true'
+        with:
+          node-version: 20
+
+      - name: Restore node_modules
+        if: steps.exists.outputs.hit != 'true'
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: |
+            frontend/node_modules
+            !frontend/node_modules/.cache
+          key: nm-${{ runner.os }}-node20-${{ hashFiles('frontend/package.json', 'frontend/yarn.lock') }}
+
+      # webpack 5 persistent cache + babel-loader cache (CRA 5 keeps both in
+      # node_modules/.cache): makes rebuilds incremental.
+      - name: Restore webpack cache
+        if: steps.exists.outputs.hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: frontend/node_modules/.cache
+          key: webpack-${{ runner.os }}-${{ github.sha }}
+          restore-keys: webpack-${{ runner.os }}-
+
+      - name: Install dependencies
+        if: steps.exists.outputs.hit != 'true' && steps.nm.outputs.cache-hit != 'true'
+        working-directory: frontend
+        run: yarn install --non-interactive --network-timeout 600000
+
+      - name: Build bundle
+        if: steps.exists.outputs.hit != 'true'
+        working-directory: frontend
+        env:
+          REACT_APP_BACKEND_URL: ${{ steps.url.outputs.value }}
+          CI: "false"                  # CRA would otherwise fail the build on lint warnings
+          DISABLE_ESLINT_PLUGIN: "true"
+          GENERATE_SOURCEMAP: "false"
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: yarn build
+
+      - name: Save webpack cache
+        if: steps.exists.outputs.hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: frontend/node_modules/.cache
+          key: webpack-${{ runner.os }}-${{ github.sha }}
+
+      - name: Package and push frontend image
+        if: steps.exists.outputs.hit != 'true'
+        run: |
+          mkdir -p _web
+          cp -r frontend/build _web/html
+          cp deploy/nginx.conf _web/nginx.conf
+          docker build -q -f deploy/frontend.static.Dockerfile --label "$SRC_LABEL" \
+            -t "${{ steps.meta.outputs.image }}" _web
+          docker push -q "${{ steps.meta.outputs.image }}"
+
+  deploy:
+    needs: [ backend, frontend ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: deploy/remote-deploy.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.HOST }}
+          SSH_USER: ${{ secrets.USERNAME }}
+          SSH_PORT: ${{ secrets.PORT }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  LogLevel ERROR\n' \
+            "$SSH_HOST" "$SSH_USER" "${SSH_PORT:-22}" > ~/.ssh/config
+
+      - name: Deploy on VPS
+        env:
+          GIT_SHA: ${{ github.sha }}
+          BACKEND_IMAGE: ${{ needs.backend.outputs.image }}
+          FRONTEND_IMAGE: ${{ needs.frontend.outputs.image }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
+        run: |
+          {
+            for v in GIT_SHA BACKEND_IMAGE FRONTEND_IMAGE GHCR_USER GHCR_TOKEN \
+                     RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL; do
+              printf 'export %s=%q\n' "$v" "${!v}"
+            done
+            cat deploy/remote-deploy.sh
+          } | ssh vps 'bash -s'
