@@ -29,6 +29,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List, Optional
@@ -833,22 +834,48 @@ async def create_template(payload: TemplateCreate, request: Request):
 # ============================ audience ============================
 
 class AudienceFilter(BaseModel):
+    source: str = "outreach"             # outreach = BNI Outreach rows | boss2026 = Boss2026 API leads
     category_names: List[str] = []       # empty = every category
-    location_type: str = "all"           # all | local | international
-    statuses: List[str] = []             # outreach statuses; empty = any
+    location_type: str = "all"           # all | local | international (outreach only)
+    statuses: List[str] = []             # outreach statuses; empty = any (outreach only)
     skip_previously_messaged: bool = True
     exclude_outreach_ids: List[str] = []
 
 
+def _boss_lead_as_member(lead: dict) -> dict:
+    """A Boss2026 lead shaped like an outreach row, so the whole campaign
+    pipeline (variables, recipients, stats, inbox) works unchanged. Its
+    lead_id ("boss_…") stands in for outreach_id; updates aimed at
+    bni_outreach by that id simply match nothing."""
+    return {
+        "outreach_id": lead["lead_id"],
+        "name": lead.get("name", ""),
+        "brand_name": lead.get("industry_name", ""),
+        "category_name": lead.get("category", ""),
+        "chapter_name": "",
+        "location": "",
+        "location_type": "local",
+        "status": "",
+        "phone": lead.get("phone", ""),
+        "wa_opt_out": lead.get("wa_opt_out", False),
+    }
+
+
 async def _resolve_audience(db, f: AudienceFilter, s: dict):
-    """Outreach rows matching the filter, split into sendable members and the
-    reasons the rest are skipped."""
-    query = {}
-    if f.category_names:
-        query["category_name"] = {"$in": f.category_names}
-    if f.statuses:
-        query["status"] = {"$in": f.statuses}
-    rows = await db.bni_outreach.find(query, {"_id": 0}).to_list(20000)
+    """Outreach rows (or Boss2026 leads) matching the filter, split into
+    sendable members and the reasons the rest are skipped."""
+    if f.source not in ("outreach", "boss2026"):
+        raise HTTPException(status_code=400, detail="Audience source must be 'outreach' or 'boss2026'")
+    if f.source == "boss2026":
+        query = {"category": {"$in": f.category_names}} if f.category_names else {}
+        rows = [_boss_lead_as_member(x) for x in await db.boss2026_leads.find(query, {"_id": 0}).to_list(20000)]
+    else:
+        query = {}
+        if f.category_names:
+            query["category_name"] = {"$in": f.category_names}
+        if f.statuses:
+            query["status"] = {"$in": f.statuses}
+        rows = await db.bni_outreach.find(query, {"_id": 0}).to_list(20000)
     messaged = set()
     if f.skip_previously_messaged:
         messaged = set(await db.bni_campaign_recipients.distinct(
@@ -944,6 +971,141 @@ async def preview_audience(payload: PreviewRequest, request: Request):
         "daily_send_cap": s["daily_send_cap"],
         "schedule_breakdown": breakdown,
     }
+
+
+# ============================ Boss2026 leads ============================
+# Leads pushed in by an external system through a public, API-key protected
+# endpoint, listed in the Boss2026 tab, and usable as a campaign audience
+# (AudienceFilter.source == "boss2026").
+
+_BOSS_FIELDS = {
+    "name": ("name", "full_name", "contact_name", "lead_name"),
+    "phone": ("phone", "phone_number", "mobile", "mobile_number", "whatsapp", "whatsapp_number", "contact_number"),
+    "industry_name": ("industry_name", "industry", "company", "company_name", "business_name", "brand_name"),
+    "category": ("category", "category_name", "business_category"),
+}
+
+
+def _boss_pick(item: dict, field: str) -> str:
+    lowered = {str(k).strip().lower().replace(" ", "_"): v for k, v in item.items()}
+    for key in _BOSS_FIELDS[field]:
+        v = lowered.get(key)
+        if v not in (None, ""):
+            return " ".join(str(v).split())
+    return ""
+
+
+async def _boss_api_key(db, regenerate: bool = False) -> str:
+    doc = await db.wa_settings.find_one({"key": "boss2026"}, {"_id": 0}) or {}
+    if doc.get("api_key") and not regenerate:
+        return doc["api_key"]
+    key = f"boss_{secrets.token_urlsafe(32)}"
+    await db.wa_settings.update_one(
+        {"key": "boss2026"}, {"$set": {"api_key": key, "api_key_created_at": _iso()}}, upsert=True,
+    )
+    return key
+
+
+@bni_campaign_router.post("/boss2026/ingest")
+async def boss2026_ingest(request: Request):
+    """Public — called by the lead source. Auth: header `X-API-Key: <key>`.
+    Body: one lead object, a list of them, or {"leads": [...]}. Each lead
+    needs a phone; name, industry_name and category are optional. A lead
+    whose phone is already saved is updated instead of duplicated."""
+    from server import db
+    doc = await db.wa_settings.find_one({"key": "boss2026"}, {"_id": 0}) or {}
+    given = request.headers.get("x-api-key") or ""
+    if not doc.get("api_key") or not hmac.compare_digest(given.encode(), doc["api_key"].encode()):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Body must be JSON")
+    items = body.get("leads") if isinstance(body, dict) and "leads" in body else body
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400, detail="Send a lead object, a list of leads, or {\"leads\": [...]}")
+    if len(items) > 1000:
+        raise HTTPException(status_code=400, detail="At most 1000 leads per request")
+
+    s = await _get_settings(db)
+    now = _iso()
+    created, updated, rejected = 0, 0, []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            rejected.append({"index": i, "reason": "not an object"})
+            continue
+        lead = {f: _boss_pick(item, f) for f in _BOSS_FIELDS}
+        wa_phone = normalize_phone(lead["phone"], s["local_country_code"])
+        if not wa_phone:
+            rejected.append({"index": i, "reason": "missing or invalid phone", "phone": lead["phone"]})
+            continue
+        res = await db.boss2026_leads.update_one(
+            {"wa_phone": wa_phone},
+            {
+                "$set": {**{k: v for k, v in lead.items() if v}, "wa_phone": wa_phone, "updated_at": now},
+                "$setOnInsert": {
+                    "lead_id": f"boss_{uuid.uuid4().hex[:12]}", "source": "api", "created_at": now, "wa_opt_out": False,
+                    **{k: "" for k, v in lead.items() if not v},
+                },
+            },
+            upsert=True,
+        )
+        if res.upserted_id is not None:
+            created += 1
+        else:
+            updated += 1
+    return {"created": created, "updated": updated, "rejected": rejected}
+
+
+@bni_campaign_router.get("/boss2026/leads")
+async def boss2026_list(request: Request, search: Optional[str] = None):
+    from server import get_current_user, db
+    await get_current_user(request)
+    query = {}
+    if search and search.strip():
+        rx = {"$regex": re.escape(search.strip()), "$options": "i"}
+        query = {"$or": [{"name": rx}, {"phone": rx}, {"wa_phone": rx}, {"industry_name": rx}, {"category": rx}]}
+    leads = await db.boss2026_leads.find(query, {"_id": 0}).sort("created_at", -1).to_list(20000)
+    messaged = set(await db.bni_campaign_recipients.distinct(
+        "outreach_id", {"outreach_id": {"$in": [l["lead_id"] for l in leads]}, "send_status": {"$in": ["sent", "delivered", "read"]}},
+    )) if leads else set()
+    for l in leads:
+        l["messaged"] = l["lead_id"] in messaged
+    return leads
+
+
+@bni_campaign_router.get("/boss2026/categories")
+async def boss2026_categories(request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    cats = await db.boss2026_leads.distinct("category")
+    return sorted(c for c in cats if c)
+
+
+@bni_campaign_router.delete("/boss2026/leads/{lead_id}")
+async def boss2026_delete(lead_id: str, request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    res = await db.boss2026_leads.delete_one({"lead_id": lead_id})
+    if res.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"success": True}
+
+
+@bni_campaign_router.get("/boss2026/api-key")
+async def boss2026_get_key(request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    return {"api_key": await _boss_api_key(db)}
+
+
+@bni_campaign_router.post("/boss2026/api-key/regenerate")
+async def boss2026_regenerate_key(request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    return {"api_key": await _boss_api_key(db, regenerate=True)}
 
 
 # ============================ campaigns ============================
@@ -1515,6 +1677,10 @@ async def inbox_conversations(request: Request):
     members = {m["outreach_id"]: m for m in await db.bni_outreach.find(
         {"outreach_id": {"$in": ids}}, {"_id": 0, "outreach_id": 1, "name": 1, "brand_name": 1, "category_name": 1, "status": 1}
     ).to_list(len(ids) + 10)}
+    boss_ids = [i for i in ids if i.startswith("boss_")]
+    if boss_ids:
+        for lead in await db.boss2026_leads.find({"lead_id": {"$in": boss_ids}}, {"_id": 0}).to_list(len(boss_ids) + 10):
+            members[lead["lead_id"]] = {**_boss_lead_as_member(lead), "status": "Boss2026"}
     out = []
     for c in convs:
         m = members.get(c.get("outreach_id")) or {}
@@ -1711,7 +1877,12 @@ async def _handle_inbound(db, s: dict, msg: dict, profile_name: str):
         await db.bni_campaign_recipients.update_one(
             {"recipient_id": recipient["recipient_id"]}, {"$set": update, "$inc": {"reply_count": 1}},
         )
-    if outreach_id:
+    if outreach_id.startswith("boss_"):
+        set_fields = {"wa_last_reply_at": ts, "updated_at": _iso()}
+        if " ".join(text.lower().split()) in OPT_OUT_WORDS:
+            set_fields["wa_opt_out"] = True
+        await db.boss2026_leads.update_one({"lead_id": outreach_id}, {"$set": set_fields})
+    elif outreach_id:
         set_fields = {"wa_last_reply_at": ts, "updated_at": _iso()}
         if " ".join(text.lower().split()) in OPT_OUT_WORDS:
             set_fields["wa_opt_out"] = True

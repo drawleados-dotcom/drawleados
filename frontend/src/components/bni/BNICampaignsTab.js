@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import {
   BarChart3, Megaphone, MessagesSquare, Inbox, Settings2, Plus, Play, Pause, Eye, Trash2, RefreshCw,
-  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock,
+  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -20,6 +20,7 @@ import { toast } from 'sonner';
 const SUB_TABS = [
   { key: 'overview', label: 'Overview', icon: BarChart3 },
   { key: 'campaigns', label: 'Campaigns', icon: Megaphone },
+  { key: 'boss2026', label: 'Boss2026', icon: Users },
   { key: 'responses', label: 'Responses', icon: MessagesSquare },
   { key: 'inbox', label: 'Inbox', icon: Inbox },
   { key: 'setup', label: 'Setup', icon: Settings2 },
@@ -175,6 +176,12 @@ const BNICampaignsTab = ({ categories, bgCard, bgSecondary, textPrimary, textSec
         <CampaignsPanel
           campaigns={campaigns} templates={templates} categories={categories} settings={settings}
           reload={loadCampaigns} onOpenChat={openChat} onGoSetup={() => setSub('setup')} {...shared}
+        />
+      )}
+      {sub === 'boss2026' && (
+        <Boss2026Panel
+          templates={templates} categories={categories} settings={settings} onGoSetup={() => setSub('setup')}
+          onCampaignCreated={() => { loadCampaigns(); setSub('campaigns'); }} {...shared}
         />
       )}
       {sub === 'responses' && <ResponsesPanel campaigns={campaigns} onOpenChat={openChat} {...shared} />}
@@ -415,8 +422,11 @@ function CampaignsPanel({ campaigns, templates, categories, settings, reload, on
   );
 }
 
-function NewCampaignDialog({ templates, categories, settings, onClose, onCreated, onGoSetup, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+function NewCampaignDialog({ templates, categories, settings, onClose, onCreated, onGoSetup, initialSource = 'outreach', bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
   const approved = useMemo(() => templates.filter((t) => t.status === 'APPROVED' && t.supported !== false), [templates]);
+  const [source, setSource] = useState(initialSource); // outreach | boss2026
+  const [bossCategories, setBossCategories] = useState([]);
+  const isBoss = source === 'boss2026';
   const [name, setName] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [variables, setVariables] = useState([]);
@@ -441,18 +451,27 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
     setVariables(Array.from({ length: tpl.variable_count || 0 }, (_, i) => ({ source: map[i] || (i === 0 ? 'name' : 'custom'), value: '', fallback: '' })));
   }, [templateId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!isBoss) return;
+    api.get('/bni/campaigns/boss2026/categories').then((r) => setBossCategories(r.data || [])).catch(() => setBossCategories([]));
+  }, [isBoss]);
+  // Category names differ between the two sources, so switching clears the picks.
+  useEffect(() => { setSelectedCats([]); }, [source]);
+
   const categoryNames = useMemo(() => {
     const q = catSearch.trim().toLowerCase();
-    return categories
-      .map((c) => c.name)
+    const all = isBoss ? bossCategories : categories.map((c) => c.name);
+    return all
       .filter((n) => n && (!q || n.toLowerCase().includes(q)))
       .sort((a, b) => a.localeCompare(b));
-  }, [categories, catSearch]);
+  }, [categories, bossCategories, isBoss, catSearch]);
 
-  const audience = { category_names: selectedCats, location_type: locationType, statuses, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [] };
+  const audience = isBoss
+    ? { source, category_names: selectedCats, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [] }
+    : { source, category_names: selectedCats, location_type: locationType, statuses, skip_previously_messaged: skipMessaged, exclude_outreach_ids: [] };
   const schedule = when === 'schedule' ? { date: schedDate, time: schedTime, mode: schedMode, timezone: schedMode === 'fixed' ? schedTz : '' } : null;
   // Any change to the audience or schedule invalidates the last preview.
-  useEffect(() => { setPreview(null); }, [selectedCats, locationType, statuses, skipMessaged, when, schedDate, schedTime, schedMode, schedTz]);
+  useEffect(() => { setPreview(null); }, [source, selectedCats, locationType, statuses, skipMessaged, when, schedDate, schedTime, schedMode, schedTz]);
 
   const toggle = (list, setList, v) => setList(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
@@ -546,6 +565,16 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
           {/* 2. Audience */}
           <section className="space-y-3">
             <p className={`font-semibold ${textPrimary}`}>2. Members</p>
+            <div className={`inline-flex rounded-lg border ${borderColor} p-1 ${bgSecondary}`}>
+              {[['outreach', 'BNI Outreach members'], ['boss2026', 'Boss2026 leads']].map(([k, l]) => (
+                <button key={k} type="button" onClick={() => setSource(k)} className={`px-4 py-1.5 text-sm font-medium rounded-md ${source === k ? 'bg-[#6366f1] text-white' : textSecondary}`} data-testid={`bni-campaign-source-${k}`}>{l}</button>
+              ))}
+            </div>
+            {isBoss && (
+              <p className={`text-xs ${textSecondary}`}>
+                For Boss2026 leads, the variable “Company / brand” uses the lead's <b>Industry Name</b> and “Business category” uses its <b>Category</b>.
+              </p>
+            )}
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <Label className={textPrimary}>Business categories {selectedCats.length ? `(${selectedCats.length} selected)` : '(none selected = all categories)'}</Label>
@@ -564,6 +593,12 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
                 {categoryNames.length === 0 && <span className={`text-sm ${textSecondary}`}>No categories match.</span>}
               </div>
             </div>
+            {isBoss ? (
+              <label className={`flex items-center gap-2 text-sm ${textPrimary}`}>
+                <input type="checkbox" className="accent-[#6366f1]" checked={skipMessaged} onChange={(e) => setSkipMessaged(e.target.checked)} />
+                Skip leads already messaged by an earlier campaign
+              </label>
+            ) : (<>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <Label className={textPrimary}>Location</Label>
@@ -592,6 +627,7 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
                 ))}
               </div>
             </div>
+            </>)}
           </section>
 
           {/* 3. When */}
@@ -684,6 +720,174 @@ function NewCampaignDialog({ templates, categories, settings, onClose, onCreated
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+// ------------------------------------------------------------------ Boss2026
+
+const apiUrl = (path) => {
+  const base = API_BASE.startsWith('http') ? API_BASE : `${window.location.origin}${API_BASE}`;
+  return `${base}${path}`;
+};
+
+function Boss2026Panel({ templates, categories, settings, onGoSetup, onCampaignCreated, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const [leads, setLeads] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [showApi, setShowApi] = useState(false);
+  const [showNew, setShowNew] = useState(false);
+  const shared = { bgCard, bgSecondary, textPrimary, textSecondary, borderColor };
+  const ingestUrl = apiUrl('/bni/campaigns/boss2026/ingest');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setLeads((await api.get('/bni/campaigns/boss2026/leads', { params: search.trim() ? { search: search.trim() } : {} })).data || []);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to load Boss2026 leads');
+    } finally {
+      setLoading(false);
+    }
+  }, [search]);
+
+  useEffect(() => {
+    const t = setTimeout(load, 300);
+    return () => clearTimeout(t);
+  }, [load]);
+
+  const loadKey = async () => {
+    try { setApiKey((await api.get('/bni/campaigns/boss2026/api-key')).data.api_key); } catch (e) { toast.error('Failed to load API key'); }
+  };
+  useEffect(() => { if (showApi && !apiKey) loadKey(); }, [showApi]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const regenerate = async () => {
+    if (!window.confirm('Create a new API key? The current key stops working immediately — update it in the system that sends leads.')) return;
+    try {
+      setApiKey((await api.post('/bni/campaigns/boss2026/api-key/regenerate')).data.api_key);
+      setShowKey(true);
+      toast.success('New API key created');
+    } catch (e) {
+      toast.error('Failed to create a new key');
+    }
+  };
+
+  const remove = async (lead) => {
+    if (!window.confirm(`Delete lead "${lead.name || lead.phone}"?`)) return;
+    try {
+      await api.delete(`/bni/campaigns/boss2026/leads/${lead.lead_id}`);
+      setLeads((prev) => prev.filter((l) => l.lead_id !== lead.lead_id));
+      toast.success('Lead deleted');
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Failed to delete lead');
+    }
+  };
+
+  const copy = async (v) => { try { await navigator.clipboard.writeText(v); toast.success('Copied'); } catch (e) { toast.error('Copy failed'); } };
+  const sampleBody = '{"name": "Ravi Kumar", "phone": "+91 98765 43210", "industry_name": "Kumar Constructions", "category": "Construction"}';
+  const curl = `curl -X POST "${ingestUrl}" \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${showKey && apiKey ? apiKey : '<your API key>'}" \\\n  -d '${sampleBody}'`;
+
+  return (
+    <div className="space-y-4" data-testid="bni-boss2026">
+      {/* API details */}
+      <div className={`${bgCard} border ${borderColor} rounded-xl`}>
+        <button type="button" onClick={() => setShowApi(!showApi)} className={`w-full px-4 py-3 flex items-center justify-between font-semibold ${textPrimary}`}>
+          <span className="flex items-center gap-2"><KeyRound className="h-4 w-4" /> Lead API — send leads into Boss2026</span>
+          {showApi ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </button>
+        {showApi && (
+          <div className={`px-4 pb-4 space-y-3 text-sm ${textSecondary}`}>
+            <div>
+              <Label className={textPrimary}>Endpoint (POST)</Label>
+              <div className={`mt-1 flex items-center gap-2 rounded px-3 py-2 font-mono text-xs ${bgSecondary} ${textPrimary}`}>
+                <span className="break-all flex-1">{ingestUrl}</span>
+                <button type="button" onClick={() => copy(ingestUrl)} title="Copy"><Copy className="h-3.5 w-3.5" /></button>
+              </div>
+            </div>
+            <div>
+              <Label className={textPrimary}>API key — send it in the <code>X-API-Key</code> header</Label>
+              <div className={`mt-1 flex items-center gap-2 rounded px-3 py-2 font-mono text-xs ${bgSecondary} ${textPrimary}`}>
+                <span className="break-all flex-1">{apiKey ? (showKey ? apiKey : `${apiKey.slice(0, 9)}${'•'.repeat(20)}`) : 'Loading…'}</span>
+                <button type="button" onClick={() => setShowKey(!showKey)} title={showKey ? 'Hide' : 'Show'}><Eye className="h-3.5 w-3.5" /></button>
+                <button type="button" onClick={() => apiKey && copy(apiKey)} title="Copy"><Copy className="h-3.5 w-3.5" /></button>
+              </div>
+              <button type="button" onClick={regenerate} className="mt-1 text-xs text-[#ef4444] hover:underline">Create a new key (revokes the current one)</button>
+            </div>
+            <p>
+              Body: one lead, a list of leads, or <code>{'{"leads": [...]}'}</code> (up to 1000 per request). Fields: <code>name</code>, <code>phone</code> (required),{' '}
+              <code>industry_name</code>, <code>category</code>. Numbers without a country code get +{settings?.local_country_code || '91'}. A phone that's already saved updates that lead instead of adding a duplicate.
+            </p>
+            <div className={`relative rounded p-3 font-mono text-xs whitespace-pre-wrap break-all ${bgSecondary} ${textPrimary}`}>
+              {curl}
+              <button type="button" onClick={() => copy(curl)} className="absolute top-2 right-2" title="Copy"><Copy className="h-3.5 w-3.5" /></button>
+            </div>
+            <p>Response: <code>{'{"created": 1, "updated": 0, "rejected": []}'}</code> — rejected rows list the index and reason (e.g. missing phone).</p>
+          </div>
+        )}
+      </div>
+
+      {/* Leads */}
+      <div className={`${bgCard} border ${borderColor} rounded-xl overflow-hidden`}>
+        <div className={`px-4 py-3 border-b ${borderColor} flex items-center justify-between gap-2 flex-wrap`}>
+          <p className={`font-semibold ${textPrimary}`}>Boss2026 leads <span className={`font-normal ${textSecondary}`}>({leads.length})</span></p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="relative">
+              <Search className={`absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 ${textSecondary}`} />
+              <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, industry, category" className={`pl-9 w-64 ${bgSecondary} border ${borderColor}`} data-testid="bni-boss2026-search" />
+            </div>
+            <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /></Button>
+            <Button size="sm" onClick={() => setShowNew(true)} disabled={leads.length === 0} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="bni-boss2026-new-campaign">
+              <Send className="h-4 w-4 mr-1" /> WhatsApp campaign
+            </Button>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className={bgSecondary}>
+              <tr>
+                {['Name', 'Phone Number', 'Industry Name', 'Category', 'Added', ''].map((h) => (
+                  <th key={h} className={`px-4 py-2.5 text-left font-medium ${textSecondary}`}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className={`divide-y ${borderColor}`}>
+              {leads.map((l) => (
+                <tr key={l.lead_id} data-testid={`bni-boss2026-row-${l.lead_id}`}>
+                  <td className={`px-4 py-2.5 ${textPrimary}`}>
+                    {l.name || '—'}
+                    {l.wa_opt_out && <Badge className="ml-2 bg-[#ef4444]/15 text-[#ef4444] border border-[#ef4444]/40">Opted out</Badge>}
+                    {!l.wa_opt_out && l.messaged && <Badge className="ml-2 bg-[#10b981]/15 text-[#10b981] border border-[#10b981]/40">Messaged</Badge>}
+                  </td>
+                  <td className={`px-4 py-2.5 font-mono text-xs ${textPrimary}`}>{l.phone || (l.wa_phone ? `+${l.wa_phone}` : '—')}</td>
+                  <td className={`px-4 py-2.5 ${textSecondary}`}>{l.industry_name || '—'}</td>
+                  <td className={`px-4 py-2.5 ${textSecondary}`}>{l.category || '—'}</td>
+                  <td className={`px-4 py-2.5 ${textSecondary}`}>{fmtDateTime(l.created_at)}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <button type="button" onClick={() => remove(l)} className="text-[#ef4444] hover:opacity-70" title="Delete lead"><Trash2 className="h-4 w-4" /></button>
+                  </td>
+                </tr>
+              ))}
+              {!loading && leads.length === 0 && (
+                <tr><td colSpan={6} className={`px-4 py-10 text-center ${textSecondary}`}>
+                  {search.trim() ? 'No leads match your search.' : 'No leads yet — they appear here as soon as your lead source sends them to the Lead API above.'}
+                </td></tr>
+              )}
+              {loading && leads.length === 0 && (
+                <tr><td colSpan={6} className={`px-4 py-10 text-center ${textSecondary}`}>Loading…</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {showNew && (
+        <NewCampaignDialog
+          templates={templates} categories={categories || []} settings={settings} initialSource="boss2026"
+          onClose={() => setShowNew(false)} onCreated={() => { setShowNew(false); onCampaignCreated(); }} onGoSetup={onGoSetup} {...shared}
+        />
+      )}
+    </div>
   );
 }
 
