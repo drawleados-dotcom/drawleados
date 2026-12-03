@@ -62,6 +62,7 @@ from bni_future_presentation_routes import bni_future_presentation_router
 from bni_my_gives_routes import bni_my_gives_router, bni_give_recipients_router
 from bni_outreach_routes import bni_outreach_router, bni_outreach_sources_router
 from bni_campaign_routes import bni_campaign_router, webhook_router as bni_campaign_webhook_router, campaign_scheduler_loop
+from wa_billing_routes import wa_billing_router  # additive: WhatsApp Billing & Payments (read-only over existing WhatsApp data)
 from linkedin_connections_routes import linkedin_connections_router
 from sheets_routes import sheets_router
 from access import has_hr_access
@@ -3091,6 +3092,8 @@ api_router.include_router(bni_outreach_router)
 api_router.include_router(bni_outreach_sources_router)
 # Public Meta webhook first so /bni/campaigns/webhook isn't read as a campaign id.
 api_router.include_router(bni_campaign_webhook_router)
+# Billing routes before the campaign router so /bni/campaigns/billing/* isn't read as a campaign id.
+api_router.include_router(wa_billing_router)
 api_router.include_router(bni_campaign_router)
 api_router.include_router(linkedin_connections_router)
 api_router.include_router(sheets_router)

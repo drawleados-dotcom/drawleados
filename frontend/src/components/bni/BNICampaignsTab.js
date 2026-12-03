@@ -9,9 +9,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import {
   BarChart3, Megaphone, MessagesSquare, Inbox, Settings2, Plus, Play, Pause, Eye, Trash2, RefreshCw,
-  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound, Pencil,
+  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound, Pencil, Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import BNIBillingPanel from './BNIBillingPanel';
 
 // WhatsApp Campaigns for BNI Outreach — sends approved Meta templates to
 // members picked by category, then tracks delivery, replies and one-to-one
@@ -24,6 +25,7 @@ const SUB_TABS = [
   { key: 'responses', label: 'Responses', icon: MessagesSquare },
   { key: 'inbox', label: 'Inbox', icon: Inbox },
   { key: 'setup', label: 'Setup', icon: Settings2 },
+  { key: 'billing', label: 'Billing & Payments', icon: Wallet },
 ];
 
 const RESPONSE_STATUSES = ['Pending', 'Replied', 'Interested', 'Not Interested', 'Scheduled One to One', 'One to One Completed'];
@@ -191,6 +193,7 @@ const BNICampaignsTab = ({ categories, bgCard, bgSecondary, textPrimary, textSec
       {sub === 'setup' && (
         <SetupPanel settings={settings} templates={templates} reloadSettings={loadSettings} reloadTemplates={loadTemplates} {...shared} />
       )}
+      {sub === 'billing' && <BNIBillingPanel {...shared} />}
     </div>
   );
 };
