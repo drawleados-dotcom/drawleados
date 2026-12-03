@@ -60,6 +60,33 @@ def test_import_maps_columns_updates_by_phone_and_reports_rejections(db):
     assert first.kwargs["upsert"] is True
 
 
+def test_manual_add_saves_normalised_lead(db):
+    db.boss2026_leads.find_one = AsyncMock(return_value=None)
+    db.boss2026_leads.insert_one = AsyncMock()
+    lead = asyncio.run(c.boss2026_add(c.BossLeadCreate(
+        name=" Ravi  Kumar ", phone="98765 43210", industry_name="Kumar Constructions",
+        category="Construction", preview_link="https://example.com/demo",
+    ), request({})))
+    saved = db.boss2026_leads.insert_one.await_args.args[0]
+    assert saved["wa_phone"] == "919876543210" and saved["name"] == "Ravi Kumar"
+    assert saved["source"] == "manual" and saved["created_by"] == "tester" and saved["wa_opt_out"] is False
+    assert lead["lead_id"].startswith("boss_") and lead["messaged"] is False
+
+
+@pytest.mark.parametrize("fields,status", [
+    ({"phone": ""}, 400),
+    ({"phone": "9876543210", "preview_link": "http://example.com"}, 400),
+    ({"phone": "+91 98765 43210"}, 409),
+])
+def test_manual_add_rejects_bad_or_duplicate_leads(db, fields, status):
+    db.boss2026_leads.find_one = AsyncMock(return_value={"name": "Ravi"})
+    db.boss2026_leads.insert_one = AsyncMock()
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(c.boss2026_add(c.BossLeadCreate(**fields), request({})))
+    assert error.value.status_code == status
+    db.boss2026_leads.insert_one.assert_not_awaited()
+
+
 @pytest.mark.parametrize("body", [[], {"leads": []}, None, {"leads": [{}] * 1001}])
 def test_invalid_batches_do_not_write(db, body):
     with pytest.raises(HTTPException) as error:

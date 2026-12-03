@@ -1109,6 +1109,18 @@ def _boss_pick(item: dict, field: str) -> str:
     return ""
 
 
+def _boss_parse(item: dict, s: dict):
+    """(lead fields, normalised WhatsApp phone, rejection reason or "") for
+    one incoming lead — shared by the API import and manual Add lead."""
+    lead = {f: _boss_pick(item, f) for f in _BOSS_FIELDS}
+    if lead["preview_link"] and not _https_url(lead["preview_link"]):
+        return lead, "", "preview_link must be a complete HTTPS URL"
+    wa_phone = normalize_phone(lead["phone"], s["local_country_code"])
+    if not wa_phone:
+        return lead, "", "missing or invalid phone"
+    return lead, wa_phone, ""
+
+
 async def _boss_api_key(db, regenerate: bool = False) -> str:
     doc = await db.wa_settings.find_one({"key": "boss2026"}, {"_id": 0}) or {}
     if doc.get("api_key") and not regenerate:
@@ -1150,13 +1162,9 @@ async def boss2026_ingest(request: Request):
         if not isinstance(item, dict):
             rejected.append({"index": i, "reason": "not an object"})
             continue
-        lead = {f: _boss_pick(item, f) for f in _BOSS_FIELDS}
-        if lead["preview_link"] and not _https_url(lead["preview_link"]):
-            rejected.append({"index": i, "reason": "preview_link must be a complete HTTPS URL"})
-            continue
-        wa_phone = normalize_phone(lead["phone"], s["local_country_code"])
-        if not wa_phone:
-            rejected.append({"index": i, "reason": "missing or invalid phone", "phone": lead["phone"]})
+        lead, wa_phone, reason = _boss_parse(item, s)
+        if reason:
+            rejected.append({"index": i, "reason": reason, **({"phone": lead["phone"]} if "phone" in reason else {})})
             continue
         res = await db.boss2026_leads.update_one(
             {"wa_phone": wa_phone},
@@ -1191,6 +1199,39 @@ async def boss2026_list(request: Request, search: Optional[str] = None):
     for l in leads:
         l["messaged"] = l["lead_id"] in messaged
     return leads
+
+
+class BossLeadCreate(BaseModel):
+    name: str = ""
+    phone: str = ""
+    industry_name: str = ""
+    category: str = ""
+    preview_link: str = ""
+
+
+@bni_campaign_router.post("/boss2026/leads")
+async def boss2026_add(payload: BossLeadCreate, request: Request):
+    """Add one lead by hand from the Boss2026 tab. Same validation as the API
+    import, but an existing phone is refused instead of overwritten."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    s = await _get_settings(db)
+    lead, wa_phone, reason = _boss_parse(payload.dict(), s)
+    if reason:
+        detail = "Enter a valid phone number" if "phone" in reason else "Preview link must be a complete https:// URL"
+        raise HTTPException(status_code=400, detail=detail)
+    existing = await db.boss2026_leads.find_one({"wa_phone": wa_phone}, {"_id": 0, "name": 1})
+    if existing:
+        who = f" ({existing['name']})" if existing.get("name") else ""
+        raise HTTPException(status_code=409, detail=f"A lead with this phone number already exists{who}")
+    now = _iso()
+    doc = {
+        "lead_id": f"boss_{uuid.uuid4().hex[:12]}", **lead, "wa_phone": wa_phone, "source": "manual",
+        "created_by": user.user_id, "created_at": now, "updated_at": now, "wa_opt_out": False,
+    }
+    await db.boss2026_leads.insert_one(doc)
+    doc.pop("_id", None)
+    return {**doc, "messaged": False}
 
 
 @bni_campaign_router.get("/boss2026/categories")

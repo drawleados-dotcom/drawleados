@@ -780,6 +780,58 @@ function BossTemplatesPanel({ templates, reloadTemplates, onUse, ...shared }) {
   </div>;
 }
 
+function AddBossLeadDialog({ countryCode, onClose, onAdded, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const [form, setForm] = useState({ name: '', phone: '', industry_name: '', category: '', preview_link: '' });
+  const [saving, setSaving] = useState(false);
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+  const save = async (e) => {
+    e.preventDefault();
+    if (!form.phone.trim()) { toast.error('Phone number is required'); return; }
+    const link = form.preview_link.trim();
+    if (link && !/^https:\/\/\S+$/i.test(link)) { toast.error('Preview link must start with https://'); return; }
+    setSaving(true);
+    try {
+      const lead = (await api.post('/bni/campaigns/boss2026/leads', form)).data;
+      toast.success(`Lead added — ${lead.name || lead.phone}`);
+      onAdded(lead);
+    } catch (err) {
+      toast.error(err.response?.data?.detail || 'Failed to add lead');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const field = (label, key, props = {}) => (
+    <div>
+      <Label className={textPrimary}>{label}</Label>
+      <Input value={form[key]} onChange={set(key)} className={`${bgSecondary} border ${borderColor} ${textPrimary}`} {...props} />
+    </div>
+  );
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className={`${bgCard} max-w-lg`}>
+        <DialogHeader><DialogTitle className={textPrimary}>Add Boss2026 lead</DialogTitle></DialogHeader>
+        <form onSubmit={save} className="space-y-3" data-testid="bni-boss2026-add-form">
+          {field('Name', 'name', { placeholder: 'e.g. Ravi Kumar', autoFocus: true })}
+          {field('Phone Number *', 'phone', { placeholder: 'e.g. 98765 43210 or +971 55 840 8421', type: 'tel' })}
+          <p className={`text-xs -mt-2 ${textSecondary}`}>Numbers without a country code get +{countryCode}.</p>
+          {field('Industry Name', 'industry_name', { placeholder: 'e.g. Kumar Constructions' })}
+          {field('Category', 'category', { placeholder: 'e.g. Construction' })}
+          {field('Preview link', 'preview_link', { placeholder: 'https://… (optional)', type: 'url' })}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
+            <Button type="submit" disabled={saving} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="bni-boss2026-add-save">
+              {saving ? 'Saving…' : 'Add lead'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoSetup, onCampaignCreated, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
   const [tab, setTab] = useState('leads');
   const [selected, setSelected] = useState([]);
@@ -793,6 +845,7 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
   const [showKey, setShowKey] = useState(false);
   const [showApi, setShowApi] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
   const requestVersion = useRef(0);
   const shared = { bgCard, bgSecondary, textPrimary, textSecondary, borderColor };
   const ingestUrl = apiUrl('/bni/campaigns/boss2026/ingest');
@@ -908,6 +961,9 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
               <Input value={search} onChange={(e) => { setSearch(e.target.value); setLoading(true); setSelected([]); }} placeholder="Search name, phone, industry, category" className={`pl-9 w-64 ${bgSecondary} border ${borderColor}`} data-testid="bni-boss2026-search" />
             </div>
             <Button variant="outline" size="sm" onClick={load}><RefreshCw className="h-4 w-4" /></Button>
+            <Button size="sm" variant="outline" onClick={() => setShowAdd(true)} data-testid="bni-boss2026-add-lead">
+              <Plus className="h-4 w-4 mr-1" /> Add lead
+            </Button>
             <Button size="sm" onClick={() => startSend(selected)} disabled={loading || selected.length === 0} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="bni-boss2026-send-selected">
               <Send className="h-4 w-4 mr-1" /> Send selected ({selected.length})
             </Button>
@@ -957,7 +1013,7 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
               ))}
               {!loading && leads.length === 0 && (
                 <tr><td colSpan={8} className={`px-4 py-10 text-center ${textSecondary}`}>
-                  {search.trim() ? 'No leads match your search.' : 'No leads yet — they appear here as soon as your lead source sends them to the Lead API above.'}
+                  {search.trim() ? 'No leads match your search.' : 'No leads yet — add one with “Add lead”, or they appear here as soon as your lead source sends them to the Lead API above.'}
                 </td></tr>
               )}
               {loading && leads.length === 0 && (
@@ -969,6 +1025,14 @@ function Boss2026Panel({ templates, categories, settings, reloadTemplates, onGoS
       </div>
 
       </>}
+      {showAdd && (
+        <AddBossLeadDialog
+          countryCode={settings?.local_country_code || '91'}
+          onClose={() => setShowAdd(false)}
+          onAdded={(lead) => { setShowAdd(false); setLeads((prev) => [lead, ...prev.filter((l) => l.lead_id !== lead.lead_id)]); }}
+          {...shared}
+        />
+      )}
       {previewLead && chosenTemplate && <Dialog open onOpenChange={() => setPreviewLead(null)}>
         <DialogContent className={bgCard}>
           <DialogHeader><DialogTitle className={textPrimary}>Message preview — {previewLead.name || previewLead.phone}</DialogTitle></DialogHeader>
