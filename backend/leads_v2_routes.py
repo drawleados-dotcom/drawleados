@@ -673,13 +673,20 @@ async def get_lead_permissions(request: Request):
     return await lead_permissions_for(user)
 
 
+async def _refuse_boss2026_delete(lead_id: str):
+    """Boss2026 leads (BOSS event registrations) are never deleted from Pre-sales."""
+    if await db.leads_v2.find_one({"lead_id": lead_id, "is_boss2026": True}, {"_id": 1}):
+        raise HTTPException(status_code=403, detail="Boss2026 leads can't be deleted")
+
+
 @leads_v2_router.delete("/leads/{lead_id}")
 async def delete_lead(lead_id: str, request: Request):
     """Soft-delete a lead"""
     user = await get_current_user_from_request(request)
     if not (await lead_permissions_for(user))["can_delete"]:
         raise HTTPException(status_code=403, detail="You don't have permission to delete leads — ask HR Admin to enable Lead Delete on your designation.")
-    
+    await _refuse_boss2026_delete(lead_id)
+
     await db.leads_v2.update_one(
         {"lead_id": lead_id},
         {"$set": {"is_deleted": True, "deleted_at": datetime.now(timezone.utc)}}
@@ -723,6 +730,7 @@ async def permanent_delete_lead(lead_id: str, request: Request):
     role = (user.get("role") if isinstance(user, dict) else getattr(user, "role", "")) or ""
     if role.lower() not in ("super_admin", "admin"):
         raise HTTPException(status_code=403, detail="Only Super Admin / Admin can permanently delete")
+    await _refuse_boss2026_delete(lead_id)
     result = await db.leads_v2.delete_one({"lead_id": lead_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Lead not found")

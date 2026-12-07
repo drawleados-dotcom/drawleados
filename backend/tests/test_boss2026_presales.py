@@ -111,3 +111,17 @@ def test_ingest_copies_accepted_leads_to_presales(monkeypatch):
     result = asyncio.run(run())
     assert result["created"] == 1 and len(result["rejected"]) == 1
     copy.assert_awaited_once_with(boss_rows)
+
+
+@pytest.mark.parametrize("endpoint", ["delete_lead", "permanent_delete_lead"])
+def test_boss2026_leads_cannot_be_deleted(db, monkeypatch, endpoint):
+    from fastapi import HTTPException
+    monkeypatch.setattr(lv, "get_current_user_from_request", AsyncMock(return_value={"role": "admin", "user_id": "u"}))
+    monkeypatch.setattr(lv, "lead_permissions_for", AsyncMock(return_value={"can_delete": True}))
+    db.leads_v2.find_one.return_value = {"_id": 1}
+    db.leads_v2.delete_one = AsyncMock()
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(getattr(lv, endpoint)("lead_boss", SimpleNamespace()))
+    assert error.value.status_code == 403
+    db.leads_v2.update_one.assert_not_awaited()
+    db.leads_v2.delete_one.assert_not_awaited()

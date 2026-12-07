@@ -2758,7 +2758,7 @@ const LeadsPageV2 = () => {
 
             <DialogFooter className="flex sm:justify-between gap-2 w-full">
               <div className="flex gap-2">
-                {editingLead && leadPerms.can_delete && (
+                {editingLead && leadPerms.can_delete && !editingLead.is_boss2026 && (
                   <Button
                     variant="outline"
                     onClick={async () => {
@@ -2780,7 +2780,7 @@ const LeadsPageV2 = () => {
                     <Trash2 className="h-4 w-4 mr-1" /> Delete Lead
                   </Button>
                 )}
-                {editingLead && isAdmin && (
+                {editingLead && isAdmin && !editingLead.is_boss2026 && (
                   <Button
                     onClick={async () => {
                       if (!window.confirm(`Permanently delete "${editingLead.name}"? This cannot be undone.`)) return;
@@ -3972,7 +3972,7 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                         >
                           <Settings className="h-4 w-4" />
                         </Button>
-                        {onDelete && (
+                        {onDelete && !lead.is_boss2026 && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -4151,9 +4151,11 @@ const PreviewBoard = ({ leads, stages, selectedLead, setSelectedLead, onEdit, on
                 <Button size="sm" variant="outline" onClick={() => onEdit(selectedLead)}>
                   <Edit2 className="h-4 w-4 mr-1" /> Edit
                 </Button>
-                <Button size="sm" variant="ghost" className="text-red-400" onClick={() => onDelete(selectedLead.lead_id)}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
+                {onDelete && !selectedLead.is_boss2026 && (
+                  <Button size="sm" variant="ghost" className="text-red-400" onClick={() => onDelete(selectedLead.lead_id)}>
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                )}
               </div>
             </div>
             <div className="p-4 space-y-4 overflow-y-auto max-h-[calc(100vh-400px)]">
@@ -4247,9 +4249,11 @@ const LeadCard = ({ lead, stages, onEdit, onDelete, onStageChange, onFollowUp, f
           <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={(e) => { e.stopPropagation(); onEdit(lead); }}>
             <Edit2 className="h-3 w-3" />
           </Button>
-          <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-red-400" onClick={(e) => { e.stopPropagation(); onDelete(lead.lead_id); }}>
-            <Trash2 className="h-3 w-3" />
-          </Button>
+          {onDelete && !lead.is_boss2026 && (
+            <Button size="sm" variant="ghost" className="h-6 w-6 p-0 text-red-400" onClick={(e) => { e.stopPropagation(); onDelete(lead.lead_id); }}>
+              <Trash2 className="h-3 w-3" />
+            </Button>
+          )}
         </div>
       </div>
       <div className={`text-xs ${textSecondary} space-y-1 ml-6`}>
