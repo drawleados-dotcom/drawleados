@@ -18,6 +18,7 @@ import LeadInvoiceRaiseModal from '../components/finance/LeadInvoiceRaiseModal';
 import LeadQuotationModal from '../components/leads/LeadQuotationModal';
 import ViewQuotationModal from '../components/leads/ViewQuotationModal';
 import WebsiteIntegrationPanel from '../components/leads/WebsiteIntegrationPanel';
+import Boss2026RoundRobinModal from '../components/leads/Boss2026RoundRobinModal';
 import { useAuth } from '../contexts/AuthContext';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 import {
@@ -87,6 +88,11 @@ const classifySalesStageGroup = (stage) => {
 // Red tag beside the name of a lead that came from the BOSS 2026 event
 // registrations (Marketing > BNI Outreach > Campaigns > Boss2026). Stays on
 // the lead whichever stage it moves to.
+// "5 - Harish": the app.drawlead.com host who registered a Boss2026 lead.
+const registeredHostLabel = (lead) => (lead?.registered_host
+  ? (lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host)
+  : '');
+
 const Boss2026Tag = ({ lead }) => (lead?.is_boss2026 ? (
   <span
     className="flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-red-500/15 text-red-500 border border-red-500/30"
@@ -166,6 +172,8 @@ const LeadsPageV2 = () => {
   const [filterStage, setFilterStage] = useState(null); // Filter by stage when clicking stats cards
   const [filterLeadOwner, setFilterLeadOwner] = useState(null); // Filter by lead owner
   const [filterService, setFilterService] = useState(null); // Filter by service
+  const [filterHost, setFilterHost] = useState(null); // Boss2026 leads: registered host label ("5 - Harish")
+  const [showRoundRobin, setShowRoundRobin] = useState(false);
   const [dateRange, setDateRange] = useState({ from: undefined, to: undefined }); // Default: All Time
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
   const [showDatePopover, setShowDatePopover] = useState(false);
@@ -1118,6 +1126,7 @@ const LeadsPageV2 = () => {
   const passesNonStageFilters = (lead) => {
     if (filterLeadOwner && lead.lead_owner !== filterLeadOwner) return false;
     if (filterService && lead.service !== filterService) return false;
+    if (filterHost && pipeline === 'pre_sales' && registeredHostLabel(lead) !== filterHost) return false;
 
     // Filter by date range — match if any of date_of_lead / created_at /
     // appointment_at / followup_at falls inside the selected window. This
@@ -1807,6 +1816,34 @@ const LeadsPageV2 = () => {
               </SelectContent>
             </Select>
 
+            {/* Registered Host Filter — Boss2026 leads: the app.drawlead.com
+                host who registered the visitor at the BOSS event. */}
+            {pipeline === 'pre_sales' && (() => {
+              const hostOptions = [...new Map(leads.filter(l => l.registered_host).map(l => [registeredHostLabel(l), l])).values()]
+                .sort((a, b) => (Number(a.registered_host_no) || 99) - (Number(b.registered_host_no) || 99) || a.registered_host.localeCompare(b.registered_host))
+                .map(registeredHostLabel);
+              if (!hostOptions.length) return null;
+              return (
+                <Select value={filterHost || ''} onValueChange={(v) => setFilterHost(v === 'all' ? null : v)}>
+                  <SelectTrigger className={`w-[190px] ${bgSecondary}`} data-testid="registered-host-filter">
+                    <SelectValue placeholder="All Registered Hosts" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Registered Hosts</SelectItem>
+                    {hostOptions.map(h => (
+                      <SelectItem key={h} value={h}>{h}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              );
+            })()}
+
+            {pipeline === 'pre_sales' && isAdmin && (
+              <Button variant="outline" className={`${bgSecondary} gap-2`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
+                <Users className="h-4 w-4" /> Round robin
+              </Button>
+            )}
+
             {/* Lost Reason Type Filter — only shown while viewing the Lost stage */}
             {isViewingLostStage && (
               <Select
@@ -1826,7 +1863,7 @@ const LeadsPageV2 = () => {
             )}
 
             {/* Active Filters */}
-            {(filterStage || filterLeadOwner || filterService) && (
+            {(filterStage || filterLeadOwner || filterService || (filterHost && pipeline === 'pre_sales')) && (
               <div className="flex items-center gap-2">
                 <span className={`text-sm ${textSecondary}`}>Filters:</span>
                 {filterStage && (
@@ -1854,6 +1891,15 @@ const LeadsPageV2 = () => {
                     onClick={() => setFilterService(null)}
                   >
                     {filterService}
+                    <X className="h-3 w-3" />
+                  </Badge>
+                )}
+                {filterHost && pipeline === 'pre_sales' && (
+                  <Badge
+                    className="flex items-center gap-1 cursor-pointer hover:opacity-80 bg-red-500"
+                    onClick={() => setFilterHost(null)}
+                  >
+                    Host: {filterHost}
                     <X className="h-3 w-3" />
                   </Badge>
                 )}
@@ -2065,6 +2111,20 @@ const LeadsPageV2 = () => {
                   </div>
                 </div>
                 
+                {editingLead?.is_boss2026 && (
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className={`text-sm ${textSecondary} block mb-1`}>Registered Host</label>
+                      <Input
+                        value={registeredHostLabel(editingLead) || 'Not sent yet'}
+                        readOnly
+                        className={`${bgSecondary} border-none`}
+                        data-testid="lead-registered-host"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Lead Owner</label>
@@ -3092,6 +3152,15 @@ const LeadsPageV2 = () => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <Boss2026RoundRobinModal
+          open={showRoundRobin}
+          onClose={() => setShowRoundRobin(false)}
+          teamMembers={teamMembers}
+          headers={headers}
+          onAssigned={() => { loadLeads(); loadStats(); }}
+          isDark={isDark}
+        />
 
         {/* New Dual-Sheet Modals — Prospect & Lead */}
         <SheetConnectModal

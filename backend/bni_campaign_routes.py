@@ -1159,6 +1159,9 @@ _BOSS_FIELDS = {
     "industry_name": ("industry_name", "industry", "company", "company_name", "business_name", "brand_name"),
     "category": ("category", "category_name", "business_category"),
     "preview_link": ("preview_link", "preview_url", "website_url", "website", "demo_url"),
+    # Who registered the visitor at the BOSS event (app.drawlead.com hosts, "5 - Harish").
+    "registered_host": ("registered_host", "host", "host_name"),
+    "host_no": ("host_no", "registered_host_no"),
 }
 
 

@@ -27,6 +27,7 @@ BOSS = {
     "lead_id": "boss_abc", "name": "Ravi Kumar", "phone": "98765 43210", "wa_phone": "919876543210",
     "industry_name": "Kumar Constructions", "category": "Construction",
     "preview_link": "https://example.com/event/boss2026-1?k=x", "created_at": "2026-12-05T13:40:00+00:00",
+    "registered_host": "Harish", "host_no": "5",
 }
 
 
@@ -37,6 +38,7 @@ def db(monkeypatch):
         lead_stages=SimpleNamespace(find_one=AsyncMock(return_value={"stage_id": "stage_boss"})),
         lead_sources=SimpleNamespace(find_one=AsyncMock(return_value={"name": "Boss2026"}), update_one=AsyncMock()),
         lead_industries=SimpleNamespace(find_one=AsyncMock(return_value=None)),
+        lead_settings=SimpleNamespace(find_one_and_update=AsyncMock(return_value=None)),
     )
     monkeypatch.setattr(lv, "db", database)
     return database
@@ -55,10 +57,42 @@ def test_new_boss_lead_lands_in_boss_2026_stage_with_tag(db):
     assert doc["custom_fields"] == {"preview_link": BOSS["preview_link"]}
     # Keeps the date it registered (IST), so backfilled leads aren't all "today".
     assert doc["date_of_lead"] == "2026-12-05"
+    assert doc["registered_host"] == "Harish" and doc["registered_host_no"] == "5"
+    assert doc["lead_owner"] == ""  # round robin off
+
+
+def test_round_robin_gives_new_leads_to_owners_in_turn(db):
+    db.lead_settings.find_one_and_update.return_value = {"owner_ids": ["u1", "u2", "u3"], "counter": 4}
+    asyncio.run(lv.sync_boss2026_presales_lead(BOSS))
+    assert db.leads_v2.update_one.await_args.args[1]["$setOnInsert"]["lead_owner"] == "u2"
+    query = db.lead_settings.find_one_and_update.await_args.args[0]
+    assert query["enabled"] is True
+
+
+def test_host_arriving_later_is_filled_in_on_the_existing_lead(db):
+    db.leads_v2.find_one.return_value = {"lead_id": "lead_existing"}
+    assert asyncio.run(lv.sync_boss2026_presales_lead(BOSS)) == "lead_existing"
+    (query, update), _ = db.leads_v2.update_one.await_args
+    assert query == {"lead_id": "lead_existing"}
+    assert update == {"$set": {"registered_host": "Harish", "registered_host_no": "5"}}
+
+
+def test_assign_unassigned_spreads_oldest_first(db, monkeypatch):
+    monkeypatch.setattr(lv, "get_current_user_from_request", AsyncMock(return_value={"role": "admin", "user_id": "a"}))
+    db.lead_settings.find_one = AsyncMock(return_value={"owner_ids": ["u1", "u2"], "counter": 1})
+    db.lead_settings.update_one = AsyncMock()
+    leads = [{"lead_id": f"l{i}"} for i in range(5)]
+    db.leads_v2.find = lambda *a, **k: SimpleNamespace(sort=lambda *a: SimpleNamespace(to_list=AsyncMock(return_value=leads)))
+    db.leads_v2.update_one = AsyncMock(return_value=SimpleNamespace(modified_count=1))
+    result = asyncio.run(lv.assign_unassigned_boss2026(SimpleNamespace()))
+    owners = [c.args[1]["$set"]["lead_owner"] for c in db.leads_v2.update_one.await_args_list]
+    assert owners == ["u2", "u1", "u2", "u1", "u2"]
+    assert result == {"assigned": 5, "per_owner": {"u1": 2, "u2": 3}}
+    assert db.lead_settings.update_one.await_args.args[1] == {"$inc": {"counter": 5}}
 
 
 def test_already_copied_lead_is_left_alone(db):
-    db.leads_v2.find_one.return_value = {"lead_id": "lead_existing"}
+    db.leads_v2.find_one.return_value = {"lead_id": "lead_existing", "registered_host": "Harish", "registered_host_no": "5"}
     assert asyncio.run(lv.sync_boss2026_presales_lead(BOSS)) == "lead_existing"
     db.leads_v2.update_one.assert_not_awaited()
 

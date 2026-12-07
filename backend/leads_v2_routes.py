@@ -2284,6 +2284,14 @@ def _boss2026_time(value: Any) -> datetime:
         return datetime.now(timezone.utc)
 
 
+def _boss2026_host(boss: Dict[str, Any]) -> Dict[str, str]:
+    """The app.drawlead.com host who registered the visitor, as stored on the Pre-sales lead."""
+    return {
+        "registered_host": (boss.get("registered_host") or "").strip(),
+        "registered_host_no": str(boss.get("host_no") or "").strip(),
+    }
+
+
 async def _lead_with_phone(phone: str) -> Optional[Dict[str, Any]]:
     """An active lead whose phone has the same last 10 digits, whatever its formatting."""
     key = _phone_key(phone)
@@ -2305,8 +2313,15 @@ async def sync_boss2026_presales_lead(boss: Dict[str, Any]) -> Optional[str]:
     boss_id = boss.get("lead_id")
     if not boss_id:
         return None
-    existing = await db.leads_v2.find_one({"boss2026_lead_id": boss_id}, {"_id": 0, "lead_id": 1})
+    host = _boss2026_host(boss)
+    existing = await db.leads_v2.find_one(
+        {"boss2026_lead_id": boss_id}, {"_id": 0, "lead_id": 1, "registered_host": 1, "registered_host_no": 1}
+    )
     if existing:
+        # The registered host is the one detail kept in step: it arrives later
+        # for leads sent before the registration site sent it.
+        if host["registered_host"] and any(existing.get(k, "") != v for k, v in host.items()):
+            await db.leads_v2.update_one({"lead_id": existing["lead_id"]}, {"$set": host})
         return existing["lead_id"]
 
     phone = f"+{boss['wa_phone']}" if boss.get("wa_phone") else (boss.get("phone") or "")
@@ -2314,7 +2329,8 @@ async def sync_boss2026_presales_lead(boss: Dict[str, Any]) -> Optional[str]:
     if same_phone:
         await db.leads_v2.update_one(
             {"lead_id": same_phone["lead_id"]},
-            {"$set": {"is_boss2026": True, "boss2026_lead_id": boss_id, "updated_at": datetime.now(timezone.utc)}},
+            {"$set": {"is_boss2026": True, "boss2026_lead_id": boss_id, "updated_at": datetime.now(timezone.utc),
+                      **(host if host["registered_host"] else {})}},
         )
         return same_phone["lead_id"]
 
@@ -2340,7 +2356,7 @@ async def sync_boss2026_presales_lead(boss: Dict[str, Any]) -> Optional[str]:
         "company_name": boss.get("industry_name") or "",
         "what_do_you_do": "",
         "source": source,
-        "lead_owner": "",
+        "lead_owner": await _next_boss2026_owner(),
         "service": "",
         "priority": "Medium",
         "lead_type": "Inbound",
@@ -2354,6 +2370,7 @@ async def sync_boss2026_presales_lead(boss: Dict[str, Any]) -> Optional[str]:
         "custom_fields": {"preview_link": boss["preview_link"]} if boss.get("preview_link") else {},
         "pipeline": "pre_sales",
         "is_boss2026": True,
+        **host,
         "created_by": BOSS2026_CREATOR,
         "created_at": came_in,
         "updated_at": datetime.now(timezone.utc),
@@ -2381,3 +2398,95 @@ async def backfill_boss2026_presales() -> int:
     linked = set(await db.leads_v2.distinct("boss2026_lead_id", {"boss2026_lead_id": {"$exists": True}}))
     missing = [b async for b in db.boss2026_leads.find({}, {"_id": 0}) if b.get("lead_id") not in linked]
     return await sync_boss2026_presales_leads(missing) if missing else 0
+
+
+# ---- Round robin: new Boss2026 leads are given to the chosen owners in turn ----
+# Settings live in lead_settings {key: "boss2026_round_robin"}: owner_ids (in
+# turn order), enabled, and counter (how many leads it has handed out).
+
+BOSS2026_RR_KEY = "boss2026_round_robin"
+
+
+async def _next_boss2026_owner() -> str:
+    """The next owner in turn, or "" when round robin is off or has nobody."""
+    doc = await db.lead_settings.find_one_and_update(
+        {"key": BOSS2026_RR_KEY, "enabled": True, "owner_ids.0": {"$exists": True}},
+        {"$inc": {"counter": 1}},
+        projection={"_id": 0, "owner_ids": 1, "counter": 1},
+    )  # returns the document before the $inc: counter is this lead's turn
+    if not doc:
+        return ""
+    owners = doc["owner_ids"]
+    return owners[(doc.get("counter") or 0) % len(owners)]
+
+
+async def _boss2026_unassigned_query() -> Dict[str, Any]:
+    return {
+        "is_boss2026": True,
+        "is_deleted": {"$ne": True},
+        "$or": [{"lead_owner": ""}, {"lead_owner": None}, {"lead_owner": {"$exists": False}}],
+    }
+
+
+class Boss2026RoundRobin(BaseModel):
+    enabled: bool = False
+    owner_ids: List[str] = []
+
+
+@leads_v2_router.get("/boss2026/round-robin")
+async def get_boss2026_round_robin(request: Request):
+    await get_current_user_from_request(request)
+    doc = await db.lead_settings.find_one({"key": BOSS2026_RR_KEY}, {"_id": 0}) or {}
+    return {
+        "enabled": bool(doc.get("enabled")),
+        "owner_ids": doc.get("owner_ids", []),
+        "unassigned": await db.leads_v2.count_documents(await _boss2026_unassigned_query()),
+    }
+
+
+@leads_v2_router.put("/boss2026/round-robin")
+async def save_boss2026_round_robin(data: Boss2026RoundRobin, request: Request):
+    user = await get_current_user_from_request(request)
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="Only admins can change round robin")
+    ids = list(dict.fromkeys(i for i in data.owner_ids if i))
+    known = set(await db.users.distinct("user_id", {"user_id": {"$in": ids}, "is_active": True})) if ids else set()
+    owner_ids = [i for i in ids if i in known]
+    if data.enabled and not owner_ids:
+        raise HTTPException(status_code=400, detail="Choose at least one lead owner")
+    await db.lead_settings.update_one(
+        {"key": BOSS2026_RR_KEY},
+        {"$set": {"enabled": data.enabled, "owner_ids": owner_ids, "updated_by": user["user_id"],
+                  "updated_at": datetime.now(timezone.utc)},
+         "$setOnInsert": {"counter": 0}},
+        upsert=True,
+    )
+    return await get_boss2026_round_robin(request)
+
+
+@leads_v2_router.post("/boss2026/round-robin/assign-unassigned")
+async def assign_unassigned_boss2026(request: Request):
+    """Give every Boss2026 lead without an owner to the round robin owners in turn, oldest first."""
+    user = await get_current_user_from_request(request)
+    if not is_admin(user):
+        raise HTTPException(status_code=403, detail="Only admins can assign leads")
+    doc = await db.lead_settings.find_one({"key": BOSS2026_RR_KEY}, {"_id": 0}) or {}
+    owners = doc.get("owner_ids") or []
+    if not owners:
+        raise HTTPException(status_code=400, detail="Choose the lead owners and save first")
+    leads = await db.leads_v2.find(
+        await _boss2026_unassigned_query(), {"_id": 0, "lead_id": 1}
+    ).sort("created_at", 1).to_list(20000)
+    start = doc.get("counter") or 0
+    now = datetime.now(timezone.utc)
+    per_owner = {o: 0 for o in owners}
+    for i, lead in enumerate(leads):
+        owner = owners[(start + i) % len(owners)]
+        # Only if still unassigned: someone may have picked an owner meanwhile.
+        res = await db.leads_v2.update_one(
+            {"lead_id": lead["lead_id"], **(await _boss2026_unassigned_query())},
+            {"$set": {"lead_owner": owner, "updated_at": now}},
+        )
+        per_owner[owner] += res.modified_count
+    await db.lead_settings.update_one({"key": BOSS2026_RR_KEY}, {"$inc": {"counter": len(leads)}})
+    return {"assigned": sum(per_owner.values()), "per_owner": per_owner}
