@@ -43,6 +43,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel
 
 from bni_outreach_routes import _guess_location_type, _sync_cross_chapter_oto
+from leads_v2_routes import sync_boss2026_presales_leads
 
 logger = logging.getLogger(__name__)
 
@@ -1193,6 +1194,17 @@ async def _boss_api_key(db, regenerate: bool = False) -> str:
     return key
 
 
+_background_tasks: set = set()
+
+
+async def _copy_boss_to_presales(db, wa_phones: List[str]):
+    try:
+        leads = await db.boss2026_leads.find({"wa_phone": {"$in": wa_phones}}, {"_id": 0}).to_list(len(wa_phones) + 10)
+        await sync_boss2026_presales_leads(leads)
+    except Exception as e:
+        logger.warning(f"Boss2026 -> Pre-sales copy failed: {e}")
+
+
 @bni_campaign_router.post("/boss2026/ingest")
 async def boss2026_ingest(request: Request):
     """Public — called by the lead source. Auth: header `X-API-Key: <key>`.
@@ -1219,6 +1231,7 @@ async def boss2026_ingest(request: Request):
     s = await _get_settings(db)
     now = _iso()
     created, updated, rejected = 0, 0, []
+    phones = []
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             rejected.append({"index": i, "reason": "not an object"})
@@ -1242,6 +1255,13 @@ async def boss2026_ingest(request: Request):
             created += 1
         else:
             updated += 1
+        phones.append(wa_phone)
+    # Every Boss2026 lead is also worked in Sales > Pre-sales ("Boss 2026" stage).
+    # In the background: a 500-lead batch must not outlast the sender's timeout.
+    if phones:
+        task = asyncio.create_task(_copy_boss_to_presales(db, phones))
+        _background_tasks.add(task)
+        task.add_done_callback(_background_tasks.discard)
     return {"created": created, "updated": updated, "rejected": rejected}
 
 
@@ -1292,6 +1312,7 @@ async def boss2026_add(payload: BossLeadCreate, request: Request):
     }
     await db.boss2026_leads.insert_one(doc)
     doc.pop("_id", None)
+    await sync_boss2026_presales_leads([doc])
     return {**doc, "messaged": False}
 
 

@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import re
 import secrets
+import logging
 
 from access import is_admin
 
@@ -2224,3 +2225,151 @@ async def receive_api_lead(request: Request):
     await db.leads_v2.insert_one(dict(lead_doc))
     await db.lead_api_keys.update_one({"key_id": key_doc["key_id"]}, {"$inc": {"leads_received": 1}})
     return {"success": True, "duplicate": False, "lead_id": lead_doc["lead_id"]}
+
+
+# ============== BOSS2026 LEADS -> PRE-SALES ==============
+# Boss2026 leads (Marketing > BNI Outreach > Campaigns > Boss2026, pushed in by
+# the BOSS event registration site) also land in Pre-sales, in the "Boss 2026"
+# stage, flagged is_boss2026 so the leads table shows a red Boss2026 tag beside
+# the name wherever the lead moves next. One Pre-sales lead per Boss2026 lead
+# (boss2026_lead_id); a phone Pre-sales already has is tagged, not duplicated.
+
+BOSS2026_CREATOR = "boss2026"
+BOSS2026_SOURCE = "Boss2026"
+BOSS2026_STAGE_NAME = "Boss 2026"
+BOSS2026_STAGE_RX = r"^boss\s*2026$"
+
+
+async def _boss2026_stage_id() -> str:
+    """The Pre-sales "Boss 2026" stage (any spacing / letter case); created right after "Lead" if missing."""
+    pre_sales = {"is_deleted": {"$ne": True}, "$and": [_pipeline_match("pre_sales")]}
+    stage = await db.lead_stages.find_one(
+        {**pre_sales, "name": {"$regex": BOSS2026_STAGE_RX, "$options": "i"}}, {"_id": 0, "stage_id": 1}
+    )
+    if stage:
+        return stage["stage_id"]
+    lead_stage = await db.lead_stages.find_one(
+        {**pre_sales, "name": {"$regex": "^lead$", "$options": "i"}}, {"_id": 0, "order": 1}
+    )
+    if lead_stage:
+        order = lead_stage.get("order", 0) + 1
+        await db.lead_stages.update_many({**pre_sales, "order": {"$gte": order}}, {"$inc": {"order": 1}})
+    else:
+        last = await db.lead_stages.find_one(pre_sales, {"_id": 0, "order": 1}, sort=[("order", -1)])
+        order = (last.get("order", 0) + 1) if last else 0
+    stage_id = f"stage_{uuid.uuid4().hex[:8]}"
+    await db.lead_stages.insert_one({
+        "stage_id": stage_id, "name": BOSS2026_STAGE_NAME, "color": "#ef4444", "order": order,
+        "pipeline": "pre_sales", "created_at": datetime.now(timezone.utc), "is_deleted": False,
+    })
+    return stage_id
+
+
+def _boss2026_time(value: Any) -> datetime:
+    """When the Boss2026 lead came in (an ISO string), so backfilled leads keep their real date."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return datetime.now(timezone.utc)
+
+
+async def _lead_with_phone(phone: str) -> Optional[Dict[str, Any]]:
+    """An active lead whose phone has the same last 10 digits, whatever its formatting."""
+    key = _phone_key(phone)
+    if len(key) < 10:
+        return None
+    pattern = r"\D*".join(key) + r"\D*$"
+    async for lead in db.leads_v2.find(
+        {"is_deleted": {"$ne": True}, "phone": {"$regex": pattern}}, {"_id": 0, "lead_id": 1, "phone": 1}
+    ):
+        if _phone_key(lead.get("phone") or "") == key:
+            return lead
+    return None
+
+
+async def sync_boss2026_presales_lead(boss: Dict[str, Any]) -> Optional[str]:
+    """Make sure this Boss2026 lead is in Pre-sales; returns the Pre-sales lead_id.
+    A Pre-sales lead already made for it is left as it is (the team may have
+    edited or moved it, or deleted it on purpose)."""
+    boss_id = boss.get("lead_id")
+    if not boss_id:
+        return None
+    existing = await db.leads_v2.find_one({"boss2026_lead_id": boss_id}, {"_id": 0, "lead_id": 1})
+    if existing:
+        return existing["lead_id"]
+
+    phone = f"+{boss['wa_phone']}" if boss.get("wa_phone") else (boss.get("phone") or "")
+    same_phone = await _lead_with_phone(phone)
+    if same_phone:
+        await db.leads_v2.update_one(
+            {"lead_id": same_phone["lead_id"]},
+            {"$set": {"is_boss2026": True, "boss2026_lead_id": boss_id, "updated_at": datetime.now(timezone.utc)}},
+        )
+        return same_phone["lead_id"]
+
+    came_in = _boss2026_time(boss.get("created_at"))
+    source = await _match_existing_name(db.lead_sources, BOSS2026_SOURCE)
+    if not source:
+        source = BOSS2026_SOURCE
+        await db.lead_sources.update_one(
+            {"name": source, "is_deleted": {"$ne": True}},
+            {"$setOnInsert": {"source_id": f"src_{uuid.uuid4().hex[:8]}", "created_by": BOSS2026_CREATOR,
+                              "created_at": datetime.now(timezone.utc), "is_deleted": False}},
+            upsert=True,
+        )
+    category = boss.get("category") or ""
+    lead_doc = {
+        "lead_id": f"lead_{uuid.uuid4().hex[:12]}",
+        "name": boss.get("name") or phone,
+        "email": "",
+        "phone": phone,
+        "location": "",
+        "website": "",
+        "social_media": "",
+        "company_name": boss.get("industry_name") or "",
+        "what_do_you_do": "",
+        "source": source,
+        "lead_owner": "",
+        "service": "",
+        "priority": "Medium",
+        "lead_type": "Inbound",
+        "date_of_lead": came_in.astimezone(IST).strftime("%Y-%m-%d"),
+        "industry": await _match_existing_name(db.lead_industries, category) or category,
+        "estimation": 0,
+        "quotation_link": "",
+        "proposal_link": "",
+        "notes": "",
+        "stage_id": await _boss2026_stage_id(),
+        "custom_fields": {"preview_link": boss["preview_link"]} if boss.get("preview_link") else {},
+        "pipeline": "pre_sales",
+        "is_boss2026": True,
+        "created_by": BOSS2026_CREATOR,
+        "created_at": came_in,
+        "updated_at": datetime.now(timezone.utc),
+        "is_deleted": False,
+    }
+    # Upsert on boss2026_lead_id so two pushes of the same lead at once still make one.
+    await db.leads_v2.update_one({"boss2026_lead_id": boss_id}, {"$setOnInsert": lead_doc}, upsert=True)
+    return lead_doc["lead_id"]
+
+
+async def sync_boss2026_presales_leads(boss_leads: List[Dict[str, Any]]) -> int:
+    """sync_boss2026_presales_lead for each; one failure doesn't stop the rest. Returns how many succeeded."""
+    done = 0
+    for boss in boss_leads:
+        try:
+            if await sync_boss2026_presales_lead(boss):
+                done += 1
+        except Exception as e:  # noqa: BLE001 — a Pre-sales copy must never break the Boss2026 import
+            logging.warning(f"Boss2026 -> Pre-sales sync failed for {boss.get('lead_id')}: {e}")
+    return done
+
+
+async def backfill_boss2026_presales() -> int:
+    """Startup: bring every Boss2026 lead not yet in Pre-sales over (idempotent)."""
+    linked = set(await db.leads_v2.distinct("boss2026_lead_id", {"boss2026_lead_id": {"$exists": True}}))
+    missing = [b async for b in db.boss2026_leads.find({}, {"_id": 0}) if b.get("lead_id") not in linked]
+    return await sync_boss2026_presales_leads(missing) if missing else 0

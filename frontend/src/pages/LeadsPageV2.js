@@ -84,6 +84,18 @@ const classifySalesStageGroup = (stage) => {
   return 'other';
 };
 
+// Red tag beside the name of a lead that came from the BOSS 2026 event
+// registrations (Marketing > BNI Outreach > Campaigns > Boss2026). Stays on
+// the lead whichever stage it moves to.
+const Boss2026Tag = ({ lead }) => (lead?.is_boss2026 ? (
+  <span
+    className="flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-red-500/15 text-red-500 border border-red-500/30"
+    data-testid="boss2026-tag"
+  >
+    Boss2026
+  </span>
+) : null);
+
 const TIMELINE_TYPE_META = {
   stage_change: { icon: Tag, color: 'text-blue-400' },
   rnr: { icon: PhoneMissed, color: 'text-red-400' },
@@ -1713,7 +1725,7 @@ const LeadsPageV2 = () => {
             );
           }
 
-          const PRESALES_GROUP_NAMES = new Set(['prospect', 'lead', 'rnr', 'qualified', 'followup', 'followup rnr', 'follwup rnr']);
+          const PRESALES_GROUP_NAMES = new Set(['prospect', 'lead', 'boss 2026', 'boss2026', 'rnr', 'qualified', 'followup', 'followup rnr', 'follwup rnr']);
           // Explicit order (not just a filter) so Discovery Call — which
           // sits earlier in stageCards' underlying stage order — still
           // renders last within this group, as asked: Appointment, Appoint
@@ -2483,7 +2495,7 @@ const LeadsPageV2 = () => {
                   // Same Pre-Sales / Appointment split as the stage summary
                   // cards row, applied to these buttons too — Pre-sales only,
                   // Sales keeps its existing single flat row.
-                  const PRESALES_GROUP_NAMES = new Set(['prospect', 'lead', 'rnr', 'qualified', 'followup', 'followup rnr', 'follwup rnr']);
+                  const PRESALES_GROUP_NAMES = new Set(['prospect', 'lead', 'boss 2026', 'boss2026', 'rnr', 'qualified', 'followup', 'followup rnr', 'follwup rnr']);
                   const APPOINTMENT_GROUP_NAMES = new Set(['appoinment', 'appointment', 'appointment reshuedule', 'appointment reschedule', 'appointment rescheule', 'appoint followup', 'rnr appnt', 'discovery call']);
                   const classifyStageGroup = (stage) => {
                     const n = (stage.name || '').toLowerCase().trim();
@@ -3859,6 +3871,7 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                           {getInitials(lead.name)}
                         </div>
                         <p className={`font-medium ${textPrimary}`}>{lead.name}</p>
+                        <Boss2026Tag lead={lead} />
                       </div>
                     </td>
 
@@ -4113,7 +4126,7 @@ const PreviewBoard = ({ leads, stages, selectedLead, setSelectedLead, onEdit, on
                 className={`p-3 border-b ${borderColor} cursor-pointer hover:${bgSecondary} ${selectedLead?.lead_id === lead.lead_id ? bgSecondary : ''}`}
               >
                 <div className="flex items-center justify-between mb-1">
-                  <span className={`font-medium ${textPrimary}`}>{lead.name}</span>
+                  <span className={`font-medium ${textPrimary} flex items-center gap-1.5 min-w-0`}>{lead.name}<Boss2026Tag lead={lead} /></span>
                   <Badge style={{ backgroundColor: `${stage?.color}20`, color: stage?.color }} className="text-xs">
                     {stage?.name}
                   </Badge>
@@ -4228,6 +4241,7 @@ const LeadCard = ({ lead, stages, onEdit, onDelete, onStageChange, onFollowUp, f
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <GripVertical className={`h-4 w-4 ${textSecondary} opacity-0 group-hover:opacity-100 transition-opacity cursor-grab flex-shrink-0`} />
           <span className={`font-medium ${textPrimary} truncate`}>{lead.name}</span>
+          <Boss2026Tag lead={lead} />
         </div>
         <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
           <Button size="sm" variant="ghost" className="h-6 w-6 p-0" onClick={(e) => { e.stopPropagation(); onEdit(lead); }}>

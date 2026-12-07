@@ -35,7 +35,7 @@ from website_projects_routes import website_projects_router, init_website_projec
 from expense_routes import expense_router, set_expense_db
 from debts_routes import debts_router, init_debts_db
 from my_finance_routes import my_finance_router
-from leads_v2_routes import leads_v2_router, init_leads_v2_db
+from leads_v2_routes import leads_v2_router, init_leads_v2_db, backfill_boss2026_presales
 from quotation_routes import quotation_router, init_quotation_db
 from documentation_routes import documentation_router, init_documentation_db
 from designation_routes import designation_router
@@ -372,6 +372,17 @@ async def startup_tasks():
 
     # Starts scheduled WhatsApp campaigns when their send time arrives.
     asyncio.create_task(campaign_scheduler_loop())
+
+    # Boss2026 leads that came in before they were copied to Pre-sales.
+    # In the background, so the health check doesn't wait on it.
+    async def _boss2026_backfill():
+        try:
+            added = await backfill_boss2026_presales()
+            if added:
+                logging.info(f"[startup] Added {added} Boss2026 leads to Pre-sales")
+        except Exception as _e:
+            logging.warning(f"[startup] Boss2026 -> Pre-sales backfill skipped: {_e}")
+    asyncio.create_task(_boss2026_backfill())
 
 # Health check endpoint for Kubernetes (root level)
 @app.get("/health")
