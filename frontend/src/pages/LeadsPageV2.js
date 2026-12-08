@@ -4024,13 +4024,33 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                     {(lead.industry || lead.service) && (
                       <p className={`text-xs truncate ${textSecondary}`}>{[lead.service, lead.industry].filter(Boolean).join(' · ')}</p>
                     )}
+                    <span
+                      className="inline-block mt-1 px-2 py-0.5 rounded text-xs border font-medium max-w-full truncate"
+                      style={{ borderColor: stage?.color || '#71717a', color: stage?.color || '#71717a' }}
+                    >
+                      {stage?.name || 'Unknown'}
+                    </span>
                   </div>
-                  <span
-                    className="px-2 py-0.5 rounded text-xs border font-medium whitespace-nowrap flex-shrink-0 max-w-[40%] truncate"
-                    style={{ borderColor: stage?.color || '#71717a', color: stage?.color || '#71717a' }}
-                  >
-                    {stage?.name || 'Unknown'}
-                  </span>
+                  {/* One-tap call — works even while the number is hidden */}
+                  {lead.phone ? (
+                    <a
+                      href={`tel:${String(lead.phone).replace(/[^\d+]/g, '')}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 bg-[#10b981] text-white shadow-md active:scale-95 transition-transform"
+                      title={`Call ${lead.name || 'lead'}`}
+                      aria-label={`Call ${lead.name || 'lead'}`}
+                      data-testid={`lead-call-${lead.lead_id}`}
+                    >
+                      <Phone className="h-5 w-5" />
+                    </a>
+                  ) : (
+                    <span
+                      className={`w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'} ${textSecondary} opacity-50`}
+                      title="No phone number"
+                    >
+                      <Phone className="h-5 w-5" />
+                    </span>
+                  )}
                 </div>
 
                 {lead.phone && (
