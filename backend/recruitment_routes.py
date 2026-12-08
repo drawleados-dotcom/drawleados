@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone
+import re
+import secrets
 import uuid
 
 recruitment_router = APIRouter(prefix="/recruitment", tags=["Recruitment"])
@@ -126,6 +128,10 @@ async def get_stages(request: Request):
     first call — all freely renamable/reorderable/deletable via the Stages
     manager, same as the Sales Department's Leads pipeline."""
     await get_current_user_from_request(request)
+    return await _ensure_stages()
+
+
+async def _ensure_stages() -> list:
     stages = await db.recruitment_stages.find(
         {"is_deleted": {"$ne": True}}, {"_id": 0}
     ).sort("order", 1).to_list(100)
@@ -142,6 +148,7 @@ async def get_stages(request: Request):
                 "is_deleted": False,
             }
             await db.recruitment_stages.insert_one(stage)
+            stage.pop("_id", None)
             stages.append(stage)
 
     return stages
@@ -255,6 +262,279 @@ async def delete_opening(opening_id: str, request: Request):
         {"$set": {"is_deleted": True, "deleted_at": datetime.now(timezone.utc)}},
     )
     return {"message": "Opening deleted"}
+
+# ============== APPLICATION FORMS (one per opening) ==============
+# Each opening has its own editable application form and a public link
+# (/apply/<apply_token>, no login). A submission becomes a candidate in the
+# "New Lead" stage (or the first stage), with every answer kept on the record.
+
+FORM_FIELD_TYPES = {
+    "short_text", "long_text", "number", "email", "phone", "date",
+    "dropdown", "radio", "checkbox", "url", "section_heading",
+}
+OPTION_TYPES = {"dropdown", "radio", "checkbox"}
+# Fields that fill the candidate record's own columns (by `key`).
+MAPPED_KEYS = {"name", "phone", "email", "address", "experience_years", "salary_expected", "resume_link"}
+CORE_KEYS = ("name", "phone", "email")  # always on the form, always required
+MAX_FORM_FIELDS = 60
+MAX_ANSWER_LEN = 2000
+
+
+def _field(field_id, type_, label, required=False, key="", options=None, placeholder=""):
+    return {"field_id": field_id, "key": key, "type": type_, "label": label,
+            "required": required, "options": options or [], "placeholder": placeholder}
+
+
+def default_application_fields() -> List[dict]:
+    """A standard hiring form; HR can edit it per opening."""
+    return [
+        _field("h_personal", "section_heading", "Personal details"),
+        _field("name", "short_text", "Full name", True, "name", placeholder="As per your ID proof"),
+        _field("phone", "phone", "Mobile number", True, "phone", placeholder="e.g. 98765 43210"),
+        _field("email", "email", "Email ID", True, "email", placeholder="you@example.com"),
+        _field("dob", "date", "Date of birth"),
+        _field("address", "long_text", "Current address / city", True, "address"),
+        _field("h_education", "section_heading", "Education & experience"),
+        _field("qualification", "dropdown", "Highest qualification", True,
+               options=["10th / 12th", "Diploma", "Bachelor's degree", "Master's degree", "Other"]),
+        _field("college", "short_text", "College / university"),
+        _field("passing_year", "number", "Year of passing", placeholder="e.g. 2025"),
+        _field("experience_years", "dropdown", "Total work experience", True, "experience_years",
+               options=["Fresher", "Less than 1 year", "1–2 years", "2–5 years", "5+ years"]),
+        _field("current_company", "short_text", "Current / last company"),
+        _field("skills", "long_text", "Key skills", placeholder="e.g. React, Python, SEO"),
+        _field("h_preferences", "section_heading", "Job preferences"),
+        _field("salary_expected", "number", "Expected salary (₹ per month)", key="salary_expected"),
+        _field("notice_period", "dropdown", "When can you join?", True,
+               options=["Immediately", "Within 15 days", "Within 30 days", "More than 30 days"]),
+        _field("resume_link", "url", "Resume link (Google Drive / Dropbox, set to “Anyone with the link”)", True,
+               "resume_link", placeholder="https://…"),
+        _field("portfolio", "url", "LinkedIn / portfolio link", placeholder="https://…"),
+        _field("why_join", "long_text", "Why do you want to join us?"),
+    ]
+
+
+def _normalize_form_fields(raw: List[dict]) -> List[dict]:
+    """Clean up fields saved from the editor; raises 400 on an unusable form."""
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(status_code=400, detail="The form needs at least one field")
+    if len(raw) > MAX_FORM_FIELDS:
+        raise HTTPException(status_code=400, detail=f"A form can have at most {MAX_FORM_FIELDS} fields")
+    out, seen_ids, seen_keys = [], set(), set()
+    for f in raw:
+        if not isinstance(f, dict):
+            continue
+        ftype = f.get("type") if f.get("type") in FORM_FIELD_TYPES else "short_text"
+        label = " ".join(str(f.get("label") or "").split())[:200]
+        if not label:
+            raise HTTPException(status_code=400, detail="Every field and heading needs a label")
+        key = f.get("key") if f.get("key") in MAPPED_KEYS and f.get("key") not in seen_keys else ""
+        if key:
+            seen_keys.add(key)
+        fid = str(f.get("field_id") or "").strip()[:60]
+        if not fid or fid in seen_ids:
+            fid = f"f_{uuid.uuid4().hex[:8]}"
+        seen_ids.add(fid)
+        options = []
+        if ftype in OPTION_TYPES:
+            options = list(dict.fromkeys(" ".join(str(o).split())[:120] for o in (f.get("options") or []) if str(o).strip()))[:50]
+            if not options:
+                raise HTTPException(status_code=400, detail=f'"{label}" needs at least one option')
+        out.append({
+            "field_id": fid, "key": key, "type": ftype, "label": label,
+            "required": bool(f.get("required")) and ftype != "section_heading",
+            "options": options, "placeholder": str(f.get("placeholder") or "")[:200],
+        })
+    for core in CORE_KEYS:
+        field = next((x for x in out if x["key"] == core), None)
+        if not field:
+            raise HTTPException(status_code=400, detail="Full name, Mobile number and Email ID must stay on the form")
+        field["required"] = True
+    return out
+
+
+async def _get_opening_or_404(opening_id: str) -> dict:
+    opening = await db.recruitment_openings.find_one({"opening_id": opening_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not opening:
+        raise HTTPException(status_code=404, detail="Opening not found")
+    return opening
+
+
+async def _ensure_apply_token(opening: dict) -> str:
+    if opening.get("apply_token"):
+        return opening["apply_token"]
+    token = secrets.token_urlsafe(9)
+    await db.recruitment_openings.update_one({"opening_id": opening["opening_id"]}, {"$set": {"apply_token": token}})
+    return token
+
+
+class ApplicationFormUpdate(BaseModel):
+    intro: str = ""
+    fields: List[Dict[str, Any]]
+
+
+@recruitment_router.get("/openings/{opening_id}/application-form")
+async def get_application_form(opening_id: str, request: Request):
+    await get_current_user_from_request(request)
+    opening = await _get_opening_or_404(opening_id)
+    form = opening.get("application_form") or {}
+    submissions = await db.recruitment_candidates.count_documents({"opening_id": opening_id, "is_deleted": {"$ne": True}})
+    return {
+        "opening_id": opening_id,
+        "title": opening.get("title", ""),
+        "apply_token": await _ensure_apply_token(opening),
+        "accepting": opening.get("status") == "Open",
+        "is_default": not form.get("fields"),
+        "intro": form.get("intro", ""),
+        "fields": form.get("fields") or default_application_fields(),
+        "default_fields": default_application_fields(),
+        "submissions": submissions,
+    }
+
+
+@recruitment_router.put("/openings/{opening_id}/application-form")
+async def save_application_form(opening_id: str, payload: ApplicationFormUpdate, request: Request):
+    user = await get_current_user_from_request(request)
+    opening = await _get_opening_or_404(opening_id)
+    fields = _normalize_form_fields(payload.fields)
+    now = datetime.now(timezone.utc)
+    await db.recruitment_openings.update_one({"opening_id": opening_id}, {"$set": {
+        "application_form": {"intro": payload.intro.strip()[:2000], "fields": fields,
+                             "updated_at": now, "updated_by": user["user_id"]},
+        "updated_at": now,
+    }})
+    return {"apply_token": await _ensure_apply_token(opening), "fields": fields, "intro": payload.intro.strip()[:2000]}
+
+
+async def _opening_by_token(token: str) -> dict:
+    opening = await db.recruitment_openings.find_one({"apply_token": token, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not opening or not token:
+        raise HTTPException(status_code=404, detail="This application link isn't valid")
+    return opening
+
+
+@recruitment_router.get("/public/apply/{token}")
+async def public_application_form(token: str):
+    opening = await _opening_by_token(token)
+    form = opening.get("application_form") or {}
+    return {
+        "title": opening.get("title", ""),
+        "department": opening.get("department", ""),
+        "description": opening.get("description", ""),
+        "intro": form.get("intro", ""),
+        "fields": form.get("fields") or default_application_fields(),
+        "accepting": opening.get("status") == "Open",
+    }
+
+
+class ApplicationSubmit(BaseModel):
+    answers: Dict[str, Any] = {}
+    website: str = ""  # honeypot — hidden from people, filled in by bots
+
+
+def _clean_answer(field: dict, value) -> tuple:
+    """(clean value, error message or "") for one answer."""
+    ftype, label = field["type"], field["label"]
+    if ftype == "checkbox":
+        picked = [o for o in (value if isinstance(value, list) else []) if o in field["options"]]
+        if field["required"] and not picked:
+            return picked, "Please choose at least one option"
+        return picked, ""
+    text = " ".join(str(value).split()) if ftype != "long_text" else str(value or "").strip()
+    text = (text if value is not None else "")[:MAX_ANSWER_LEN]
+    if not text:
+        return "", "This field is required" if field["required"] else ""
+    if ftype in ("dropdown", "radio") and text not in field["options"]:
+        return "", "Please choose one of the options"
+    if ftype == "email" and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text):
+        return "", "Enter a valid email address"
+    if ftype == "phone" and not (7 <= len(re.sub(r"\D", "", text)) <= 15):
+        return "", "Enter a valid mobile number"
+    if ftype == "url" and not re.match(r"https?://\S+$", text, re.IGNORECASE):
+        return "", "Enter a full link starting with https://"
+    if ftype == "number":
+        try:
+            float(text.replace(",", ""))
+        except ValueError:
+            return "", "Enter a number"
+    return text, ""
+
+
+async def _new_lead_stage_id() -> str:
+    stages = await _ensure_stages()
+    for s in stages:
+        if (s.get("name") or "").strip().lower() in ("new lead", "new leads"):
+            return s["stage_id"]
+    return stages[0]["stage_id"] if stages else ""
+
+
+@recruitment_router.post("/public/apply/{token}")
+async def public_submit_application(token: str, payload: ApplicationSubmit):
+    opening = await _opening_by_token(token)
+    if payload.website:
+        return {"message": "Application submitted"}  # bot — drop it quietly
+    if opening.get("status") != "Open":
+        raise HTTPException(status_code=400, detail="This position is no longer accepting applications")
+
+    fields = (opening.get("application_form") or {}).get("fields") or default_application_fields()
+    answers, mapped, errors = [], {}, {}
+    for f in fields:
+        if f["type"] == "section_heading":
+            continue
+        value, err = _clean_answer(f, (payload.answers or {}).get(f["field_id"]))
+        if err:
+            errors[f["field_id"]] = err
+            continue
+        if value in ("", []):
+            continue
+        answers.append({"field_id": f["field_id"], "label": f["label"],
+                        "value": ", ".join(value) if isinstance(value, list) else value})
+        if f.get("key"):
+            mapped[f["key"]] = value
+    if errors:
+        raise HTTPException(status_code=400, detail={"message": "Please fix the highlighted fields", "errors": errors})
+
+    email = mapped["email"].lower()
+    phone_digits = re.sub(r"\D", "", mapped["phone"])
+    existing = await db.recruitment_candidates.find(
+        {"opening_id": opening["opening_id"], "is_deleted": {"$ne": True}}, {"_id": 0, "email": 1, "phone": 1},
+    ).to_list(5000)
+    if any((c.get("email") or "").lower() == email or (phone_digits and re.sub(r"\D", "", c.get("phone") or "")[-10:] == phone_digits[-10:])
+           for c in existing):
+        raise HTTPException(status_code=409, detail="You've already applied for this position — we'll be in touch.")
+
+    try:
+        salary = float(str(mapped.get("salary_expected", "0")).replace(",", "") or 0)
+    except ValueError:
+        salary = 0
+    now = datetime.now(timezone.utc)
+    doc = {
+        "candidate_id": f"cand_{uuid.uuid4().hex[:12]}",
+        "name": mapped["name"],
+        "email": email,
+        "phone": mapped["phone"],
+        "address": mapped.get("address", ""),
+        "position_applied": opening.get("title", ""),
+        "opening_id": opening["opening_id"],
+        "experience_years": mapped.get("experience_years", ""),
+        "source": "Application form",
+        "salary_expected": salary,
+        "salary_offered": 0,
+        "resume_link": mapped.get("resume_link", ""),
+        "notes": "",
+        "assigned_to": "",
+        "stage_id": await _new_lead_stage_id(),
+        "application_answers": answers,
+        "applied_at": now,
+        "activity_log": [{"action": "Applied via application form", "at": now.isoformat(), "by": mapped["name"]}],
+        "created_by": "application_form",
+        "created_at": now,
+        "updated_at": now,
+        "is_deleted": False,
+    }
+    await db.recruitment_candidates.insert_one(doc)
+    return {"message": "Application submitted"}
+
 
 # ============== CANDIDATES ROUTES ==============
 

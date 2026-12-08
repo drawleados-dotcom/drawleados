@@ -37,6 +37,7 @@ import SalesKitPage from './pages/SalesKitPage';
 import PublicFormPage from './pages/PublicFormPage';
 import PublicPortfolioPage from './pages/PublicPortfolioPage';
 import PublicWebsitePortfolioPage from './pages/PublicWebsitePortfolioPage';
+import PublicApplicationPage from './pages/PublicApplicationPage';
 import EmployeeAttendanceViewPage from './pages/EmployeeAttendanceViewPage';
 import ClientPortalLoginPage from './pages/ClientPortalLoginPage';
 import ClientPortalViewPage from './pages/ClientPortalViewPage';
@@ -92,6 +93,8 @@ function AppRouter() {
       <Route path="/form/:token" element={<PublicFormPage />} />
       <Route path="/portfolio/:token" element={<PublicPortfolioPage />} />
       <Route path="/website-portfolio" element={<PublicWebsitePortfolioPage />} />
+      {/* Recruitment job application — applicants are never logged in */}
+      <Route path="/apply/:token" element={<PublicApplicationPage />} />
       <Route
         path="/dashboard"
         element={

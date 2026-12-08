@@ -14,8 +14,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { toast } from 'sonner';
 import {
   ArrowLeft, Kanban, List, Plus, ExternalLink, Trash2, Pencil, Settings,
-  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList,
+  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2,
 } from 'lucide-react';
+import ApplicationFormBuilder, { applyUrl } from '../components/hr/ApplicationFormBuilder';
 
 const TABS = [
   { key: 'list', label: 'Candidates', icon: List },
@@ -142,15 +143,18 @@ const RecruitmentPage = () => {
   const [showCandidateModal, setShowCandidateModal] = useState(false);
   const [editingCandidateId, setEditingCandidateId] = useState(null);
   const [candidateForm, setCandidateForm] = useState(EMPTY_FORM);
+  const [candidateAnswers, setCandidateAnswers] = useState([]); // answers from the public application form
   const [saving, setSaving] = useState(false);
 
   const openNewCandidate = () => {
     setEditingCandidateId(null);
+    setCandidateAnswers([]);
     setCandidateForm({ ...EMPTY_FORM, stage_id: stages[0]?.stage_id || '' });
     setShowCandidateModal(true);
   };
   const openEditCandidate = (c) => {
     setEditingCandidateId(c.candidate_id);
+    setCandidateAnswers(c.application_answers || []);
     setCandidateForm({
       name: c.name || '', email: c.email || '', phone: c.phone || '', address: c.address || '',
       position_applied: c.position_applied || '', experience_years: c.experience_years || '',
@@ -289,6 +293,19 @@ const RecruitmentPage = () => {
       toast.error(e.response?.data?.detail || 'Failed to save opening');
     } finally {
       setSavingOpening(false);
+    }
+  };
+
+  const [formOpening, setFormOpening] = useState(null); // opening whose application form is being edited
+
+  const copyApplyLink = async (o) => {
+    try {
+      const token = o.apply_token || (await api.get(`/recruitment/openings/${o.opening_id}/application-form`)).data.apply_token;
+      await navigator.clipboard.writeText(applyUrl(token));
+      toast.success(o.status === 'Open' ? 'Application link copied' : `Link copied — note: "${o.title}" is ${o.status}, so it isn't accepting applications`);
+      if (!o.apply_token) loadAll();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Could not copy the link');
     }
   };
 
@@ -439,7 +456,7 @@ const RecruitmentPage = () => {
               <table className="w-full">
                 <thead>
                   <tr className={`border-b ${borderColor}`}>
-                    {['Position', 'Department', 'Openings', 'Status', 'Actions'].map(h => (
+                    {['Position', 'Department', 'Openings', 'Status', 'Application form', 'Actions'].map(h => (
                       <th key={h} className={`text-left p-3 text-[11px] font-medium ${textSecondary} uppercase whitespace-nowrap`}>{h}</th>
                     ))}
                   </tr>
@@ -460,6 +477,16 @@ const RecruitmentPage = () => {
                       </td>
                       <td className="p-3">
                         <div className="flex items-center gap-1">
+                          <button title="Create / edit this position's application form" onClick={() => setFormOpening(o)} className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${bgSecondary} hover:opacity-80`} data-testid={`opening-form-${o.opening_id}`}>
+                            <FileText className="h-3.5 w-3.5" /> {o.application_form?.fields?.length ? 'Edit form' : 'Create form'}
+                          </button>
+                          <button title="Copy the public application link" onClick={() => copyApplyLink(o)} className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${bgSecondary} hover:opacity-80`} data-testid={`opening-link-${o.opening_id}`}>
+                            <Link2 className="h-3.5 w-3.5" /> Copy link
+                          </button>
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex items-center gap-1">
                           <button title="Edit" onClick={() => openEditOpening(o)} className={`p-1.5 rounded ${bgSecondary} hover:opacity-80`} data-testid={`opening-edit-${o.opening_id}`}>
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -471,7 +498,7 @@ const RecruitmentPage = () => {
                     </tr>
                   ))}
                   {openings.length === 0 && (
-                    <tr><td colSpan={5} className={`p-8 text-center text-xs ${textSecondary}`}>No opening positions yet. Click "Add Opening" to post one.</td></tr>
+                    <tr><td colSpan={6} className={`p-8 text-center text-xs ${textSecondary}`}>No opening positions yet. Click "Add Opening" to post one.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -579,6 +606,22 @@ const RecruitmentPage = () => {
                 <Textarea value={candidateForm.notes} onChange={(e) => setCandidateForm({ ...candidateForm, notes: e.target.value })} className={`${bgSecondary} border ${borderColor}`} rows={3} />
               </div>
 
+              {candidateAnswers.length > 0 && (
+                <div className={`pt-2 border-t ${borderColor}`} data-testid="candidate-application-answers">
+                  <p className={`text-xs font-medium ${textSecondary} mb-2 flex items-center gap-1`}><FileText className="h-3.5 w-3.5" /> Application form answers</p>
+                  <dl className={`rounded-md ${bgSecondary} p-3 space-y-2 text-sm`}>
+                    {candidateAnswers.map((a) => (
+                      <div key={a.field_id}>
+                        <dt className={`text-xs ${textSecondary}`}>{a.label}</dt>
+                        <dd className={`${textPrimary} whitespace-pre-wrap break-words`}>
+                          {/^https?:\/\//i.test(a.value) ? <a href={a.value} target="_blank" rel="noopener noreferrer" className="text-[#6366f1] underline">{a.value}</a> : a.value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+
               {editingCandidateId && candidateForm.stage_id && (
                 <div className={`pt-2 border-t ${borderColor}`}>
                   <p className={`text-xs font-medium ${textSecondary} mb-2 flex items-center gap-1`}><Clock className="h-3.5 w-3.5" /> Move to Stage</p>
@@ -665,6 +708,15 @@ const RecruitmentPage = () => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {formOpening && (
+          <ApplicationFormBuilder
+            opening={formOpening}
+            onClose={() => setFormOpening(null)}
+            onSaved={loadAll}
+            bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor}
+          />
+        )}
 
         {/* ============== ADD/EDIT OPENING MODAL ============== */}
         <Dialog open={showOpeningModal} onOpenChange={setShowOpeningModal}>
