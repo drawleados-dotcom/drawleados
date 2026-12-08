@@ -23,8 +23,9 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: '/favicon.ico',
-      badge: '/favicon.ico',
+      icon: '/icon-192.png',
+      // Android draws the badge from its alpha only: it must be the bare logo, not a tile
+      badge: '/badge-96.png',
       data: { url: payload.url || '/' },
     })
   );
