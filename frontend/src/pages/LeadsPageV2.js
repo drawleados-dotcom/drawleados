@@ -32,6 +32,7 @@ import {
   Edit2,
   Trash2,
   Eye,
+  EyeOff,
   MoreHorizontal,
   Table2,
   LayoutGrid,
@@ -3814,6 +3815,31 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
   const [activeTab, setActiveTab] = useState('all');
   const getStage = (stageId) => stages.find(s => s.stage_id === stageId);
 
+  // Phone numbers are hidden by default; the header eye reveals every row,
+  // a row's own eye reveals just that one.
+  const [showAllPhones, setShowAllPhones] = useState(false);
+  const [revealedPhones, setRevealedPhones] = useState(() => new Set());
+  const isPhoneVisible = (id) => showAllPhones || revealedPhones.has(id);
+  const togglePhone = (e, id) => {
+    e.stopPropagation(); // the row itself opens the lead editor
+    setRevealedPhones(prev => {
+      const next = new Set(prev);
+      if (next.has(id) && !showAllPhones) next.delete(id); else next.add(id);
+      return next;
+    });
+    if (showAllPhones) {
+      // Hiding one row while "show all" is on: switch to per-row mode with
+      // every other row still revealed.
+      setShowAllPhones(false);
+      setRevealedPhones(new Set(filteredLeads.map(l => l.lead_id).filter(x => x !== id)));
+    }
+  };
+  const toggleAllPhones = () => {
+    setShowAllPhones(v => !v);
+    setRevealedPhones(new Set());
+  };
+  const maskPhone = (phone) => '•'.repeat(Math.min(Math.max(String(phone).replace(/\D/g, '').length, 8), 12));
+
   // Get counts per stage
   const stageCounts = stages.reduce((acc, stage) => {
     acc[stage.stage_id] = leads.filter(l => l.stage_id === stage.stage_id).length;
@@ -3909,6 +3935,18 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
             <thead>
               <tr className={`text-xs ${textSecondary} uppercase border-b ${borderColor}`}>
                 <th className="px-4 py-3 text-left font-medium">Lead Name</th>
+                <th className="px-4 py-3 text-left font-medium">
+                  <button
+                    type="button"
+                    onClick={toggleAllPhones}
+                    className="inline-flex items-center gap-1.5 uppercase hover:opacity-80"
+                    title={showAllPhones ? 'Hide all phone numbers' : 'Show all phone numbers'}
+                    data-testid="toggle-all-phones"
+                  >
+                    Phone
+                    {showAllPhones ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </th>
                 <th className="px-4 py-3 text-left font-medium">Service</th>
                 <th className="px-4 py-3 text-left font-medium">Industry</th>
                 <th className="px-4 py-3 text-left font-medium">Appointment</th>
@@ -3942,6 +3980,34 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                         <p className={`font-medium ${textPrimary}`}>{lead.name}</p>
                         <Boss2026Tag lead={lead} />
                       </div>
+                    </td>
+
+                    {/* Phone Column — hidden until the eye is clicked */}
+                    <td className={`px-4 py-4 ${textSecondary}`} data-testid={`lead-phone-${lead.lead_id}`}>
+                      {lead.phone ? (
+                        <div className="flex items-center gap-2 whitespace-nowrap">
+                          {isPhoneVisible(lead.lead_id) ? (
+                            <a
+                              href={`tel:${lead.phone}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`text-sm ${textPrimary} hover:underline`}
+                            >
+                              {lead.phone}
+                            </a>
+                          ) : (
+                            <span className="text-sm tracking-wider select-none">{maskPhone(lead.phone)}</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => togglePhone(e, lead.lead_id)}
+                            className={`p-1 rounded ${isDark ? 'hover:bg-[#27272a]' : 'hover:bg-gray-100'}`}
+                            title={isPhoneVisible(lead.lead_id) ? 'Hide phone number' : 'Show phone number'}
+                            data-testid={`toggle-phone-${lead.lead_id}`}
+                          >
+                            {isPhoneVisible(lead.lead_id) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      ) : <span>-</span>}
                     </td>
 
                     {/* Service Column */}
