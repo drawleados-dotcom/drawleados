@@ -4163,37 +4163,38 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
       ) : (
         <>
         {/* Phones: one card per lead instead of the 10-column table */}
-        <div className="md:hidden space-y-2" data-testid="lead-cards-mobile">
+        <div className="md:hidden space-y-2.5" data-testid="lead-cards-mobile">
           {filteredLeads.map(lead => {
             const stage = getStage(lead.stage_id);
             const fmtShort = (d) => new Date(d).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+            // One accent (brand blue) + neutrals; the stage colour only
+            // appears as a small dot so cards don't turn into a rainbow.
+            const neutralBg = isDark ? 'bg-[#27272a]' : 'bg-gray-100';
+            const actionBtn = `flex items-center justify-center gap-1.5 h-9 rounded-lg text-sm font-medium border ${borderColor} ${textPrimary} ${isDark ? 'active:bg-[#27272a]' : 'active:bg-gray-50'}`;
             return (
               <div
                 key={lead.lead_id}
                 onClick={() => onEdit(lead)}
                 data-testid={`lead-card-${lead.lead_id}`}
-                className={`rounded-xl border ${borderColor} ${isDark ? 'bg-[#18181b] active:bg-[#27272a]' : 'bg-white active:bg-gray-50'} p-3 cursor-pointer`}
+                className={`rounded-xl border ${borderColor} ${isDark ? 'bg-[#18181b] active:bg-[#1f1f23]' : 'bg-white active:bg-gray-50 shadow-sm'} p-3.5 cursor-pointer`}
               >
                 <div className="flex items-start gap-3">
-                  <div
-                    className="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold text-sm flex-shrink-0"
-                    style={{ backgroundColor: getAvatarColor(lead.name) }}
-                  >
+                  <div className={`w-10 h-10 rounded-full flex items-center justify-center font-semibold text-sm flex-shrink-0 ${neutralBg} ${isDark ? 'text-[#d4d4d8]' : 'text-gray-600'}`}>
                     {getInitials(lead.name)}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 min-w-0">
-                      <p className={`font-medium truncate ${textPrimary}`}>{lead.name || 'Unnamed'}</p>
-                      <Boss2026Tag lead={lead} />
+                      <p className={`font-semibold truncate ${textPrimary}`}>{lead.name || 'Unnamed'}</p>
+                      {lead.is_boss2026 && (
+                        <span className={`flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-none border ${borderColor} ${textSecondary}`}>Boss2026</span>
+                      )}
                     </div>
                     {(lead.industry || lead.service) && (
-                      <p className={`text-xs truncate ${textSecondary}`}>{[lead.service, lead.industry].filter(Boolean).join(' · ')}</p>
+                      <p className={`text-xs truncate mt-0.5 ${textSecondary}`}>{[lead.service, lead.industry].filter(Boolean).join(' · ')}</p>
                     )}
-                    <span
-                      className="inline-block mt-1 px-2 py-0.5 rounded text-xs border font-medium max-w-full truncate"
-                      style={{ borderColor: stage?.color || '#71717a', color: stage?.color || '#71717a' }}
-                    >
-                      {stage?.name || 'Unknown'}
+                    <span className={`inline-flex items-center gap-1.5 mt-1.5 px-2 py-0.5 rounded-full text-xs font-medium max-w-full ${neutralBg} ${textPrimary}`}>
+                      <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: stage?.color || '#71717a' }} />
+                      <span className="truncate">{stage?.name || 'Unknown'}</span>
                     </span>
                   </div>
                   {/* One-tap call — works even while the number is hidden */}
@@ -4201,97 +4202,94 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                     <a
                       href={`tel:${String(lead.phone).replace(/[^\d+]/g, '')}`}
                       onClick={(e) => e.stopPropagation()}
-                      className="w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 bg-[#10b981] text-white shadow-md active:scale-95 transition-transform"
+                      className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 bg-[#3b82f6] text-white active:scale-95 transition-transform"
                       title={`Call ${lead.name || 'lead'}`}
                       aria-label={`Call ${lead.name || 'lead'}`}
                       data-testid={`lead-call-${lead.lead_id}`}
                     >
-                      <Phone className="h-5 w-5" />
+                      <Phone className="h-[18px] w-[18px]" />
                     </a>
                   ) : (
                     <span
-                      className={`w-11 h-11 rounded-full flex items-center justify-center flex-shrink-0 ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'} ${textSecondary} opacity-50`}
+                      className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 ${neutralBg} ${textSecondary} opacity-50`}
                       title="No phone number"
                     >
-                      <Phone className="h-5 w-5" />
+                      <Phone className="h-[18px] w-[18px]" />
                     </span>
                   )}
                 </div>
 
-                {lead.phone && (
-                  <div className={`mt-2 flex items-center gap-2 text-sm ${textSecondary}`}>
-                    <Phone className="h-3.5 w-3.5 flex-shrink-0" />
-                    {isPhoneVisible(lead.lead_id) ? (
-                      <a href={`tel:${lead.phone}`} onClick={(e) => e.stopPropagation()} className={`${textPrimary} underline-offset-2 hover:underline`}>
-                        {lead.phone}
-                      </a>
-                    ) : (
-                      <span className="tracking-wider select-none">{maskPhone(lead.phone)}</span>
+                {(lead.phone || lead.appointment_at || lead.followup_at) && (
+                  <div className={`mt-3 space-y-1 text-xs ${textSecondary}`}>
+                    {lead.phone && (
+                      <div className="flex items-center gap-2">
+                        <Phone className="h-3.5 w-3.5 flex-shrink-0" />
+                        {isPhoneVisible(lead.lead_id) ? (
+                          <a href={`tel:${lead.phone}`} onClick={(e) => e.stopPropagation()} className={`text-sm ${textPrimary}`}>
+                            {lead.phone}
+                          </a>
+                        ) : (
+                          <span className="text-sm tracking-wider select-none">{maskPhone(lead.phone)}</span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => togglePhone(e, lead.lead_id)}
+                          className={`p-1.5 -my-1 rounded ${isDark ? 'active:bg-[#27272a]' : 'active:bg-gray-100'}`}
+                          title={isPhoneVisible(lead.lead_id) ? 'Hide phone number' : 'Show phone number'}
+                        >
+                          {isPhoneVisible(lead.lead_id) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={(e) => togglePhone(e, lead.lead_id)}
-                      className={`p-1.5 -my-1 rounded ${isDark ? 'active:bg-[#27272a]' : 'active:bg-gray-100'}`}
-                      title={isPhoneVisible(lead.lead_id) ? 'Hide phone number' : 'Show phone number'}
-                    >
-                      {isPhoneVisible(lead.lead_id) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                    </button>
-                  </div>
-                )}
-
-                {(lead.appointment_at || lead.followup_at) && (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
                     {lead.appointment_at && (
-                      <span className="flex items-center gap-1 text-[#3b82f6]"><Calendar className="h-3 w-3" /> Appt {fmtShort(lead.appointment_at)}</span>
+                      <div className="flex items-center gap-2"><Calendar className="h-3.5 w-3.5 flex-shrink-0" /> Appointment · <span className={textPrimary}>{fmtShort(lead.appointment_at)}</span></div>
                     )}
                     {lead.followup_at && (
-                      <span className="flex items-center gap-1 text-[#f59e0b]"><Clock className="h-3 w-3" /> Follow-up {fmtShort(lead.followup_at)}</span>
+                      <div className="flex items-center gap-2"><Clock className="h-3.5 w-3.5 flex-shrink-0" /> Follow-up · <span className={textPrimary}>{fmtShort(lead.followup_at)}</span></div>
                     )}
                   </div>
                 )}
 
                 {(onQuickStatus || onQuickRemark) && (
-                  <div className="mt-3 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                  <div className={`mt-3 grid ${onQuickStatus && onQuickRemark ? 'grid-cols-2' : 'grid-cols-1'} gap-2`} onClick={(e) => e.stopPropagation()}>
                     {onQuickStatus && (
                       <button
                         type="button"
                         onClick={() => onQuickStatus(lead)}
-                        className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium border-2 active:scale-[0.98] transition-transform"
-                        style={{ borderColor: stage?.color || '#3b82f6', color: stage?.color || '#3b82f6' }}
+                        className={actionBtn}
                         data-testid={`lead-quick-status-${lead.lead_id}`}
                       >
-                        <ArrowUp className="h-4 w-4 rotate-90" /> Status
+                        <ArrowUp className={`h-4 w-4 rotate-90 ${textSecondary}`} /> Status
                       </button>
                     )}
                     {onQuickRemark && (
                       <button
                         type="button"
                         onClick={() => onQuickRemark(lead)}
-                        className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium border-2 border-[#6366f1] text-[#6366f1] active:scale-[0.98] transition-transform"
+                        className={actionBtn}
                         data-testid={`lead-quick-remark-${lead.lead_id}`}
                       >
-                        <MessageSquare className="h-4 w-4" /> Remarks
-                        {lead.notes && <span className="w-1.5 h-1.5 rounded-full bg-[#6366f1]" />}
+                        <MessageSquare className={`h-4 w-4 ${textSecondary}`} /> Remarks
+                        {lead.notes && <span className="w-1.5 h-1.5 rounded-full bg-[#3b82f6]" />}
                       </button>
                     )}
                   </div>
                 )}
 
-                <div className={`mt-2 pt-2 border-t ${borderColor} flex items-center gap-2 text-xs ${textSecondary}`}>
-                  {lead.source && (
-                    <span className={`px-2 py-0.5 rounded truncate max-w-[45%] ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'}`}>{lead.source}</span>
-                  )}
+                <div className={`mt-3 pt-2.5 border-t ${borderColor} flex items-center gap-1.5 text-xs ${textSecondary}`}>
+                  {lead.source && <span className="truncate max-w-[40%]">{lead.source}</span>}
+                  {lead.source && <span>·</span>}
                   <span className="truncate">{formatDateTime(lead.created_at)}</span>
-                  {lead.promoted_to_sales && <span className="whitespace-nowrap">· Moved to Sales</span>}
+                  {lead.promoted_to_sales && <span className="whitespace-nowrap">· In Sales</span>}
                   <div className="ml-auto flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
                     {lead.quotation_id && onViewQuotation && (
-                      <button type="button" onClick={() => onViewQuotation(lead.quotation_id)} className="underline text-[#f59e0b] px-1">Quotation</button>
+                      <button type="button" onClick={() => onViewQuotation(lead.quotation_id)} className="text-[#3b82f6] font-medium px-1">Quotation</button>
                     )}
                     {onDelete && !lead.is_boss2026 && (
                       <button
                         type="button"
                         onClick={() => onDelete(lead.lead_id)}
-                        className="p-1.5 rounded text-red-400 active:text-red-500"
+                        className={`p-1.5 rounded ${textSecondary} active:text-red-500`}
                         title="Delete lead"
                       >
                         <Trash2 className="h-4 w-4" />
