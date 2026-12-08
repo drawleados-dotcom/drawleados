@@ -194,6 +194,11 @@ const LeadsPageV2 = () => {
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
   const [showDatePopover, setShowDatePopover] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  // Mobile card quick actions: Status picker + Remarks popup
+  const [quickStatusLead, setQuickStatusLead] = useState(null);
+  const [quickRemarkLead, setQuickRemarkLead] = useState(null);
+  const [quickRemarkText, setQuickRemarkText] = useState('');
+  const [quickRemarkSaving, setQuickRemarkSaving] = useState(false);
   const isMobile = useIsMobile();
   const [showAddLeadModal, setShowAddLeadModal] = useState(false);
   const [showStagesModal, setShowStagesModal] = useState(false);
@@ -584,8 +589,77 @@ const LeadsPageV2 = () => {
       loadLeads();
       loadStats();
       if (showOverview) loadOverview();
+      return true;
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to update lead stage');
+      return false;
+    }
+  };
+
+  // ---- Mobile card quick actions ----
+  // Status: same rules as the edit form's Move to Stage buttons — Lost asks
+  // for a reason, Appointment/Followup/RNR ask for a date & time (both via
+  // the existing popups, which act on editingLead), Discovery Call is
+  // Sales-only, everything else moves straight away.
+  const quickMoveStage = (lead, stage) => {
+    const n = (stage.name || '').toLowerCase().trim();
+    const isCurrent = lead.stage_id === stage.stage_id;
+    const needsAppointment = ['appoinment', 'appointment', 'appointment reshuedule', 'appointment reschedule', 'appointment rescheule'].includes(n);
+    const needsFollowup = ['followup', 'follow-up', 'prospect followup', 'follow up'].includes(n);
+    const needsRnr = ['rnr', 'followup rnr', 'follwup rnr'].includes(n);
+    if (n === 'discovery call' && pipeline === 'pre_sales') {
+      toast.error('Discovery Call can only be set from the Sales tab');
+      return;
+    }
+    if (isCurrent && !needsRnr) { setQuickStatusLead(null); return; }
+    if (n === 'lost' && pipeline === 'pre_sales') {
+      setEditingLead(lead);
+      setLostReasonType(''); setLostReasonOther(''); setLostSummary('');
+      setQuickStatusLead(null);
+      setLostReasonModal({ stage });
+      return;
+    }
+    if (needsAppointment || needsFollowup || needsRnr) {
+      const kind = needsAppointment ? 'appointment' : needsFollowup ? 'followup' : 'rnr';
+      const ex = lead[`${kind}_at`] ? new Date(lead[`${kind}_at`]) : null;
+      const valid = ex && !isNaN(ex);
+      setEditingLead(lead);
+      setStageDateValue((valid ? ex : new Date()).toISOString().slice(0, 10));
+      setStageTimeValue(valid ? `${String(ex.getHours()).padStart(2, '0')}:${String(ex.getMinutes()).padStart(2, '0')}` : '10:00');
+      setQuickStatusLead(null);
+      setStageDateModal({ stage, kind });
+      return;
+    }
+    setQuickStatusLead(null);
+    updateLeadStage(lead.lead_id, stage.stage_id).then(ok => { if (ok) toast.success(`Moved to ${stage.name}`); });
+  };
+
+  const openQuickRemark = (lead) => {
+    setQuickRemarkText('');
+    setQuickRemarkLead(lead);
+  };
+
+  // Remarks are prepended to the lead's Remarks (notes) field with a date
+  // stamp and author, so they show up in the lead view's Remarks box.
+  const saveQuickRemark = async () => {
+    const text = quickRemarkText.trim();
+    if (!quickRemarkLead || !text) { toast.error('Enter a remark'); return; }
+    setQuickRemarkSaving(true);
+    try {
+      const current = quickRemarkLead.notes || '';
+      const stamp = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      const entry = `[${stamp}${currentUser?.name ? ` · ${currentUser.name}` : ''}] ${text}`;
+      const notes = current.trim() ? `${entry}\n${current}` : entry;
+      await axios.put(`${API}/api/leads-v2/leads/${quickRemarkLead.lead_id}`, { notes }, { headers });
+      toast.success('Remark added');
+      setQuickRemarkLead(null);
+      setQuickRemarkText('');
+      loadLeads();
+      if (showOverview) loadOverview();
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || 'Failed to add remark');
+    } finally {
+      setQuickRemarkSaving(false);
     }
   };
 
@@ -1538,6 +1612,7 @@ const LeadsPageV2 = () => {
             onDelete={leadPerms.can_delete ? deleteLead : null}
             onStageChange={updateLeadStage}
             onViewQuotation={setViewingQuotationId}
+            onQuickRemark={openQuickRemark}
             formatDate={formatDate}
             isDark={isDark}
             textPrimary={textPrimary}
@@ -1995,6 +2070,8 @@ const LeadsPageV2 = () => {
               onDelete={leadPerms.can_delete ? deleteLead : null}
               onStageChange={updateLeadStage}
               onViewQuotation={setViewingQuotationId}
+              onQuickStatus={setQuickStatusLead}
+              onQuickRemark={openQuickRemark}
               formatDate={formatDate}
               isDark={isDark}
               textPrimary={textPrimary}
@@ -3571,6 +3648,92 @@ const LeadsPageV2 = () => {
           </DialogContent>
         </Dialog>
 
+        {/* Mobile quick Status picker — tap a stage to move the lead */}
+        <Dialog open={!!quickStatusLead} onOpenChange={(o) => !o && setQuickStatusLead(null)}>
+          <DialogContent className={`${bgCard} ${textPrimary} max-w-sm max-h-[85vh] overflow-y-auto`} data-testid="quick-status-modal">
+            {quickStatusLead && (() => {
+              const currentIdx = stages.findIndex(s => s.stage_id === quickStatusLead.stage_id);
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="truncate pr-6">Move {quickStatusLead.name || 'lead'}</DialogTitle>
+                  </DialogHeader>
+                  {quickStatusLead.promoted_to_sales && pipeline === 'pre_sales' ? (
+                    <p className={`text-sm ${textSecondary}`}>This lead's appointment is booked and it now lives in Sales — change its status from the Sales tab.</p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {stages.map((stage, idx) => {
+                        const isCurrent = stage.stage_id === quickStatusLead.stage_id;
+                        const isNext = currentIdx >= 0 && idx === currentIdx + 1;
+                        const locked = (stage.name || '').toLowerCase().trim() === 'discovery call' && pipeline === 'pre_sales';
+                        return (
+                          <button
+                            key={stage.stage_id}
+                            type="button"
+                            disabled={locked}
+                            onClick={() => quickMoveStage(quickStatusLead, stage)}
+                            data-testid={`quick-status-${stage.stage_id}`}
+                            className={`w-full flex items-center gap-3 px-3 py-3 rounded-lg border-2 text-left text-sm font-medium transition-all active:scale-[0.99] ${locked ? 'opacity-40' : ''}`}
+                            style={{
+                              borderColor: isCurrent || isNext ? stage.color : 'transparent',
+                              backgroundColor: isCurrent ? stage.color : (isDark ? '#27272a' : '#f4f4f5'),
+                              color: isCurrent ? '#fff' : undefined,
+                            }}
+                          >
+                            <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: isCurrent ? '#fff' : stage.color }} />
+                            <span className="flex-1">{stage.name}</span>
+                            {locked && <Lock className="h-3.5 w-3.5" />}
+                            {isCurrent && <span className="text-xs opacity-90">Current</span>}
+                            {isNext && <span className="text-xs font-semibold" style={{ color: stage.color }}>Next →</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </DialogContent>
+        </Dialog>
+
+        {/* Mobile quick Remarks — adds a dated remark to the lead's Remarks */}
+        <Dialog open={!!quickRemarkLead} onOpenChange={(o) => !o && !quickRemarkSaving && setQuickRemarkLead(null)}>
+          <DialogContent className={`${bgCard} ${textPrimary} max-w-sm max-h-[85vh] overflow-y-auto`} data-testid="quick-remark-modal">
+            {quickRemarkLead && (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="truncate pr-6">Remarks · {quickRemarkLead.name || 'Lead'}</DialogTitle>
+                </DialogHeader>
+                <Textarea
+                  value={quickRemarkText}
+                  onChange={(e) => setQuickRemarkText(e.target.value)}
+                  placeholder="Call summary, next step…"
+                  rows={4}
+                  autoFocus
+                  className={bgSecondary}
+                  data-testid="quick-remark-input"
+                />
+                <Button
+                  onClick={saveQuickRemark}
+                  disabled={quickRemarkSaving || !quickRemarkText.trim()}
+                  className="w-full bg-[#6366f1] hover:bg-[#4f46e5] text-white"
+                  data-testid="quick-remark-save"
+                >
+                  {quickRemarkSaving ? 'Saving…' : 'Add Remark'}
+                </Button>
+                {quickRemarkLead.notes ? (
+                  <div>
+                    <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-1`}>Earlier remarks</p>
+                    <div className={`text-sm whitespace-pre-wrap rounded-lg p-3 ${bgSecondary} max-h-60 overflow-y-auto`}>{quickRemarkLead.notes}</div>
+                  </div>
+                ) : (
+                  <p className={`text-xs ${textSecondary} text-center`}>No remarks yet</p>
+                )}
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+
         {/* Lost reason popup — Pre-sales' Move to Stage -> Lost. */}
         <Dialog open={!!lostReasonModal} onOpenChange={(o) => !o && !lostReasonSaving && setLostReasonModal(null)}>
           <DialogContent className={`${bgCard} ${textPrimary} max-w-sm`} data-testid="lost-reason-modal">
@@ -3680,7 +3843,7 @@ const OVERVIEW_RANGES = [
 
 const OverviewPanel = ({
   range, setRange, data, loading, formatCurrency,
-  leads, stages, teamMembers, services, onEdit, onDelete, onStageChange, onViewQuotation, formatDate,
+  leads, stages, teamMembers, services, onEdit, onDelete, onStageChange, onViewQuotation, onQuickStatus, onQuickRemark, formatDate,
   isDark, textPrimary, textSecondary, borderColor, bgCard, bgSecondary,
 }) => {
   const [selectedStep, setSelectedStep] = useState(null); // null | 'leads' | 'appointment' | 'proposal_shared' | 'sales'
@@ -3864,6 +4027,8 @@ const OverviewPanel = ({
           onDelete={onDelete}
           onStageChange={onStageChange}
           onViewQuotation={onViewQuotation}
+          onQuickStatus={onQuickStatus}
+          onQuickRemark={onQuickRemark}
           formatDate={formatDate}
           isDark={isDark}
           textPrimary={textPrimary}
@@ -3878,7 +4043,7 @@ const OverviewPanel = ({
 };
 
 // ============== LIST VIEW ==============
-const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange, onViewQuotation, formatDate, isDark, textPrimary, textSecondary, borderColor, bgSecondary, hideStageTabs }) => {
+const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange, onViewQuotation, onQuickStatus, onQuickRemark, formatDate, isDark, textPrimary, textSecondary, borderColor, bgSecondary, hideStageTabs }) => {
   const [activeTab, setActiveTab] = useState('all');
   const getStage = (stageId) => stages.find(s => s.stage_id === stageId);
 
@@ -4081,6 +4246,33 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                     )}
                     {lead.followup_at && (
                       <span className="flex items-center gap-1 text-[#f59e0b]"><Clock className="h-3 w-3" /> Follow-up {fmtShort(lead.followup_at)}</span>
+                    )}
+                  </div>
+                )}
+
+                {(onQuickStatus || onQuickRemark) && (
+                  <div className="mt-3 grid grid-cols-2 gap-2" onClick={(e) => e.stopPropagation()}>
+                    {onQuickStatus && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickStatus(lead)}
+                        className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium border-2 active:scale-[0.98] transition-transform"
+                        style={{ borderColor: stage?.color || '#3b82f6', color: stage?.color || '#3b82f6' }}
+                        data-testid={`lead-quick-status-${lead.lead_id}`}
+                      >
+                        <ArrowUp className="h-4 w-4 rotate-90" /> Status
+                      </button>
+                    )}
+                    {onQuickRemark && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickRemark(lead)}
+                        className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-sm font-medium border-2 border-[#6366f1] text-[#6366f1] active:scale-[0.98] transition-transform"
+                        data-testid={`lead-quick-remark-${lead.lead_id}`}
+                      >
+                        <MessageSquare className="h-4 w-4" /> Remarks
+                        {lead.notes && <span className="w-1.5 h-1.5 rounded-full bg-[#6366f1]" />}
+                      </button>
                     )}
                   </div>
                 )}
