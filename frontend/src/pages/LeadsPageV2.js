@@ -501,6 +501,23 @@ const LeadsPageV2 = () => {
   // Background polling + focus refresh — keeps leads + stats live
   useAutoRefresh([loadLeads, loadStats]);
 
+  // Manual Refresh — pulls new leads, stage moves made by teammates and
+  // updated counts without reloading the page.
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const tasks = [loadStages(), loadLeads(), loadStats()];
+      if (showOverview) tasks.push(loadOverview(), loadOverviewStages());
+      const results = await Promise.all(tasks);
+      if (results[0] === false || results[1] === false) toast.error("Couldn't refresh — check your connection");
+      else { setLoadError(false); toast.success('Leads refreshed'); }
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   // Show OAuth callback results (success / error) returned via URL params
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -1402,6 +1419,20 @@ const LeadsPageV2 = () => {
                 {leadCfgs.length > 0 && <Badge className="bg-[#10b981]/20 text-[#10b981] text-[10px] ml-1">{leadCfgs.length}</Badge>}
               </Button>
 
+              {/* Refresh — reload leads, stages and counts from the server */}
+              <Button
+                onClick={refreshAll}
+                disabled={refreshing}
+                variant="outline"
+                className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary} gap-2 px-3 md:px-4`}
+                data-testid="leads-refresh-btn"
+                title="Refresh leads and stages"
+                aria-label="Refresh leads and stages"
+              >
+                <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+              </Button>
+
               {/* Sync Sheets — pulls latest rows from any connected sheet */}
               <Button
                 onClick={syncSheets}
@@ -1411,7 +1442,7 @@ const LeadsPageV2 = () => {
                 data-testid="leads-sync-btn"
                 title="Pull latest rows from connected Google Sheets"
               >
-                <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+                <FileSpreadsheet className={`h-4 w-4 ${syncing ? 'animate-pulse' : ''}`} />
                 <span className="hidden sm:inline">{syncing ? 'Syncing…' : 'Sync'}</span>
               </Button>
 
