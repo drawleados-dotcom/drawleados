@@ -94,6 +94,21 @@ const registeredHostLabel = (lead) => (lead?.registered_host
   ? (lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host)
   : '');
 
+// True below Tailwind's `md` breakpoint (768px) — for the few things that
+// can't be switched with CSS classes alone (e.g. calendar month count).
+const useIsMobile = () => {
+  const query = '(max-width: 767px)';
+  const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener ? mq.addEventListener('change', onChange) : mq.addListener(onChange);
+    return () => (mq.removeEventListener ? mq.removeEventListener('change', onChange) : mq.removeListener(onChange));
+  }, []);
+  return isMobile;
+};
+
 const Boss2026Tag = ({ lead }) => (lead?.is_boss2026 ? (
   <span
     className="flex-shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none bg-red-500/15 text-red-500 border border-red-500/30"
@@ -178,6 +193,8 @@ const LeadsPageV2 = () => {
   const [dateRange, setDateRange] = useState({ from: undefined, to: undefined }); // Default: All Time
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
   const [showDatePopover, setShowDatePopover] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const isMobile = useIsMobile();
   const [showAddLeadModal, setShowAddLeadModal] = useState(false);
   const [showStagesModal, setShowStagesModal] = useState(false);
   const [showFieldsModal, setShowFieldsModal] = useState(false);
@@ -1278,22 +1295,22 @@ const LeadsPageV2 = () => {
     <Layout>
       <div className="flex flex-col h-full" data-testid="leads-page">
         {/* Header */}
-        <div className={`p-4 border-b ${borderColor}`}>
+        <div className={`px-3 py-3 md:p-4 border-b ${borderColor}`}>
           <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="flex items-center gap-3">
-              <div className="p-2 rounded-lg bg-[#3b82f6]/20">
-                <Users className="h-6 w-6 text-[#3b82f6]" />
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="p-2 rounded-lg bg-[#3b82f6]/20 flex-shrink-0">
+                <Users className="h-5 w-5 md:h-6 md:w-6 text-[#3b82f6]" />
               </div>
-              <div>
-                <p className={`text-sm ${textSecondary}`}>{stats.total} Total Leads</p>
+              <div className="min-w-0">
+                <p className={`text-sm ${textSecondary} whitespace-nowrap`}>{stats.total} Total Leads</p>
               </div>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-2 md:flex-wrap">
               {/* Two separate Google Sheets — Prospect & Lead */}
               <Button
                 onClick={() => setShowProspectSheetModal(true)}
                 variant="outline"
-                className={`${borderColor} ${bgSecondary} ${textSecondary} gap-2`}
+                className={`hidden md:inline-flex ${borderColor} ${bgSecondary} ${textSecondary} gap-2`}
                 data-testid="prospect-sheet-btn"
               >
                 <FileSpreadsheet className="h-4 w-4" />
@@ -1303,7 +1320,7 @@ const LeadsPageV2 = () => {
               <Button
                 onClick={() => setShowLeadSheetModal(true)}
                 variant="outline"
-                className={`${borderColor} ${bgSecondary} ${textSecondary} gap-2`}
+                className={`hidden md:inline-flex ${borderColor} ${bgSecondary} ${textSecondary} gap-2`}
                 data-testid="lead-sheet-btn"
               >
                 <FileSpreadsheet className="h-4 w-4" />
@@ -1321,7 +1338,7 @@ const LeadsPageV2 = () => {
                 title="Pull latest rows from connected Google Sheets"
               >
                 <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? 'Syncing…' : 'Sync'}
+                <span className="hidden sm:inline">{syncing ? 'Syncing…' : 'Sync'}</span>
               </Button>
 
               {/* Cleanup — removes sheet-import leads with no name/phone/email at all */}
@@ -1330,7 +1347,7 @@ const LeadsPageV2 = () => {
                   onClick={cleanupDummyLeads}
                   disabled={cleaningDummy}
                   variant="outline"
-                  className={`${borderColor} ${bgSecondary} text-red-500 hover:text-red-400 gap-2`}
+                  className={`hidden md:inline-flex ${borderColor} ${bgSecondary} text-red-500 hover:text-red-400 gap-2`}
                   data-testid="leads-cleanup-dummy-btn"
                   title="Remove sheet-import leads with no name, phone, or email"
                 >
@@ -1344,7 +1361,7 @@ const LeadsPageV2 = () => {
               <Button
                 onClick={() => setShowStagesModal(true)}
                 variant="outline"
-                className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
+                className={`hidden md:inline-flex ${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
               >
                 <Settings className="h-4 w-4 mr-2" />
                 Stages
@@ -1353,7 +1370,7 @@ const LeadsPageV2 = () => {
               <Button
                 onClick={() => setShowFieldsModal(true)}
                 variant="outline"
-                className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
+                className={`hidden md:inline-flex ${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
               >
                 <Plus className="h-4 w-4 mr-2" />
                 Fields
@@ -1362,7 +1379,7 @@ const LeadsPageV2 = () => {
               <Button
                 onClick={() => setShowSourcesModal(true)}
                 variant="outline"
-                className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
+                className={`hidden md:inline-flex ${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary}`}
                 data-testid="lead-sources-btn"
               >
                 <Tag className="h-4 w-4 mr-2" />
@@ -1370,7 +1387,7 @@ const LeadsPageV2 = () => {
               </Button>
 
               {/* Import/Export */}
-              <div className={`flex items-center ${bgSecondary} rounded-lg p-1 border ${borderColor}`}>
+              <div className={`hidden md:flex items-center ${bgSecondary} rounded-lg p-1 border ${borderColor}`}>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1408,19 +1425,69 @@ const LeadsPageV2 = () => {
                 </Button>
               </div>
 
+              {/* Mobile: everything hidden above lives in this menu */}
+              <Popover open={showMobileMenu} onOpenChange={setShowMobileMenu}>
+                <PopoverTrigger asChild>
+                  <Button
+                    variant="outline"
+                    className={`md:hidden ${borderColor} ${bgSecondary} ${textSecondary} px-3`}
+                    data-testid="leads-mobile-menu-btn"
+                    title="More actions"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-60 p-1">
+                  {[
+                    { label: 'Prospect Sheet', icon: FileSpreadsheet, onClick: () => setShowProspectSheetModal(true), badge: prospectCfgs.length },
+                    { label: 'Lead Sheet', icon: FileSpreadsheet, onClick: () => setShowLeadSheetModal(true), badge: leadCfgs.length },
+                    { label: 'Stages', icon: Settings, onClick: () => setShowStagesModal(true) },
+                    { label: 'Fields', icon: Plus, onClick: () => setShowFieldsModal(true) },
+                    { label: 'Lead Source', icon: Tag, onClick: () => setShowSourcesModal(true) },
+                    { label: 'Download import template', icon: Download, onClick: downloadTemplate },
+                    { label: 'Export all leads', icon: FileSpreadsheet, onClick: exportLeads },
+                    ...(leadPerms.can_cleanup_dummy ? [{ label: cleaningDummy ? 'Cleaning…' : 'Clean Up Dummy Leads', icon: Trash2, onClick: cleanupDummyLeads, danger: true }] : []),
+                  ].map(item => {
+                    const Icon = item.icon;
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => { setShowMobileMenu(false); item.onClick(); }}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm text-left hover:bg-gray-500/10 ${item.danger ? 'text-red-500' : ''}`}
+                      >
+                        <Icon className="h-4 w-4 flex-shrink-0" />
+                        <span className="flex-1">{item.label}</span>
+                        {item.badge > 0 && <Badge className="bg-[#10b981]/20 text-[#10b981] text-[10px]">{item.badge}</Badge>}
+                      </button>
+                    );
+                  })}
+                  <label className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-sm cursor-pointer hover:bg-gray-500/10">
+                    <input
+                      type="file"
+                      accept=".csv"
+                      onChange={(e) => { setShowMobileMenu(false); handleFileUpload(e); }}
+                      className="hidden"
+                    />
+                    <Upload className="h-4 w-4 flex-shrink-0" />
+                    <span className="flex-1">Import leads (CSV)</span>
+                  </label>
+                </PopoverContent>
+              </Popover>
+
               <Button
                 onClick={() => { resetLeadForm(); setEditingLead(null); setShowAddLeadModal(true); }}
                 data-testid="new-lead-btn"
-                className="bg-[#3b82f6] hover:bg-[#2563eb]"
+                className="bg-[#3b82f6] hover:bg-[#2563eb] whitespace-nowrap"
               >
-                <Plus className="h-4 w-4 mr-2" /> New Lead
+                <Plus className="h-4 w-4 mr-1 md:mr-2" /> New Lead
               </Button>
             </div>
           </div>
         </div>
 
         {/* Overview / Pre-sales / Sales tabs */}
-        <div className={`px-4 pt-3 flex items-center gap-2`} data-testid="pipeline-tabs">
+        <div className={`px-3 md:px-4 pt-3 flex items-center gap-2 overflow-x-auto no-scrollbar`} data-testid="pipeline-tabs">
           {[
             { key: 'overview', label: 'Overview' },
             { key: 'pre_sales', label: 'Pre-sales' },
@@ -1444,7 +1511,7 @@ const LeadsPageV2 = () => {
                   setFilterStage(null);
                 }}
                 data-testid={`pipeline-tab-${tab.key}`}
-                className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 ${
                   isActive
                     ? 'bg-[#3b82f6] text-white'
                     : `${bgSecondary} ${textSecondary} hover:${textPrimary}`
@@ -1492,9 +1559,9 @@ const LeadsPageV2 = () => {
         ) : (
         <>
         {/* Quick Date Filter — same pill style as the Overview tab */}
-        <div className="px-4 pt-4 flex items-center gap-2 flex-wrap" data-testid="quick-date-filter-bar">
-          <span className={`text-xs ${textSecondary} uppercase tracking-wide`}>Date Filter:</span>
-          <div className="flex gap-1">
+        <div className="px-3 md:px-4 pt-3 md:pt-4 flex items-center gap-2 flex-wrap" data-testid="quick-date-filter-bar">
+          <span className={`hidden md:inline text-xs ${textSecondary} uppercase tracking-wide`}>Date Filter:</span>
+          <div className="flex gap-1 overflow-x-auto no-scrollbar max-w-full">
             {OVERVIEW_RANGES.map(opt => (
               <button
                 key={opt.key}
@@ -1504,7 +1571,7 @@ const LeadsPageV2 = () => {
                   setQuickRangeKey(opt.key);
                 }}
                 data-testid={`quick-date-range-${opt.key}`}
-                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 ${
                   quickRangeKey === opt.key ? 'bg-[#3b82f6] text-white' : `${bgSecondary} ${textSecondary} hover:${textPrimary}`
                 }`}
               >
@@ -1539,13 +1606,13 @@ const LeadsPageV2 = () => {
             <PopoverContent className="w-auto p-0" align="start">
               <CalendarPicker
                 mode="range"
-                numberOfMonths={2}
+                numberOfMonths={isMobile ? 1 : 2}
                 selected={dateRange}
                 onSelect={(range) => { setDateRange(range || { from: undefined, to: undefined }); setQuickRangeKey(null); }}
                 initialFocus
                 data-testid="date-range-calendar"
               />
-              <div className={`flex items-center justify-between gap-2 p-3 border-t ${borderColor}`}>
+              <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 border-t ${borderColor} max-w-[calc(100vw-2rem)]`}>
                 <div className="flex gap-1 flex-wrap">
                   <Button
                     size="sm"
@@ -1657,7 +1724,7 @@ const LeadsPageV2 = () => {
                 key={card.stage_id}
                 data-testid={`stage-summary-card-${card.stage_id}`}
                 onClick={card.clickable === false ? undefined : () => setFilterStage(prev => prev === card.stage_id ? null : card.stage_id)}
-                className={`flex-1 min-w-0 text-left px-3 py-2 rounded-lg border transition-all ${
+                className={`flex-1 min-w-[96px] flex-shrink-0 md:min-w-0 md:flex-shrink text-left px-3 py-2 rounded-lg border transition-all ${
                   card.isHighlighted ? 'shadow-md' : `${bgSecondary} ${borderColor}`
                 } ${card.clickable === false ? 'cursor-default' : ''}`}
                 style={{
@@ -1717,15 +1784,15 @@ const LeadsPageV2 = () => {
             ].filter(Boolean);
 
             const salesGroupCol = (label, items) => (
-              <div className="flex-1 min-w-0" key={label}>
+              <div className="w-full md:flex-1 min-w-0" key={label}>
                 <p className={`text-[10px] uppercase tracking-wide font-semibold mb-1 ${textSecondary}`}>{label}</p>
-                <div className="flex gap-2">{items.map(renderStageCard)}</div>
+                <div className="flex gap-2 overflow-x-auto md:overflow-visible no-scrollbar pb-1 md:pb-0">{items.map(renderStageCard)}</div>
               </div>
             );
-            const salesDivider = <div className={`w-px self-stretch ${borderColor} border-l`} />;
+            const salesDivider = <div className={`hidden md:block w-px self-stretch ${borderColor} border-l`} />;
 
             return (
-              <div className="px-4 pt-4 flex items-start gap-3" data-testid="stage-summary-row">
+              <div className="px-3 md:px-4 pt-3 md:pt-4 flex flex-col md:flex-row items-start gap-3" data-testid="stage-summary-row">
                 {salesGroupCol('Appointment', salesAppointmentGroup)}
                 {salesDivider}
                 {salesGroupCol('Proposal', salesProposalGroup)}
@@ -1754,15 +1821,15 @@ const LeadsPageV2 = () => {
           const otherCards = stageCards.filter(c => !presalesGroup.includes(c) && !appointmentGroupIds.has(c.stage_id));
 
           return (
-            <div className="px-4 pt-4 flex items-start gap-3" data-testid="stage-summary-row">
-              <div className="flex-1 min-w-0">
+            <div className="px-3 md:px-4 pt-3 md:pt-4 flex flex-col md:flex-row items-start gap-3" data-testid="stage-summary-row">
+              <div className="w-full md:flex-1 min-w-0">
                 <p className={`text-[10px] uppercase tracking-wide font-semibold mb-1 ${textSecondary}`}>Pre-Sales</p>
-                <div className="flex gap-2">{presalesGroup.map(renderStageCard)}</div>
+                <div className="flex gap-2 overflow-x-auto md:overflow-visible no-scrollbar pb-1 md:pb-0">{presalesGroup.map(renderStageCard)}</div>
               </div>
-              <div className={`w-px self-stretch ${borderColor} border-l`} />
-              <div className="flex-1 min-w-0">
+              <div className={`hidden md:block w-px self-stretch ${borderColor} border-l`} />
+              <div className="w-full md:flex-1 min-w-0">
                 <p className={`text-[10px] uppercase tracking-wide font-semibold mb-1 ${textSecondary}`}>Appointment</p>
-                <div className="flex gap-2">{[...appointmentGroup, ...otherCards].map(renderStageCard)}</div>
+                <div className="flex gap-2 overflow-x-auto md:overflow-visible no-scrollbar pb-1 md:pb-0">{[...appointmentGroup, ...otherCards].map(renderStageCard)}</div>
               </div>
             </div>
           );
@@ -1770,9 +1837,9 @@ const LeadsPageV2 = () => {
 
 
         {/* Search + Active Filter */}
-        <div className={`p-4 border-b ${borderColor}`}>
-          <div className="flex items-center gap-3">
-            <div className="relative max-w-md flex-1">
+        <div className={`px-3 py-3 md:p-4 border-b ${borderColor}`}>
+          <div className="flex items-center gap-2 md:gap-3 flex-wrap md:flex-nowrap">
+            <div className="relative w-full md:w-auto md:max-w-md md:flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
               <Input
                 placeholder="Search leads..."
@@ -1788,7 +1855,7 @@ const LeadsPageV2 = () => {
               value={filterLeadOwner || ''}
               onValueChange={(v) => setFilterLeadOwner(v === 'all' ? null : v)}
             >
-              <SelectTrigger className={`w-[180px] ${bgSecondary}`}>
+              <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[180px] ${bgSecondary}`}>
                 <SelectValue placeholder="All Lead Owners" />
               </SelectTrigger>
               <SelectContent>
@@ -1806,7 +1873,7 @@ const LeadsPageV2 = () => {
               value={filterService || ''}
               onValueChange={(v) => setFilterService(v === 'all' ? null : v)}
             >
-              <SelectTrigger className={`w-[180px] ${bgSecondary}`} data-testid="service-filter">
+              <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[180px] ${bgSecondary}`} data-testid="service-filter">
                 <SelectValue placeholder="All Services" />
               </SelectTrigger>
               <SelectContent>
@@ -1826,7 +1893,7 @@ const LeadsPageV2 = () => {
               if (!hostOptions.length) return null;
               return (
                 <Select value={filterHost || ''} onValueChange={(v) => setFilterHost(v === 'all' ? null : v)}>
-                  <SelectTrigger className={`w-[190px] ${bgSecondary}`} data-testid="registered-host-filter">
+                  <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[190px] ${bgSecondary}`} data-testid="registered-host-filter">
                     <SelectValue placeholder="All Registered Hosts" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1840,7 +1907,7 @@ const LeadsPageV2 = () => {
             })()}
 
             {pipeline === 'pre_sales' && isAdmin && (
-              <Button variant="outline" className={`${bgSecondary} gap-2`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
+              <Button variant="outline" className={`${bgSecondary} gap-2 whitespace-nowrap`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
                 <Users className="h-4 w-4" /> Round robin
               </Button>
             )}
@@ -1851,7 +1918,7 @@ const LeadsPageV2 = () => {
                 value={filterLostReasonType || ''}
                 onValueChange={(v) => setFilterLostReasonType(v === 'all' ? null : v)}
               >
-                <SelectTrigger className={`w-[180px] ${bgSecondary}`} data-testid="lost-reason-filter">
+                <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[180px] ${bgSecondary}`} data-testid="lost-reason-filter">
                   <SelectValue placeholder="All Lost Reasons" />
                 </SelectTrigger>
                 <SelectContent>
@@ -1865,7 +1932,7 @@ const LeadsPageV2 = () => {
 
             {/* Active Filters */}
             {(filterStage || filterLeadOwner || filterService || (filterHost && pipeline === 'pre_sales')) && (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
                 <span className={`text-sm ${textSecondary}`}>Filters:</span>
                 {filterStage && (
                   <Badge
@@ -1910,7 +1977,7 @@ const LeadsPageV2 = () => {
         </div>
 
         {/* Main Content */}
-        <div className="flex-1 overflow-auto p-4">
+        <div className="flex-1 overflow-auto p-3 md:p-4">
           {loading ? (
             <div className={`text-center py-12 ${textSecondary}`}>Loading...</div>
           ) : loadError ? (
@@ -1964,7 +2031,7 @@ const LeadsPageV2 = () => {
 
               {/* Lead Details Tab — merged Basic Details + Lead Details into one tab */}
               <TabsContent value="lead" className="space-y-4 mt-4">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Name *</label>
                     <Input
@@ -1985,7 +2052,7 @@ const LeadsPageV2 = () => {
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Email</label>
                     <Input
@@ -2006,7 +2073,7 @@ const LeadsPageV2 = () => {
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Website</label>
                     <Input
@@ -2026,7 +2093,7 @@ const LeadsPageV2 = () => {
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Company Name</label>
                     <Input
@@ -2061,7 +2128,7 @@ const LeadsPageV2 = () => {
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Stage</label>
                     <Select
@@ -2113,7 +2180,7 @@ const LeadsPageV2 = () => {
                 </div>
                 
                 {editingLead?.is_boss2026 && (
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className={`text-sm ${textSecondary} block mb-1`}>Registered Host</label>
                       <Input
@@ -2126,7 +2193,7 @@ const LeadsPageV2 = () => {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Lead Owner</label>
                     {(() => {
@@ -2177,7 +2244,7 @@ const LeadsPageV2 = () => {
                   </div>
                 </div>
                 
-                <div className="grid grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className={`text-sm ${textSecondary} block mb-1`}>Priority</label>
                     <Select
@@ -2240,7 +2307,7 @@ const LeadsPageV2 = () => {
                 
                 <div className={`p-4 rounded-lg border ${borderColor} space-y-4`}>
                   <h4 className={`text-sm font-medium ${textPrimary}`}>Documents & Estimation</h4>
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className={`text-sm ${textSecondary} block mb-1`}>Estimation Amount (₹)</label>
                       <Input
@@ -2307,7 +2374,7 @@ const LeadsPageV2 = () => {
 
                       {showRescheduleForm && (
                         <div className={`mt-3 pt-3 border-t ${borderColor} space-y-3`}>
-                          <div className="grid grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                               <Label className={textSecondary}>Date</Label>
                               <Input type="date" value={rescheduleDate} onChange={(e) => setRescheduleDate(e.target.value)} className={bgSecondary} />
@@ -3669,17 +3736,17 @@ const OverviewPanel = ({
   };
 
   return (
-    <div className="flex-1 overflow-auto p-4" data-testid="overview-panel">
+    <div className="flex-1 overflow-auto p-3 md:p-4" data-testid="overview-panel">
       <div className="flex items-center gap-2 mb-4">
-        <span className={`text-xs ${textSecondary} uppercase tracking-wide`}>Date Filter:</span>
-        <div className="flex gap-1">
+        <span className={`hidden md:inline text-xs ${textSecondary} uppercase tracking-wide`}>Date Filter:</span>
+        <div className="flex gap-1 overflow-x-auto no-scrollbar max-w-full">
           {OVERVIEW_RANGES.map(opt => (
             <button
               key={opt.key}
               type="button"
               onClick={() => setRange(opt.key)}
               data-testid={`overview-range-${opt.key}`}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap flex-shrink-0 ${
                 range === opt.key ? 'bg-[#3b82f6] text-white' : `${bgSecondary} ${textSecondary} hover:${textPrimary}`
               }`}
             >
@@ -3691,7 +3758,7 @@ const OverviewPanel = ({
 
       <p className={`text-xs ${textSecondary} uppercase tracking-wide mb-2`}>LAPS Overview — click a card for its stage breakdown</p>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 md:gap-3 mb-3">
         {cards.map(card => {
           const Icon = card.icon;
           const isActive = selectedStep === card.key;
@@ -3703,7 +3770,7 @@ const OverviewPanel = ({
               onClick={() => selectStep(card.key)}
               className={`relative overflow-hidden rounded-xl border text-left transition-all ${
                 isActive ? 'border-[#3b82f6] ring-2 ring-[#3b82f6]/40' : borderColor
-              } ${bgCard} p-4`}
+              } ${bgCard} p-3 md:p-4`}
             >
               <div className={`absolute -top-8 -right-8 h-24 w-24 rounded-full bg-gradient-to-br ${card.ring}`} />
               <div className="relative">
@@ -3746,7 +3813,7 @@ const OverviewPanel = ({
       {/* Source / Lead Owner / Service filters */}
       <div className="flex items-center gap-2 flex-wrap mb-4">
         <Select value={filterSource || 'all'} onValueChange={(v) => setFilterSource(v === 'all' ? null : v)}>
-          <SelectTrigger className={`w-[160px] ${bgSecondary}`} data-testid="overview-source-select">
+          <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[160px] ${bgSecondary}`} data-testid="overview-source-select">
             <SelectValue placeholder="All Sources" />
           </SelectTrigger>
           <SelectContent>
@@ -3758,7 +3825,7 @@ const OverviewPanel = ({
         </Select>
 
         <Select value={filterOwner || 'all'} onValueChange={(v) => setFilterOwner(v === 'all' ? null : v)}>
-          <SelectTrigger className={`w-[180px] ${bgSecondary}`} data-testid="overview-owner-select">
+          <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[180px] ${bgSecondary}`} data-testid="overview-owner-select">
             <SelectValue placeholder="All Lead Owners" />
           </SelectTrigger>
           <SelectContent>
@@ -3770,7 +3837,7 @@ const OverviewPanel = ({
         </Select>
 
         <Select value={filterService || 'all'} onValueChange={(v) => setFilterService(v === 'all' ? null : v)}>
-          <SelectTrigger className={`w-[160px] ${bgSecondary}`} data-testid="overview-service-select">
+          <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[160px] ${bgSecondary}`} data-testid="overview-service-select">
             <SelectValue placeholder="All Services" />
           </SelectTrigger>
           <SelectContent>
@@ -3893,10 +3960,10 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
     <div className="space-y-4">
       {/* Tab Filters - wraps to fit the page width instead of scrolling */}
       {!hideStageTabs && (
-        <div className={`flex items-center flex-wrap gap-x-4 gap-y-2 pb-3 border-b-2 ${borderColor}`}>
+        <div className={`flex items-center flex-nowrap md:flex-wrap overflow-x-auto md:overflow-visible no-scrollbar gap-x-4 gap-y-2 pb-3 border-b-2 ${borderColor}`}>
           <button
             onClick={() => setActiveTab('all')}
-            className={`flex items-center gap-1.5 pb-2 border-b-2 transition-all ${
+            className={`flex items-center gap-1.5 pb-2 border-b-2 transition-all whitespace-nowrap flex-shrink-0 ${
               activeTab === 'all'
                 ? 'border-[#3b82f6] text-[#3b82f6]'
                 : `border-transparent ${textSecondary} hover:${textPrimary}`
@@ -3908,7 +3975,7 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
             <button
               key={stage.stage_id}
               onClick={() => setActiveTab(stage.stage_id)}
-              className={`flex items-center gap-1.5 pb-2 border-b-2 transition-all whitespace-nowrap ${
+              className={`flex items-center gap-1.5 pb-2 border-b-2 transition-all whitespace-nowrap flex-shrink-0 ${
                 activeTab === stage.stage_id
                   ? `border-current`
                   : `border-transparent ${textSecondary} hover:${textPrimary}`
@@ -3929,7 +3996,103 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
           <p>No leads found in this category</p>
         </div>
       ) : (
-        <div className="overflow-hidden">
+        <>
+        {/* Phones: one card per lead instead of the 10-column table */}
+        <div className="md:hidden space-y-2" data-testid="lead-cards-mobile">
+          {filteredLeads.map(lead => {
+            const stage = getStage(lead.stage_id);
+            const fmtShort = (d) => new Date(d).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+            return (
+              <div
+                key={lead.lead_id}
+                onClick={() => onEdit(lead)}
+                data-testid={`lead-card-${lead.lead_id}`}
+                className={`rounded-xl border ${borderColor} ${isDark ? 'bg-[#18181b] active:bg-[#27272a]' : 'bg-white active:bg-gray-50'} p-3 cursor-pointer`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold text-sm flex-shrink-0"
+                    style={{ backgroundColor: getAvatarColor(lead.name) }}
+                  >
+                    {getInitials(lead.name)}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <p className={`font-medium truncate ${textPrimary}`}>{lead.name || 'Unnamed'}</p>
+                      <Boss2026Tag lead={lead} />
+                    </div>
+                    {(lead.industry || lead.service) && (
+                      <p className={`text-xs truncate ${textSecondary}`}>{[lead.service, lead.industry].filter(Boolean).join(' · ')}</p>
+                    )}
+                  </div>
+                  <span
+                    className="px-2 py-0.5 rounded text-xs border font-medium whitespace-nowrap flex-shrink-0 max-w-[40%] truncate"
+                    style={{ borderColor: stage?.color || '#71717a', color: stage?.color || '#71717a' }}
+                  >
+                    {stage?.name || 'Unknown'}
+                  </span>
+                </div>
+
+                {lead.phone && (
+                  <div className={`mt-2 flex items-center gap-2 text-sm ${textSecondary}`}>
+                    <Phone className="h-3.5 w-3.5 flex-shrink-0" />
+                    {isPhoneVisible(lead.lead_id) ? (
+                      <a href={`tel:${lead.phone}`} onClick={(e) => e.stopPropagation()} className={`${textPrimary} underline-offset-2 hover:underline`}>
+                        {lead.phone}
+                      </a>
+                    ) : (
+                      <span className="tracking-wider select-none">{maskPhone(lead.phone)}</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => togglePhone(e, lead.lead_id)}
+                      className={`p-1.5 -my-1 rounded ${isDark ? 'active:bg-[#27272a]' : 'active:bg-gray-100'}`}
+                      title={isPhoneVisible(lead.lead_id) ? 'Hide phone number' : 'Show phone number'}
+                    >
+                      {isPhoneVisible(lead.lead_id) ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                )}
+
+                {(lead.appointment_at || lead.followup_at) && (
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                    {lead.appointment_at && (
+                      <span className="flex items-center gap-1 text-[#3b82f6]"><Calendar className="h-3 w-3" /> Appt {fmtShort(lead.appointment_at)}</span>
+                    )}
+                    {lead.followup_at && (
+                      <span className="flex items-center gap-1 text-[#f59e0b]"><Clock className="h-3 w-3" /> Follow-up {fmtShort(lead.followup_at)}</span>
+                    )}
+                  </div>
+                )}
+
+                <div className={`mt-2 pt-2 border-t ${borderColor} flex items-center gap-2 text-xs ${textSecondary}`}>
+                  {lead.source && (
+                    <span className={`px-2 py-0.5 rounded truncate max-w-[45%] ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'}`}>{lead.source}</span>
+                  )}
+                  <span className="truncate">{formatDateTime(lead.created_at)}</span>
+                  {lead.promoted_to_sales && <span className="whitespace-nowrap">· Moved to Sales</span>}
+                  <div className="ml-auto flex items-center gap-1 flex-shrink-0" onClick={(e) => e.stopPropagation()}>
+                    {lead.quotation_id && onViewQuotation && (
+                      <button type="button" onClick={() => onViewQuotation(lead.quotation_id)} className="underline text-[#f59e0b] px-1">Quotation</button>
+                    )}
+                    {onDelete && !lead.is_boss2026 && (
+                      <button
+                        type="button"
+                        onClick={() => onDelete(lead.lead_id)}
+                        className="p-1.5 rounded text-red-400 active:text-red-500"
+                        title="Delete lead"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full">
             {/* Table Header */}
             <thead>
@@ -4127,6 +4290,7 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
             </tbody>
           </table>
         </div>
+        </>
       )}
     </div>
   );
