@@ -17,6 +17,7 @@ import {
   Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2,
 } from 'lucide-react';
 import ApplicationFormBuilder, { applyUrl } from '../components/hr/ApplicationFormBuilder';
+import OpeningDetailsDialog, { applicantsFor } from '../components/hr/OpeningDetailsDialog';
 
 const TABS = [
   { key: 'list', label: 'Candidates', icon: List },
@@ -297,6 +298,7 @@ const RecruitmentPage = () => {
   };
 
   const [formOpening, setFormOpening] = useState(null); // opening whose application form is being edited
+  const [detailOpening, setDetailOpening] = useState(null); // opening shown in the full-details popup
 
   // Uploaded resumes need the session header, so fetch as a blob rather than a plain link.
   const downloadFile = async (fileId, name) => {
@@ -487,8 +489,13 @@ const RecruitmentPage = () => {
                   {openings.map((o) => (
                     <tr key={o.opening_id} className={`border-b ${borderColor}`} data-testid={`opening-row-${o.opening_id}`}>
                       <td className="p-3">
-                        <p className={`text-sm font-medium ${textPrimary}`}>{o.title}</p>
-                        {o.description && <p className={`text-xs ${textSecondary} truncate max-w-xs`}>{o.description}</p>}
+                        <button type="button" onClick={() => setDetailOpening(o)} className={`text-left text-sm font-medium ${textPrimary} hover:text-[#6366f1] hover:underline`} title="View full details and applicants" data-testid={`opening-open-${o.opening_id}`}>
+                          {o.title}
+                        </button>
+                        {(() => {
+                          const n = applicantsFor(o, candidates).length;
+                          return <p className={`text-xs ${textSecondary}`}>{n} applicant{n === 1 ? '' : 's'}</p>;
+                        })()}
                       </td>
                       <td className={`p-3 text-xs ${textSecondary}`}>{o.department || '—'}</td>
                       <td className={`p-3 text-xs ${textSecondary}`}>{o.openings_count}</td>
@@ -734,6 +741,19 @@ const RecruitmentPage = () => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {detailOpening && (
+          <OpeningDetailsDialog
+            opening={openings.find((o) => o.opening_id === detailOpening.opening_id) || detailOpening}
+            candidates={candidates} stages={stages} teamMembers={teamMembers}
+            onClose={() => setDetailOpening(null)}
+            onOpenCandidate={(c) => { setDetailOpening(null); openEditCandidate(c); }}
+            onEditForm={() => { setFormOpening(detailOpening); setDetailOpening(null); }}
+            onEditOpening={() => { openEditOpening(detailOpening); setDetailOpening(null); }}
+            onDownload={downloadFile}
+            bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor}
+          />
+        )}
 
         {formOpening && (
           <ApplicationFormBuilder

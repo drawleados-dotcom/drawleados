@@ -370,7 +370,10 @@ async def _ensure_apply_token(opening: dict) -> str:
     if opening.get("apply_token"):
         return opening["apply_token"]
     token = secrets.token_urlsafe(9)
-    await db.recruitment_openings.update_one({"opening_id": opening["opening_id"]}, {"$set": {"apply_token": token}})
+    await db.recruitment_openings.update_one(
+        {"opening_id": opening["opening_id"]},
+        {"$set": {"apply_token": token, "apply_token_created_at": datetime.now(timezone.utc)}},
+    )
     return token
 
 
