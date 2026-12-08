@@ -21,6 +21,7 @@ export const FIELD_TYPES = [
   { value: 'number', label: 'Number' },
   { value: 'date', label: 'Date' },
   { value: 'url', label: 'Link (URL)' },
+  { value: 'file', label: 'File upload (PDF / Word)' },
   { value: 'dropdown', label: 'Dropdown' },
   { value: 'radio', label: 'Single choice' },
   { value: 'checkbox', label: 'Multiple choice' },
@@ -163,7 +164,10 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
                         <label className={`flex items-center gap-1.5 text-xs ${textSecondary}`}>
                           <input type="checkbox" className="accent-[#6366f1]" checked={!!f.required || core} disabled={core} onChange={(e) => update(idx, { required: e.target.checked })} /> Required
                         </label>
-                        {!OPTION_TYPES.includes(f.type) && (
+                        {f.type === 'file' && (
+                          <span className={`text-xs ${textSecondary}`}>Applicants upload a PDF, DOC or DOCX up to 5 MB — download it from the candidate.</span>
+                        )}
+                        {!OPTION_TYPES.includes(f.type) && f.type !== 'file' && (
                           <Input value={f.placeholder || ''} onChange={(e) => update(idx, { placeholder: e.target.value })} placeholder="Hint text shown in the box (optional)" className={`${inputCls} h-8 text-xs flex-1 min-w-[200px]`} />
                         )}
                       </div>

@@ -298,6 +298,23 @@ const RecruitmentPage = () => {
 
   const [formOpening, setFormOpening] = useState(null); // opening whose application form is being edited
 
+  // Uploaded resumes need the session header, so fetch as a blob rather than a plain link.
+  const downloadFile = async (fileId, name) => {
+    try {
+      const res = await api.get(`/recruitment/files/${fileId}`, { responseType: 'blob' });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name || 'resume';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      toast.error('Could not download the file');
+    }
+  };
+
   const copyApplyLink = async (o) => {
     try {
       const token = o.apply_token || (await api.get(`/recruitment/openings/${o.opening_id}/application-form`)).data.apply_token;
@@ -390,7 +407,7 @@ const RecruitmentPage = () => {
                         <p className={`text-xs ${textSecondary}`}>{c.email || c.phone || '—'}</p>
                       </td>
                       <td className={`p-3 text-xs ${textSecondary}`}>{c.position_applied || '—'}</td>
-                      <td className={`p-3 text-xs ${textSecondary}`}>{c.experience_years ? `${c.experience_years} yrs` : '—'}</td>
+                      <td className={`p-3 text-xs ${textSecondary}`}>{c.experience_years ? (/^\d+(\.\d+)?$/.test(String(c.experience_years).trim()) ? `${c.experience_years} yrs` : c.experience_years) : '—'}</td>
                       <td className={`p-3 text-xs ${textSecondary}`}>{c.salary_expected ? `₹${Number(c.salary_expected).toLocaleString()}` : '—'}</td>
                       <td className="p-3">
                         {stage ? (
@@ -402,6 +419,11 @@ const RecruitmentPage = () => {
                       <td className={`p-3 text-xs ${textSecondary}`}>{c.assigned_to_name || '—'}</td>
                       <td className="p-3">
                         <div className="flex items-center gap-1">
+                          {c.resume_file_id && (
+                            <button title={`Download resume — ${c.resume_file_name || 'file'}`} onClick={() => downloadFile(c.resume_file_id, c.resume_file_name)} className={`p-1.5 rounded ${bgSecondary} hover:opacity-80`} data-testid={`candidate-resume-file-${c.candidate_id}`}>
+                              <FileText className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           {c.resume_link && (
                             <a href={c.resume_link} target="_blank" rel="noopener noreferrer" title="Resume" className={`p-1.5 rounded ${bgSecondary} hover:opacity-80`} data-testid={`candidate-resume-${c.candidate_id}`}>
                               <ExternalLink className="h-3.5 w-3.5 text-[#6366f1]" />
@@ -614,7 +636,11 @@ const RecruitmentPage = () => {
                       <div key={a.field_id}>
                         <dt className={`text-xs ${textSecondary}`}>{a.label}</dt>
                         <dd className={`${textPrimary} whitespace-pre-wrap break-words`}>
-                          {/^https?:\/\//i.test(a.value) ? <a href={a.value} target="_blank" rel="noopener noreferrer" className="text-[#6366f1] underline">{a.value}</a> : a.value}
+                          {a.file_id ? (
+                            <button type="button" onClick={() => downloadFile(a.file_id, a.value)} className="inline-flex items-center gap-1 text-[#6366f1] underline">
+                              <FileText className="h-3.5 w-3.5" /> {a.value}
+                            </button>
+                          ) : /^https?:\/\//i.test(a.value) ? <a href={a.value} target="_blank" rel="noopener noreferrer" className="text-[#6366f1] underline">{a.value}</a> : a.value}
                         </dd>
                       </div>
                     ))}

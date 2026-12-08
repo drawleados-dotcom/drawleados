@@ -6,9 +6,10 @@ Sales Department's Leads pipeline) plus a detailed candidate record (basic
 details, address, salary package, resume, notes).
 """
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import re
 import secrets
 import uuid
@@ -270,11 +271,17 @@ async def delete_opening(opening_id: str, request: Request):
 
 FORM_FIELD_TYPES = {
     "short_text", "long_text", "number", "email", "phone", "date",
-    "dropdown", "radio", "checkbox", "url", "section_heading",
+    "dropdown", "radio", "checkbox", "url", "file", "section_heading",
 }
 OPTION_TYPES = {"dropdown", "radio", "checkbox"}
 # Fields that fill the candidate record's own columns (by `key`).
-MAPPED_KEYS = {"name", "phone", "email", "address", "experience_years", "salary_expected", "resume_link"}
+MAPPED_KEYS = {"name", "phone", "email", "address", "experience_years", "salary_expected", "resume_link", "resume_file"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+UPLOAD_TYPES = {  # extension -> (mime, magic-bytes check)
+    "pdf": ("application/pdf", lambda b: b.startswith(b"%PDF")),
+    "doc": ("application/msword", lambda b: b.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")),
+    "docx": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", lambda b: b.startswith(b"PK\x03\x04")),
+}
 CORE_KEYS = ("name", "phone", "email")  # always on the form, always required
 MAX_FORM_FIELDS = 60
 MAX_ANSWER_LEN = 2000
@@ -307,8 +314,7 @@ def default_application_fields() -> List[dict]:
         _field("salary_expected", "number", "Expected salary (₹ per month)", key="salary_expected"),
         _field("notice_period", "dropdown", "When can you join?", True,
                options=["Immediately", "Within 15 days", "Within 30 days", "More than 30 days"]),
-        _field("resume_link", "url", "Resume link (Google Drive / Dropbox, set to “Anyone with the link”)", True,
-               "resume_link", placeholder="https://…"),
+        _field("resume_file", "file", "Upload your resume", True, "resume_file"),
         _field("portfolio", "url", "LinkedIn / portfolio link", placeholder="https://…"),
         _field("why_join", "long_text", "Why do you want to join us?"),
     ]
@@ -477,9 +483,24 @@ async def public_submit_application(token: str, payload: ApplicationSubmit):
         raise HTTPException(status_code=400, detail="This position is no longer accepting applications")
 
     fields = (opening.get("application_form") or {}).get("fields") or default_application_fields()
-    answers, mapped, errors = [], {}, {}
+    answers, mapped, errors, files = [], {}, {}, []
     for f in fields:
         if f["type"] == "section_heading":
+            continue
+        if f["type"] == "file":
+            file_id = str((payload.answers or {}).get(f["field_id"]) or "")
+            upload = await db.recruitment_files.find_one(
+                {"file_id": file_id, "opening_id": opening["opening_id"], "candidate_id": None},
+                {"_id": 0, "file_id": 1, "filename": 1, "size": 1},
+            ) if file_id else None
+            if not upload:
+                if file_id or f["required"]:
+                    errors[f["field_id"]] = "Please upload the file again" if file_id else "Please upload a file"
+                continue
+            files.append(upload["file_id"])
+            answers.append({"field_id": f["field_id"], "label": f["label"], "value": upload["filename"], "file_id": upload["file_id"]})
+            if f.get("key") == "resume_file":
+                mapped["resume_file"] = upload
             continue
         value, err = _clean_answer(f, (payload.answers or {}).get(f["field_id"]))
         if err:
@@ -521,6 +542,8 @@ async def public_submit_application(token: str, payload: ApplicationSubmit):
         "salary_expected": salary,
         "salary_offered": 0,
         "resume_link": mapped.get("resume_link", ""),
+        "resume_file_id": (mapped.get("resume_file") or {}).get("file_id", ""),
+        "resume_file_name": (mapped.get("resume_file") or {}).get("filename", ""),
         "notes": "",
         "assigned_to": "",
         "stage_id": await _new_lead_stage_id(),
@@ -533,7 +556,59 @@ async def public_submit_application(token: str, payload: ApplicationSubmit):
         "is_deleted": False,
     }
     await db.recruitment_candidates.insert_one(doc)
+    if files:
+        await db.recruitment_files.update_many(
+            {"file_id": {"$in": files}}, {"$set": {"candidate_id": doc["candidate_id"]}},
+        )
     return {"message": "Application submitted"}
+
+
+@recruitment_router.post("/public/apply/{token}/upload")
+async def public_upload_file(token: str, request: Request):
+    """Applicant uploads a resume (PDF/DOC/DOCX, max 5 MB) before submitting;
+    the returned file_id is sent as that field's answer. Raw file body, with
+    the original name in the X-File-Name header (URL-encoded)."""
+    from urllib.parse import unquote
+    opening = await _opening_by_token(token)
+    if opening.get("status") != "Open":
+        raise HTTPException(status_code=400, detail="This position is no longer accepting applications")
+    filename = " ".join(unquote(request.headers.get("x-file-name") or "").split())[:150] or "resume"
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in UPLOAD_TYPES:
+        raise HTTPException(status_code=400, detail="Upload a PDF or Word document (.pdf, .doc, .docx)")
+    content = bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=400, detail="The file is larger than 5 MB")
+    content = bytes(content)
+    mime, looks_right = UPLOAD_TYPES[ext]
+    if not content or not looks_right(content):
+        raise HTTPException(status_code=400, detail=f"This doesn't look like a valid .{ext} file")
+    now = datetime.now(timezone.utc)
+    # Uploads that never became part of a submitted application are cleared after a day.
+    await db.recruitment_files.delete_many({"candidate_id": None, "created_at": {"$lt": now - timedelta(days=1)}})
+    file_id = uuid.uuid4().hex
+    await db.recruitment_files.insert_one({
+        "file_id": file_id, "opening_id": opening["opening_id"], "candidate_id": None,
+        "filename": filename, "mime": mime, "size": len(content), "content": content, "created_at": now,
+    })
+    return {"file_id": file_id, "filename": filename, "size": len(content)}
+
+
+@recruitment_router.get("/files/{file_id}")
+async def download_candidate_file(file_id: str, request: Request):
+    """HR-only download of an applicant's uploaded file."""
+    from urllib.parse import quote
+    await get_current_user_from_request(request)
+    f = await db.recruitment_files.find_one({"file_id": file_id, "candidate_id": {"$ne": None}})
+    if not f:
+        raise HTTPException(status_code=404, detail="File not found")
+    return Response(
+        content=bytes(f["content"]), media_type=f["mime"],
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f['filename'])}",
+                 "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
 
 
 # ============== CANDIDATES ROUTES ==============
