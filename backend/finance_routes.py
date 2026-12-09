@@ -1,8 +1,9 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
 from motor.motor_asyncio import AsyncIOMotorClient
 from finance_models import *
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date as date_cls
 import os
+import re
 from typing import List, Optional
 
 # This will be initialized from server.py
@@ -73,8 +74,77 @@ def calculate_salary_components(ctc: float):
         "special_allowance": round(special, 2)
     }
 
-async def generate_invoice_number(year: int):
-    """Generate next invoice number for the year"""
+def _series_key(gst_type: Optional[str]) -> Optional[str]:
+    """'tax' for Registered (GST) invoices, 'receipt' for Unregistered."""
+    if gst_type is None:
+        return None
+    return "tax" if str(gst_type).lower() == "gst" else "receipt"
+
+
+def _parse_day(value) -> Optional[date_cls]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date_cls):
+        return value
+    try:
+        return datetime.fromisoformat(str(value)[:10]).date()
+    except ValueError:
+        return None
+
+
+def series_number(prefix: str, number: int) -> str:
+    return f"{prefix}-{number}" if prefix else str(number)
+
+
+async def _series_next(prefix: str, start_number: int) -> str:
+    """Next number in a custom series: max(start, highest used + 1)."""
+    pattern = f"^{re.escape(prefix)}-(\\d+)$" if prefix else "^(\\d+)$"
+    used = await db.invoices.find(
+        {"invoice_number": {"$regex": pattern}}, {"_id": 0, "invoice_number": 1}
+    ).to_list(None)
+    highest = 0
+    rx = re.compile(pattern)
+    for doc in used:
+        m = rx.match(doc.get("invoice_number") or "")
+        if m:
+            highest = max(highest, int(m.group(1)))
+    return series_number(prefix, max(int(start_number), highest + 1))
+
+
+async def active_series(gst_type: Optional[str], invoice_date=None) -> Optional[dict]:
+    """The custom numbering series configured in Settings > Company > Invoice
+    Settings for this invoice type, if it applies on invoice_date."""
+    key = _series_key(gst_type)
+    if not key:
+        return None
+    profile = await db.company_profile.find_one({}, {"_id": 0}) or {}
+    prefix = (profile.get(f"{key}_series_prefix") or "").strip()
+    try:
+        start = int(profile.get(f"{key}_series_start_number") or 0)
+    except (TypeError, ValueError):
+        start = 0
+    start_date = _parse_day(profile.get(f"{key}_series_start_date"))
+    if start <= 0 or not start_date:
+        return None
+    day = _parse_day(invoice_date) or datetime.now(timezone.utc).date()
+    if day < start_date:
+        return None
+    return {"prefix": prefix, "start_number": start, "start_date": start_date}
+
+
+async def generate_invoice_number(year: int, gst_type: Optional[str] = None, invoice_date=None):
+    """Generate the next invoice number.
+
+    When a Tax Invoice / Payment Receipt series is configured for this
+    invoice type and invoice_date is on/after its start date, number from that
+    series (e.g. INV-2086, INV-2087…). Otherwise fall back to INV-{year}-####.
+    """
+    series = await active_series(gst_type, invoice_date)
+    if series:
+        return await _series_next(series["prefix"], series["start_number"])
+
     # Find the latest invoice for this year
     latest = await db.invoices.find_one(
         {"invoice_number": {"$regex": f"^INV-{year}-"}},
@@ -191,7 +261,9 @@ async def create_invoice(invoice_data: InvoiceCreate, request: Request):
                 )
             invoice_number = user_number
         else:
-            invoice_number = await generate_invoice_number(year)
+            invoice_number = await generate_invoice_number(
+                year, invoice_data.gst_type, invoice_data.invoice_date
+            )
         
         # Calculate totals with per-item GST and discounts
         subtotal = 0.0
@@ -296,13 +368,13 @@ async def create_invoice(invoice_data: InvoiceCreate, request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 @finance_router.get("/invoices/next-number")
-async def get_next_invoice_number(year: Optional[int] = None):
+async def get_next_invoice_number(year: Optional[int] = None, gst_type: Optional[str] = None, invoice_date: Optional[str] = None):
     """Return the next invoice number that would be auto-assigned for the given year.
     Used to PRE-FILL the Invoice # input on the New Invoice form so users see the
     upcoming number (and can override it before saving). Preview only — does not
     consume or reserve the number."""
     yr = int(year) if year else datetime.utcnow().year
-    return {"invoice_number": await generate_invoice_number(yr), "year": yr}
+    return {"invoice_number": await generate_invoice_number(yr, gst_type, invoice_date), "year": yr}
 
 @finance_router.get("/invoices")
 async def get_invoices(
@@ -459,8 +531,8 @@ async def duplicate_invoice(invoice_id: str, request: Request):
         raise HTTPException(status_code=404, detail="Invoice not found")
     
     # Generate new invoice number
-    year = datetime.now(timezone.utc).year
-    new_invoice_number = await generate_invoice_number(year)
+    now = datetime.now(timezone.utc)
+    new_invoice_number = await generate_invoice_number(now.year, original.get("gst_type"), now)
     
     new_invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
     new_invoice = {

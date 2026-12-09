@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -141,51 +141,36 @@ const InvoiceFormModal = ({ invoice, onClose, onSave, presetClientId, presetGstT
     }
   }, [invoice]);
 
-  // Pre-fill the next invoice number on first open (create mode only).
-  // The number is just a preview — server re-validates uniqueness on save —
-  // and the user can freely edit it before submitting.
+  // Suggest the next invoice number (create mode only). It depends on the
+  // Invoice Type — Tax Invoice and Payment Receipt can have their own series
+  // in Settings — and on the invoice date (a series starts from a date).
+  // Re-suggest when either changes, but never overwrite a number the user
+  // typed themselves. Preview only: the server re-validates on save.
+  const lastSuggestedRef = useRef('');
   useEffect(() => {
     if (invoice) return; // edit mode: keep the existing number
     let cancelled = false;
+    const date = formData.invoice_date || today;
+    const year = new Date(date).getFullYear();
+    const gstType = formData.gst_type || 'gst';
     (async () => {
       try {
-        const year = new Date(formData.invoice_date || today).getFullYear();
-        const res = await api.get(`/finance/invoices/next-number?year=${year}`);
-        if (cancelled) return;
+        const res = await api.get('/finance/invoices/next-number', { params: { year, gst_type: gstType, invoice_date: date } });
         const next = res?.data?.invoice_number;
-        if (next) {
-          setFormData((p) => p.invoice_number ? p : { ...p, invoice_number: next });
-        }
+        if (cancelled || !next) return;
+        setFormData((p) => {
+          const untouched = !p.invoice_number || p.invoice_number === lastSuggestedRef.current;
+          if (!untouched) return p;
+          lastSuggestedRef.current = next;
+          return { ...p, invoice_number: next };
+        });
       } catch {
         // Silently fail — backend will still auto-generate on save.
       }
     })();
     return () => { cancelled = true; };
-    // Only run once when modal opens; year switches on invoice_date change handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // When the invoice_date year changes (e.g. user picks Jan of next year on a
-  // form they opened in Dec), refresh the suggested number — but ONLY if the
-  // user hasn't manually typed a custom value yet.
-  useEffect(() => {
-    if (invoice) return;
-    const yr = new Date(formData.invoice_date || today).getFullYear();
-    // If the current number already matches the INV-{yr}-#### pattern leave it alone.
-    if (formData.invoice_number && !formData.invoice_number.startsWith(`INV-${yr}-`)) {
-      // Looks like a custom number — don't clobber it.
-      return;
-    }
-    if (formData.invoice_number && formData.invoice_number.startsWith(`INV-${yr}-`)) return;
-    (async () => {
-      try {
-        const res = await api.get(`/finance/invoices/next-number?year=${yr}`);
-        const next = res?.data?.invoice_number;
-        if (next) setFormData((p) => ({ ...p, invoice_number: next }));
-      } catch { /* ignore */ }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData.invoice_date]);
+  }, [formData.invoice_date, formData.gst_type]);
 
   // Auto-update due_date when invoice_date or terms change (only for known terms)
   useEffect(() => {
@@ -362,7 +347,7 @@ const InvoiceFormModal = ({ invoice, onClose, onSave, presetClientId, presetGstT
                       setItems((prev) => prev.map((it) => ({ ...it, gst_rate: 0 })));
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium border ${active ? 'bg-[#6366f1] border-[#6366f1] text-white' : 'bg-white dark:bg-[#18181b] border-gray-200 dark:border-[#27272a] text-gray-600 dark:text-[#a1a1aa] hover:text-white'}`}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium border ${active ? 'bg-[#6366f1] border-[#6366f1] text-white' : 'bg-white dark:bg-[#18181b] border-gray-200 dark:border-[#27272a] text-gray-700 dark:text-[#a1a1aa] hover:border-[#6366f1] hover:text-[#6366f1] dark:hover:text-white'}`}
                   data-testid={`invoice-type-${opt.id}`}
                 >
                   {opt.label}
