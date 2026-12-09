@@ -108,6 +108,17 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
   const paid = num(invoice.paid_amount);
   const balanceDue = invoice.balance_due != null && invoice.balance_due !== 0 ? num(invoice.balance_due) : total - paid;
 
+  // Theme colour + logo size from Settings > Company > Invoice Settings.
+  const theme = /^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(companyProfile?.invoice_theme_color || '')
+    ? companyProfile.invoice_theme_color
+    : '#6366f1';
+  const MM_TO_PX = 794 / 210; // A4 width in px / mm
+  const logoW = Number(companyProfile?.invoice_logo_width_mm) || 0;
+  const logoH = Number(companyProfile?.invoice_logo_height_mm) || 0;
+  const logoStyle = logoW || logoH
+    ? { width: logoW ? `${logoW * MM_TO_PX}px` : 'auto', height: logoH ? `${logoH * MM_TO_PX}px` : 'auto', objectFit: 'contain' }
+    : { height: '48px', width: 'auto' };
+
   const signatureLabel = companyProfile?.invoice_signature_label || 'Authorized Signature';
   const signatureImage = companyProfile?.invoice_signature_image || '';
   const fileName = `${invoice.invoice_number || 'invoice'}.pdf`;
@@ -254,12 +265,12 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
                 <img
                   src={companyProfile.logo_url}
                   alt="Company Logo"
-                 
-                  className="h-12 mb-2"
+                  className="mb-2 max-w-full"
+                  style={logoStyle}
                   onError={(e) => (e.target.style.display = 'none')}
                 />
               )}
-              <h1 className="text-2xl font-bold text-[#6366f1]">
+              <h1 className="text-2xl font-bold" style={{ color: theme }}>
                 {companyProfile?.company_name || 'Your Company'}
               </h1>
               {fullAddress && <p className="text-sm text-gray-600 mt-1">{fullAddress}</p>}
@@ -277,7 +288,7 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
               )}
             </div>
             <div className="text-right flex-shrink-0">
-              <h2 className="text-3xl font-bold text-[#6366f1]">{gstRateLabel > 0 ? 'TAX INVOICE' : 'INVOICE'}</h2>
+              <h2 className="text-3xl font-bold" style={{ color: theme }}>{gstRateLabel > 0 ? 'TAX INVOICE' : 'INVOICE'}</h2>
               <p className="text-sm text-gray-600 mt-2">#{invoice.invoice_number}</p>
               <p className="text-sm text-gray-600">Date: {formatDateDDMMYYYY(invoice.invoice_date)}</p>
               {invoice.due_date && (
@@ -317,7 +328,7 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
           <div className="mb-8 overflow-x-auto">
             <table className="w-full border-collapse">
               <thead>
-                <tr className="bg-[#6366f1] text-white">
+                <tr className="text-white" style={{ backgroundColor: theme }}>
                   <th className="p-3 text-left text-sm">#</th>
                   <th className="p-3 text-left text-sm">Description</th>
                   <th className="p-3 text-center text-sm">Qty</th>
@@ -380,8 +391,8 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
                   <span>{money(igst)}</span>
                 </div>
               )}
-              <div className="flex justify-between py-3 text-lg font-bold border-t-2 border-[#6366f1] mt-2">
-                <span className="text-[#6366f1]">TOTAL:</span>
+              <div className="flex justify-between py-3 text-lg font-bold border-t-2 mt-2" style={{ borderColor: theme }}>
+                <span style={{ color: theme }}>TOTAL:</span>
                 <span>{money(total)}</span>
               </div>
               {paid > 0 && (
@@ -435,7 +446,7 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
                 <div className="p-4 bg-gray-50 rounded-lg">
                   <p className="text-xs text-gray-500 uppercase mb-2">UPI Payment</p>
                   {companyProfile.upi_ids.map((upi, i) => (
-                    <p key={i} className="text-sm font-medium text-[#6366f1]">{upi}</p>
+                    <p key={i} className="text-sm font-medium" style={{ color: theme }}>{upi}</p>
                   ))}
                 </div>
               )}
