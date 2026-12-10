@@ -272,6 +272,8 @@ async def delete_opening(opening_id: str, request: Request):
 FORM_FIELD_TYPES = {
     "short_text", "long_text", "number", "email", "phone", "date",
     "dropdown", "radio", "checkbox", "url", "file", "section_heading",
+    # Indian ID / bank formats, validated on submit (used by onboarding forms).
+    "aadhaar", "pan", "ifsc", "account_number",
 }
 OPTION_TYPES = {"dropdown", "radio", "checkbox"}
 # Fields that fill the candidate record's own columns (by `key`).
@@ -320,7 +322,8 @@ def default_application_fields() -> List[dict]:
     ]
 
 
-def _normalize_form_fields(raw: List[dict]) -> List[dict]:
+def _normalize_form_fields(raw: List[dict], core_keys=CORE_KEYS, mapped_keys=MAPPED_KEYS,
+                           allowed_types=FORM_FIELD_TYPES, core_message: str = "") -> List[dict]:
     """Clean up fields saved from the editor; raises 400 on an unusable form."""
     if not isinstance(raw, list) or not raw:
         raise HTTPException(status_code=400, detail="The form needs at least one field")
@@ -330,11 +333,11 @@ def _normalize_form_fields(raw: List[dict]) -> List[dict]:
     for f in raw:
         if not isinstance(f, dict):
             continue
-        ftype = f.get("type") if f.get("type") in FORM_FIELD_TYPES else "short_text"
+        ftype = f.get("type") if f.get("type") in allowed_types else "short_text"
         label = " ".join(str(f.get("label") or "").split())[:200]
         if not label:
             raise HTTPException(status_code=400, detail="Every field and heading needs a label")
-        key = f.get("key") if f.get("key") in MAPPED_KEYS and f.get("key") not in seen_keys else ""
+        key = f.get("key") if f.get("key") in mapped_keys and f.get("key") not in seen_keys else ""
         if key:
             seen_keys.add(key)
         fid = str(f.get("field_id") or "").strip()[:60]
@@ -351,10 +354,10 @@ def _normalize_form_fields(raw: List[dict]) -> List[dict]:
             "required": bool(f.get("required")) and ftype != "section_heading",
             "options": options, "placeholder": str(f.get("placeholder") or "")[:200],
         })
-    for core in CORE_KEYS:
+    for core in core_keys:
         field = next((x for x in out if x["key"] == core), None)
         if not field:
-            raise HTTPException(status_code=400, detail="Full name, Mobile number and Email ID must stay on the form")
+            raise HTTPException(status_code=400, detail=core_message or "Full name, Mobile number and Email ID must stay on the form")
         field["required"] = True
     return out
 
@@ -466,6 +469,26 @@ def _clean_answer(field: dict, value) -> tuple:
             float(text.replace(",", ""))
         except ValueError:
             return "", "Enter a number"
+    if ftype == "aadhaar":
+        digits = re.sub(r"\D", "", text)
+        if not re.fullmatch(r"[2-9]\d{11}", digits):
+            return "", "Enter a valid 12-digit Aadhaar number"
+        return f"{digits[:4]} {digits[4:8]} {digits[8:]}", ""
+    if ftype == "pan":
+        pan = re.sub(r"\s", "", text).upper()
+        if not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan):
+            return "", "Enter a valid PAN (e.g. ABCDE1234F)"
+        return pan, ""
+    if ftype == "ifsc":
+        ifsc = re.sub(r"\s", "", text).upper()
+        if not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", ifsc):
+            return "", "Enter a valid 11-character IFSC code (e.g. SBIN0001234)"
+        return ifsc, ""
+    if ftype == "account_number":
+        digits = re.sub(r"\D", "", text)
+        if not 9 <= len(digits) <= 18:
+            return "", "Enter a valid bank account number (9–18 digits)"
+        return digits, ""
     return text, ""
 
 
@@ -612,6 +635,281 @@ async def download_candidate_file(file_id: str, request: Request):
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(f['filename'])}",
                  "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
     )
+
+
+# ============== ONBOARDING FORMS ==============
+# HR can create any number of onboarding forms, each with a public link
+# (/onboarding/<token>) that a new joiner fills in. Submissions hold Aadhaar,
+# PAN and bank details, so every staff endpoint here requires HR access.
+
+ONBOARDING_KEYS = {
+    "name", "email", "phone", "dob", "blood_group", "designation", "current_address", "permanent_address",
+    "aadhaar", "pan", "bank_name", "account_holder", "account_number", "ifsc",
+    "emergency_name", "emergency_relation", "emergency_phone",
+}
+ONBOARDING_CORE = ("name", "email", "phone")
+ONBOARDING_TYPES = FORM_FIELD_TYPES - {"file"}
+BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+
+
+def default_onboarding_fields() -> List[dict]:
+    return [
+        _field("h_personal", "section_heading", "Personal details"),
+        _field("name", "short_text", "Full name", True, "name", placeholder="As per your Aadhaar"),
+        _field("email", "email", "Email ID", True, "email", placeholder="you@example.com"),
+        _field("phone", "phone", "Contact number", True, "phone", placeholder="e.g. 98765 43210"),
+        _field("dob", "date", "Date of birth", True, "dob"),
+        _field("blood_group", "dropdown", "Blood group", True, "blood_group", options=BLOOD_GROUPS),
+        _field("designation", "short_text", "Designation", True, "designation", placeholder="e.g. Digital Marketing Executive"),
+        _field("h_address", "section_heading", "Address"),
+        _field("current_address", "long_text", "Current address", True, "current_address", placeholder="House no., street, area, city, PIN code"),
+        _field("permanent_address", "long_text", "Permanent address", True, "permanent_address", placeholder="House no., street, area, city, PIN code"),
+        _field("h_identity", "section_heading", "Identity details"),
+        _field("aadhaar", "aadhaar", "Aadhaar number", True, "aadhaar", placeholder="1234 5678 9012"),
+        _field("pan", "pan", "PAN number", True, "pan", placeholder="ABCDE1234F"),
+        _field("h_bank", "section_heading", "Bank details"),
+        _field("bank_name", "short_text", "Bank name", True, "bank_name", placeholder="e.g. State Bank of India"),
+        _field("account_holder", "short_text", "Account holder name", True, "account_holder", placeholder="As printed on your passbook"),
+        _field("account_number", "account_number", "Account number", True, "account_number"),
+        _field("ifsc", "ifsc", "IFSC code", True, "ifsc", placeholder="e.g. SBIN0001234"),
+        _field("h_emergency", "section_heading", "Emergency contact"),
+        _field("emergency_name", "short_text", "Emergency contact name", True, "emergency_name"),
+        _field("emergency_relation", "dropdown", "Relationship", True, "emergency_relation",
+               options=["Father", "Mother", "Spouse", "Brother", "Sister", "Son", "Daughter", "Friend", "Other"]),
+        _field("emergency_phone", "phone", "Emergency contact number", True, "emergency_phone", placeholder="e.g. 98765 43210"),
+    ]
+
+
+async def _require_hr(request: Request) -> dict:
+    from access import has_hr_access
+    user = await get_current_user_from_request(request)
+    if not has_hr_access(user):
+        raise HTTPException(status_code=403, detail="HR Admin access required")
+    return user
+
+
+def _normalize_onboarding_fields(raw):
+    return _normalize_form_fields(
+        raw, core_keys=ONBOARDING_CORE, mapped_keys=ONBOARDING_KEYS, allowed_types=ONBOARDING_TYPES,
+        core_message="Full name, Email ID and Contact number must stay on the form",
+    )
+
+
+async def _onboarding_form_or_404(form_id: str) -> dict:
+    form = await db.onboarding_forms.find_one({"form_id": form_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not form:
+        raise HTTPException(status_code=404, detail="Onboarding form not found")
+    return form
+
+
+class OnboardingFormCreate(BaseModel):
+    title: str
+
+
+class OnboardingFormUpdate(BaseModel):
+    title: Optional[str] = None
+    intro: Optional[str] = None
+    fields: Optional[List[Dict[str, Any]]] = None
+    status: Optional[str] = None  # active | closed
+
+
+@recruitment_router.get("/onboarding/forms")
+async def list_onboarding_forms(request: Request):
+    await _require_hr(request)
+    forms = await db.onboarding_forms.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    ids = [f["form_id"] for f in forms]
+    counts, latest = {}, {}
+    if ids:
+        for s in await db.onboarding_submissions.find(
+            {"form_id": {"$in": ids}, "is_deleted": {"$ne": True}}, {"_id": 0, "form_id": 1, "submitted_at": 1, "status": 1},
+        ).to_list(20000):
+            c = counts.setdefault(s["form_id"], {"total": 0, "new": 0})
+            c["total"] += 1
+            c["new"] += s.get("status") != "Reviewed"
+            if s.get("submitted_at") and (s["form_id"] not in latest or s["submitted_at"] > latest[s["form_id"]]):
+                latest[s["form_id"]] = s["submitted_at"]
+    users = {u["user_id"]: u.get("name", "") for u in await db.users.find(
+        {"user_id": {"$in": list({f.get("created_by") for f in forms if f.get("created_by")})}}, {"_id": 0, "user_id": 1, "name": 1},
+    ).to_list(200)} if forms else {}
+    for f in forms:
+        f["submissions"] = counts.get(f["form_id"], {"total": 0, "new": 0})
+        f["last_submitted_at"] = latest.get(f["form_id"])
+        f["created_by_name"] = users.get(f.get("created_by"), "")
+        f["field_count"] = len([x for x in f.get("fields") or [] if x.get("type") != "section_heading"])
+        f.pop("fields", None)
+    return forms
+
+
+@recruitment_router.post("/onboarding/forms")
+async def create_onboarding_form(payload: OnboardingFormCreate, request: Request):
+    user = await _require_hr(request)
+    title = " ".join(payload.title.split())[:150]
+    if not title:
+        raise HTTPException(status_code=400, detail="Give the form a name")
+    now = datetime.now(timezone.utc)
+    doc = {
+        "form_id": f"onb_{uuid.uuid4().hex[:10]}",
+        "title": title,
+        "intro": "",
+        "fields": default_onboarding_fields(),
+        "token": secrets.token_urlsafe(9),
+        "status": "active",
+        "created_by": user["user_id"],
+        "created_at": now,
+        "updated_at": now,
+        "is_deleted": False,
+    }
+    await db.onboarding_forms.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@recruitment_router.get("/onboarding/forms/{form_id}")
+async def get_onboarding_form(form_id: str, request: Request):
+    """Same shape as an opening's application form, so one editor serves both."""
+    await _require_hr(request)
+    form = await _onboarding_form_or_404(form_id)
+    submissions = await db.onboarding_submissions.count_documents({"form_id": form_id, "is_deleted": {"$ne": True}})
+    return {
+        "form_id": form_id, "title": form["title"], "apply_token": form["token"],
+        "accepting": form.get("status") == "active", "status": form.get("status", "active"),
+        "intro": form.get("intro", ""), "fields": form.get("fields") or default_onboarding_fields(),
+        "default_fields": default_onboarding_fields(), "submissions": submissions,
+    }
+
+
+@recruitment_router.put("/onboarding/forms/{form_id}")
+async def update_onboarding_form(form_id: str, payload: OnboardingFormUpdate, request: Request):
+    user = await _require_hr(request)
+    form = await _onboarding_form_or_404(form_id)
+    update = {"updated_at": datetime.now(timezone.utc), "updated_by": user["user_id"]}
+    if payload.title is not None:
+        title = " ".join(payload.title.split())[:150]
+        if not title:
+            raise HTTPException(status_code=400, detail="Give the form a name")
+        update["title"] = title
+    if payload.intro is not None:
+        update["intro"] = payload.intro.strip()[:2000]
+    if payload.fields is not None:
+        update["fields"] = _normalize_onboarding_fields(payload.fields)
+    if payload.status is not None:
+        if payload.status not in ("active", "closed"):
+            raise HTTPException(status_code=400, detail="Status must be active or closed")
+        update["status"] = payload.status
+    await db.onboarding_forms.update_one({"form_id": form_id}, {"$set": update})
+    merged = {**form, **update}
+    return {"apply_token": form["token"], "fields": merged.get("fields"), "intro": merged.get("intro", ""),
+            "title": merged["title"], "status": merged.get("status", "active")}
+
+
+@recruitment_router.delete("/onboarding/forms/{form_id}")
+async def delete_onboarding_form(form_id: str, request: Request):
+    await _require_hr(request)
+    await _onboarding_form_or_404(form_id)
+    await db.onboarding_forms.update_one(
+        {"form_id": form_id}, {"$set": {"is_deleted": True, "deleted_at": datetime.now(timezone.utc)}},
+    )
+    return {"message": "Onboarding form deleted"}
+
+
+@recruitment_router.get("/onboarding/forms/{form_id}/submissions")
+async def list_onboarding_submissions(form_id: str, request: Request):
+    await _require_hr(request)
+    await _onboarding_form_or_404(form_id)
+    return await db.onboarding_submissions.find(
+        {"form_id": form_id, "is_deleted": {"$ne": True}}, {"_id": 0},
+    ).sort("submitted_at", -1).to_list(5000)
+
+
+class OnboardingSubmissionUpdate(BaseModel):
+    status: str  # New | Reviewed
+
+
+@recruitment_router.put("/onboarding/submissions/{submission_id}")
+async def update_onboarding_submission(submission_id: str, payload: OnboardingSubmissionUpdate, request: Request):
+    user = await _require_hr(request)
+    if payload.status not in ("New", "Reviewed"):
+        raise HTTPException(status_code=400, detail="Status must be New or Reviewed")
+    res = await db.onboarding_submissions.update_one(
+        {"submission_id": submission_id, "is_deleted": {"$ne": True}},
+        {"$set": {"status": payload.status, "reviewed_by": user["user_id"], "reviewed_at": datetime.now(timezone.utc)}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    return {"success": True}
+
+
+@recruitment_router.delete("/onboarding/submissions/{submission_id}")
+async def delete_onboarding_submission(submission_id: str, request: Request):
+    await _require_hr(request)
+    res = await db.onboarding_submissions.update_one(
+        {"submission_id": submission_id}, {"$set": {"is_deleted": True, "deleted_at": datetime.now(timezone.utc)}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Submission not found")
+    return {"success": True}
+
+
+async def _onboarding_by_token(token: str) -> dict:
+    form = await db.onboarding_forms.find_one({"token": token, "is_deleted": {"$ne": True}}, {"_id": 0}) if token else None
+    if not form:
+        raise HTTPException(status_code=404, detail="This onboarding link isn't valid")
+    return form
+
+
+@recruitment_router.get("/public/onboarding/{token}")
+async def public_onboarding_form(token: str):
+    form = await _onboarding_by_token(token)
+    return {
+        "title": form["title"], "intro": form.get("intro", ""),
+        "fields": form.get("fields") or default_onboarding_fields(),
+        "accepting": form.get("status") == "active",
+    }
+
+
+@recruitment_router.post("/public/onboarding/{token}")
+async def public_submit_onboarding(token: str, payload: ApplicationSubmit):
+    form = await _onboarding_by_token(token)
+    if payload.website:
+        return {"message": "Details submitted"}  # bot — drop it quietly
+    if form.get("status") != "active":
+        raise HTTPException(status_code=400, detail="This onboarding form is closed. Please contact HR.")
+    answers, mapped, errors = [], {}, {}
+    for f in form.get("fields") or default_onboarding_fields():
+        if f["type"] in ("section_heading", "file"):
+            continue
+        value, err = _clean_answer(f, (payload.answers or {}).get(f["field_id"]))
+        if err:
+            errors[f["field_id"]] = err
+            continue
+        if value in ("", []):
+            continue
+        answers.append({"field_id": f["field_id"], "key": f.get("key", ""), "type": f["type"], "label": f["label"],
+                        "value": ", ".join(value) if isinstance(value, list) else value})
+        if f.get("key"):
+            mapped[f["key"]] = value
+    if errors:
+        raise HTTPException(status_code=400, detail={"message": "Please fix the highlighted fields", "errors": errors})
+
+    email = mapped["email"].lower()
+    if await db.onboarding_submissions.find_one(
+        {"form_id": form["form_id"], "email": email, "is_deleted": {"$ne": True}}, {"_id": 1},
+    ):
+        raise HTTPException(status_code=409, detail="You've already submitted this form. Please contact HR to change your details.")
+    now = datetime.now(timezone.utc)
+    await db.onboarding_submissions.insert_one({
+        "submission_id": f"onbs_{uuid.uuid4().hex[:12]}",
+        "form_id": form["form_id"],
+        "name": mapped["name"],
+        "email": email,
+        "phone": mapped["phone"],
+        "designation": mapped.get("designation", ""),
+        "answers": answers,
+        "status": "New",
+        "submitted_at": now,
+        "is_deleted": False,
+    })
+    return {"message": "Details submitted"}
 
 
 # ============== CANDIDATES ROUTES ==============

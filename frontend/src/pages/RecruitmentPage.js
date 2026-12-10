@@ -14,8 +14,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { toast } from 'sonner';
 import {
   ArrowLeft, Kanban, List, Plus, ExternalLink, Trash2, Pencil, Settings,
-  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2,
+  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2, UserCheck,
 } from 'lucide-react';
+import OnboardingPanel from '../components/hr/OnboardingPanel';
 import ApplicationFormBuilder, { applyUrl } from '../components/hr/ApplicationFormBuilder';
 import OpeningDetailsDialog, { applicantsFor } from '../components/hr/OpeningDetailsDialog';
 
@@ -23,6 +24,7 @@ const TABS = [
   { key: 'list', label: 'Candidates', icon: List },
   { key: 'pipeline', label: 'Pipeline', icon: Kanban },
   { key: 'openings', label: 'Opening Positions', icon: LayoutList },
+  { key: 'onboarding', label: 'Onboarding', icon: UserCheck },
 ];
 
 const STAGE_COLORS = [
@@ -533,6 +535,11 @@ const RecruitmentPage = () => {
               </table>
             </div>
           </div>
+        )}
+
+        {/* ============== ONBOARDING ============== */}
+        {activeTab === 'onboarding' && (
+          <OnboardingPanel bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
         )}
 
         {/* ============== CANDIDATE MODAL ============== */}

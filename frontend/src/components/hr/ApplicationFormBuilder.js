@@ -27,10 +27,46 @@ export const FIELD_TYPES = [
   { value: 'checkbox', label: 'Multiple choice' },
   { value: 'section_heading', label: 'Section heading' },
 ];
+export const ONBOARDING_FIELD_TYPES = [
+  ...FIELD_TYPES.filter((t) => t.value !== 'file' && t.value !== 'section_heading'),
+  { value: 'aadhaar', label: 'Aadhaar number' },
+  { value: 'pan', label: 'PAN number' },
+  { value: 'account_number', label: 'Bank account number' },
+  { value: 'ifsc', label: 'IFSC code' },
+  { value: 'section_heading', label: 'Section heading' },
+];
 const OPTION_TYPES = ['dropdown', 'radio', 'checkbox'];
-const CORE_KEYS = ['name', 'phone', 'email'];
 
 export const applyUrl = (token) => `${window.location.origin}/apply/${token}`;
+export const onboardingUrl = (token) => `${window.location.origin}/onboarding/${token}`;
+
+// The two kinds of form this editor serves.
+export const FORM_VARIANTS = {
+  application: (opening) => ({
+    endpoint: `/recruitment/openings/${opening.opening_id}/application-form`,
+    title: `Application form — ${opening.title}`,
+    linkLabel: 'Public application link',
+    linkFor: applyUrl,
+    fieldTypes: FIELD_TYPES,
+    coreKeys: ['name', 'phone', 'email'],
+    coreNote: 'Full name, Mobile number and Email ID are always included.',
+    resetLabel: 'standard hiring form',
+    statusText: (d) => `${d.accepting ? 'Accepting applications.' : "Not accepting applications — set the opening's status to Open to accept them."} Each application is added to the Pipeline as a new lead. ${d.submissions} application${d.submissions === 1 ? '' : 's'} for this position so far.`,
+    editableTitle: false,
+  }),
+  onboarding: (form) => ({
+    endpoint: `/recruitment/onboarding/forms/${form.form_id}`,
+    title: 'Onboarding form',
+    linkLabel: 'Onboarding link — share with new joiners',
+    linkFor: onboardingUrl,
+    fieldTypes: ONBOARDING_FIELD_TYPES,
+    coreKeys: ['name', 'email', 'phone'],
+    coreNote: 'Full name, Email ID and Contact number are always included.',
+    resetLabel: 'standard onboarding form',
+    statusText: (d) => `${d.accepting ? 'Accepting submissions.' : 'Closed — reopen the form to accept submissions.'} ${d.submissions} submission${d.submissions === 1 ? '' : 's'} so far.`,
+    editableTitle: true,
+  }),
+};
 
 const newField = (type = 'short_text') => ({
   field_id: `f_${Math.random().toString(36).slice(2, 10)}`,
@@ -38,22 +74,25 @@ const newField = (type = 'short_text') => ({
   required: false, options: OPTION_TYPES.includes(type) ? ['Option 1'] : [], placeholder: '',
 });
 
-export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+export default function ApplicationFormBuilder({ opening, onboardingForm, onClose, onSaved, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const v = onboardingForm ? FORM_VARIANTS.onboarding(onboardingForm) : FORM_VARIANTS.application(opening);
+  const CORE_KEYS = v.coreKeys;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [data, setData] = useState(null);
   const [fields, setFields] = useState([]);
   const [intro, setIntro] = useState('');
+  const [formTitle, setFormTitle] = useState('');
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    api.get(`/recruitment/openings/${opening.opening_id}/application-form`)
-      .then((res) => { if (!cancelled) { setData(res.data); setFields(res.data.fields); setIntro(res.data.intro || ''); } })
-      .catch((e) => { toast.error(e.response?.data?.detail || 'Failed to load the application form'); onClose(); })
+    api.get(v.endpoint)
+      .then((res) => { if (!cancelled) { setData(res.data); setFields(res.data.fields); setIntro(res.data.intro || ''); setFormTitle(res.data.title || ''); } })
+      .catch((e) => { toast.error(e.response?.data?.detail || 'Failed to load the form'); onClose(); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [opening.opening_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [v.endpoint]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const update = (idx, patch) => {
     setFields((prev) => prev.map((f, i) => (i === idx ? { ...f, ...patch } : f)));
@@ -70,7 +109,7 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
   const remove = (idx) => { setFields((prev) => prev.filter((_, i) => i !== idx)); setDirty(true); };
   const add = (type) => { setFields((prev) => [...prev, newField(type)]); setDirty(true); };
   const resetToStandard = () => {
-    if (!window.confirm('Replace this form with the standard hiring form? Your changes to the questions will be lost.')) return;
+    if (!window.confirm(`Replace this form with the ${v.resetLabel}? Your changes to the questions will be lost.`)) return;
     setFields(data.default_fields);
     setDirty(true);
   };
@@ -80,13 +119,14 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
       if (!f.label.trim()) { toast.error('Every question and heading needs a label'); return; }
       if (OPTION_TYPES.includes(f.type) && !(f.options || []).some((o) => o.trim())) { toast.error(`"${f.label}" needs at least one option`); return; }
     }
+    if (v.editableTitle && !formTitle.trim()) { toast.error('Give the form a name'); return; }
     setSaving(true);
     try {
-      const res = await api.put(`/recruitment/openings/${opening.opening_id}/application-form`, { intro, fields });
+      const res = await api.put(v.endpoint, v.editableTitle ? { title: formTitle, intro, fields } : { intro, fields });
       setFields(res.data.fields);
       setData((d) => ({ ...d, apply_token: res.data.apply_token, is_default: false }));
       setDirty(false);
-      toast.success('Application form saved');
+      toast.success('Form saved');
       onSaved && onSaved();
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to save the form');
@@ -96,7 +136,7 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
   };
 
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(applyUrl(data.apply_token)); toast.success('Application link copied'); } catch (e) { toast.error('Copy failed'); }
+    try { await navigator.clipboard.writeText(v.linkFor(data.apply_token)); toast.success('Link copied'); } catch (e) { toast.error('Copy failed'); }
   };
   const close = () => {
     if (dirty && !window.confirm('Discard unsaved changes to this form?')) return;
@@ -108,21 +148,26 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
       <DialogContent className={`${bgCard} ${textPrimary} max-w-3xl max-h-[90vh] overflow-y-auto`}>
-        <DialogHeader><DialogTitle>Application form — {opening.title}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{v.title}</DialogTitle></DialogHeader>
         {loading || !data ? (
           <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-[#6366f1]" /></div>
         ) : (
           <div className="space-y-4">
+            {v.editableTitle && (
+              <div>
+                <Label className={textPrimary}>Form name *</Label>
+                <Input value={formTitle} onChange={(e) => { setFormTitle(e.target.value); setDirty(true); }} placeholder="e.g. Employee onboarding — Dec 2026 batch" className={inputCls} data-testid="form-title" />
+              </div>
+            )}
             <div className={`rounded-lg border ${borderColor} p-3 space-y-2`}>
-              <Label className={textPrimary}>Public application link</Label>
+              <Label className={textPrimary}>{v.linkLabel}</Label>
               <div className={`flex items-center gap-2 rounded px-3 py-2 font-mono text-xs ${bgSecondary}`}>
-                <span className="break-all flex-1">{applyUrl(data.apply_token)}</span>
+                <span className="break-all flex-1">{v.linkFor(data.apply_token)}</span>
                 <button type="button" onClick={copyLink} title="Copy link"><Copy className="h-3.5 w-3.5" /></button>
-                <a href={applyUrl(data.apply_token)} target="_blank" rel="noopener noreferrer" title="Open form"><ExternalLink className="h-3.5 w-3.5" /></a>
+                <a href={v.linkFor(data.apply_token)} target="_blank" rel="noopener noreferrer" title="Open form"><ExternalLink className="h-3.5 w-3.5" /></a>
               </div>
               <p className={`text-xs ${textSecondary}`}>
-                {data.accepting ? 'Accepting applications.' : `Not accepting applications — set the opening's status to Open to accept them.`}
-                {' '}Each application is added to the Pipeline as a new lead. {data.submissions} application{data.submissions === 1 ? '' : 's'} for this position so far.
+                {v.statusText(data)}
                 {dirty && ' Save to publish your changes.'}
               </p>
             </div>
@@ -148,7 +193,7 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
                         <Input value={f.label} onChange={(e) => update(idx, { label: e.target.value })} placeholder={heading ? 'Section heading' : 'Question'} className={`${inputCls} ${heading ? 'font-semibold' : ''}`} />
                         <Select value={f.type} disabled={core} onValueChange={(v) => update(idx, { type: v, options: OPTION_TYPES.includes(v) ? (f.options?.length ? f.options : ['Option 1']) : [], required: v === 'section_heading' ? false : f.required })}>
                           <SelectTrigger className={inputCls}><SelectValue /></SelectTrigger>
-                          <SelectContent>{FIELD_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
+                          <SelectContent>{v.fieldTypes.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
                         </Select>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0 pt-1.5">
@@ -191,9 +236,9 @@ export default function ApplicationFormBuilder({ opening, onClose, onSaved, bgCa
             <div className="flex items-center gap-2 flex-wrap">
               <Select value="" onValueChange={add}>
                 <SelectTrigger className={`${inputCls} w-56`} data-testid="form-add-field"><span className="flex items-center gap-1"><Plus className="h-4 w-4" /> Add a question…</span></SelectTrigger>
-                <SelectContent>{FIELD_TYPES.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
+                <SelectContent>{v.fieldTypes.map((t) => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}</SelectContent>
               </Select>
-              <p className={`text-xs ${textSecondary}`}>Full name, Mobile number and Email ID are always included.</p>
+              <p className={`text-xs ${textSecondary}`}>{v.coreNote}</p>
             </div>
           </div>
         )}
