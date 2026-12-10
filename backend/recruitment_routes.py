@@ -721,11 +721,11 @@ async def list_onboarding_forms(request: Request):
     counts, latest = {}, {}
     if ids:
         for s in await db.onboarding_submissions.find(
-            {"form_id": {"$in": ids}, "is_deleted": {"$ne": True}}, {"_id": 0, "form_id": 1, "submitted_at": 1, "status": 1},
+            {"form_id": {"$in": ids}, "is_deleted": {"$ne": True}}, {"_id": 0, "form_id": 1, "submitted_at": 1, "approval_status": 1},
         ).to_list(20000):
             c = counts.setdefault(s["form_id"], {"total": 0, "new": 0})
             c["total"] += 1
-            c["new"] += s.get("status") != "Reviewed"
+            c["new"] += (s.get("approval_status") or "pending") == "pending"
             if s.get("submitted_at") and (s["form_id"] not in latest or s["submitted_at"] > latest[s["form_id"]]):
                 latest[s["form_id"]] = s["submitted_at"]
     users = {u["user_id"]: u.get("name", "") for u in await db.users.find(
@@ -821,22 +821,153 @@ async def list_onboarding_submissions(form_id: str, request: Request):
     ).sort("submitted_at", -1).to_list(5000)
 
 
-class OnboardingSubmissionUpdate(BaseModel):
-    status: str  # New | Reviewed
+# Submissions wait for approval by the super admin; only then can HR create
+# the employee from them.
+ONBOARDING_APPROVER_EMAIL = "vinoth@drawlead.com"
 
 
-@recruitment_router.put("/onboarding/submissions/{submission_id}")
-async def update_onboarding_submission(submission_id: str, payload: OnboardingSubmissionUpdate, request: Request):
-    user = await _require_hr(request)
-    if payload.status not in ("New", "Reviewed"):
-        raise HTTPException(status_code=400, detail="Status must be New or Reviewed")
-    res = await db.onboarding_submissions.update_one(
-        {"submission_id": submission_id, "is_deleted": {"$ne": True}},
-        {"$set": {"status": payload.status, "reviewed_by": user["user_id"], "reviewed_at": datetime.now(timezone.utc)}},
-    )
-    if res.matched_count == 0:
+def _is_onboarding_approver(user: dict) -> bool:
+    return user.get("role") == "super_admin" or (user.get("email") or "").strip().lower() == ONBOARDING_APPROVER_EMAIL
+
+
+async def _submission_or_404(submission_id: str) -> dict:
+    sub = await db.onboarding_submissions.find_one({"submission_id": submission_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not sub:
         raise HTTPException(status_code=404, detail="Submission not found")
-    return {"success": True}
+    return sub
+
+
+@recruitment_router.get("/onboarding/permissions")
+async def onboarding_permissions(request: Request):
+    user = await _require_hr(request)
+    return {"can_approve": _is_onboarding_approver(user), "approver_email": ONBOARDING_APPROVER_EMAIL}
+
+
+class OnboardingDecision(BaseModel):
+    reason: str = ""
+
+
+@recruitment_router.post("/onboarding/submissions/{submission_id}/approve")
+async def approve_onboarding_submission(submission_id: str, request: Request):
+    user = await _require_hr(request)
+    if not _is_onboarding_approver(user):
+        raise HTTPException(status_code=403, detail=f"Only a Super Admin or {ONBOARDING_APPROVER_EMAIL} can approve onboarding details")
+    await _submission_or_404(submission_id)
+    await db.onboarding_submissions.update_one({"submission_id": submission_id}, {"$set": {
+        "approval_status": "approved", "approved_by": user["user_id"], "approved_by_name": user.get("name", ""),
+        "approved_at": datetime.now(timezone.utc), "rejection_reason": "",
+    }})
+    return await _submission_or_404(submission_id)
+
+
+@recruitment_router.post("/onboarding/submissions/{submission_id}/reject")
+async def reject_onboarding_submission(submission_id: str, payload: OnboardingDecision, request: Request):
+    user = await _require_hr(request)
+    if not _is_onboarding_approver(user):
+        raise HTTPException(status_code=403, detail=f"Only a Super Admin or {ONBOARDING_APPROVER_EMAIL} can reject onboarding details")
+    sub = await _submission_or_404(submission_id)
+    if sub.get("employee_user_id"):
+        raise HTTPException(status_code=400, detail="An employee has already been created from these details")
+    await db.onboarding_submissions.update_one({"submission_id": submission_id}, {"$set": {
+        "approval_status": "rejected", "approved_by": user["user_id"], "approved_by_name": user.get("name", ""),
+        "approved_at": datetime.now(timezone.utc), "rejection_reason": payload.reason.strip()[:500],
+    }})
+    return await _submission_or_404(submission_id)
+
+
+def _onboarding_values(sub: dict) -> dict:
+    return {a["key"]: a["value"] for a in sub.get("answers") or [] if a.get("key")}
+
+
+def _profile_fields_from(values: dict) -> dict:
+    """Onboarding answers -> employee_profiles fields (the names HR Admin shows)."""
+    mapping = {
+        "phone": "phone", "dob": "date_of_birth", "blood_group": "blood_group",
+        "current_address": "address", "permanent_address": "permanent_address",
+        "bank_name": "bank_name", "account_holder": "account_holder_name", "account_number": "account_number",
+        "ifsc": "ifsc_code", "pan": "pan_number",
+        "emergency_name": "emergency_contact_name", "emergency_relation": "emergency_contact_relation",
+        "emergency_phone": "emergency_contact_phone",
+    }
+    out = {dest: values[src] for src, dest in mapping.items() if values.get(src)}
+    if values.get("aadhaar"):
+        out["aadhar_number"] = re.sub(r"\D", "", values["aadhaar"])
+    return out
+
+
+class OnboardingEmployeeCreate(BaseModel):
+    mode: str = "new"              # new = create a login + profile | existing = fill an existing employee's profile
+    user_id: str = ""              # existing mode
+    designation_id: str = ""       # new mode — sets the designation's module access, as HR Admin does
+    department: str = ""
+    joining_date: str = ""
+    employment_type: str = "full-time"
+    work_mode: str = "office"
+    employee_id: str = ""
+    password: str = ""
+
+
+@recruitment_router.post("/onboarding/submissions/{submission_id}/create-employee")
+async def create_employee_from_onboarding(submission_id: str, payload: OnboardingEmployeeCreate, request: Request):
+    user = await _require_hr(request)
+    sub = await _submission_or_404(submission_id)
+    if (sub.get("approval_status") or "pending") != "approved":
+        raise HTTPException(status_code=400, detail="These details must be approved before creating the employee")
+    if sub.get("employee_user_id"):
+        raise HTTPException(status_code=400, detail="An employee has already been created from these details")
+    values = _onboarding_values(sub)
+    profile = _profile_fields_from(values)
+    now = datetime.now(timezone.utc)
+
+    if payload.mode == "existing":
+        target = await db.users.find_one({"user_id": payload.user_id}, {"_id": 0, "user_id": 1, "name": 1, "email": 1})
+        if not target:
+            raise HTTPException(status_code=404, detail="Employee not found")
+        await db.employee_profiles.update_one(
+            {"user_id": target["user_id"]},
+            {"$set": {**profile, "updated_at": now}, "$setOnInsert": {"user_id": target["user_id"], "created_at": now}},
+            upsert=True,
+        )
+        employee_user_id, action = target["user_id"], "applied"
+    elif payload.mode == "new":
+        if len(payload.password) < 8:
+            raise HTTPException(status_code=400, detail="Set a password of at least 8 characters for the new login")
+        desig = await db.designations.find_one({"designation_id": payload.designation_id}, {"_id": 0}) if payload.designation_id else None
+        if not desig:
+            raise HTTPException(status_code=400, detail="Choose a designation — it decides what the employee can access")
+        if await db.users.find_one({"email": {"$regex": f"^{re.escape(sub['email'])}$", "$options": "i"}}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail="An account with this email already exists — use “Add to existing employee” instead")
+        import hr_routes
+        data = hr_routes.CreateEmployeeRequest(
+            full_name=sub["name"], email=sub["email"], phone=values.get("phone", ""),
+            date_of_birth=values.get("dob") or None, blood_group=values.get("blood_group", ""),
+            bank_name=profile.get("bank_name", ""), account_number=profile.get("account_number", ""),
+            ifsc_code=profile.get("ifsc_code", ""), pan_number=profile.get("pan_number", ""),
+            aadhar_number=profile.get("aadhar_number", ""), employee_id=payload.employee_id.strip(),
+            designation=desig.get("title", ""), department=payload.department.strip(),
+            employment_type=payload.employment_type or "full-time", joining_date=payload.joining_date or None,
+            work_location=payload.work_mode or "office", work_mode=payload.work_mode or "office",
+            role="employee", module_access=desig.get("module_access") or [], password=payload.password,
+            emergency_contact_name=profile.get("emergency_contact_name", ""),
+            emergency_contact_phone=profile.get("emergency_contact_phone", ""),
+            emergency_contact_relation=profile.get("emergency_contact_relation", ""),
+            address=profile.get("address", ""),
+        )
+        created = await hr_routes.create_employee(data, request)
+        employee_user_id, action = created["user_id"], "created"
+        # Fields HR Admin's create endpoint doesn't take.
+        extra = {k: profile[k] for k in ("account_holder_name", "permanent_address") if profile.get(k)}
+        if extra:
+            await db.employee_profiles.update_one({"user_id": employee_user_id}, {"$set": extra})
+        await db.users.update_one({"user_id": employee_user_id}, {"$set": {"designation_id": desig["designation_id"]}})
+    else:
+        raise HTTPException(status_code=400, detail="Mode must be new or existing")
+
+    await db.onboarding_submissions.update_one({"submission_id": submission_id}, {"$set": {
+        "employee_user_id": employee_user_id, "employee_action": action,
+        "employee_linked_by": user["user_id"], "employee_linked_at": now,
+    }})
+    return await _submission_or_404(submission_id)
 
 
 @recruitment_router.delete("/onboarding/submissions/{submission_id}")
@@ -905,11 +1036,42 @@ async def public_submit_onboarding(token: str, payload: ApplicationSubmit):
         "phone": mapped["phone"],
         "designation": mapped.get("designation", ""),
         "answers": answers,
-        "status": "New",
+        "approval_status": "pending",
         "submitted_at": now,
         "is_deleted": False,
     })
+    await _notify_onboarding_submitted(form, mapped, now)
     return {"message": "Details submitted"}
+
+
+async def _notify_onboarding_submitted(form: dict, mapped: dict, submitted_at: datetime):
+    """Email the approver. ID and bank numbers are deliberately left out of the
+    email — they're only viewable inside Drawlead OS."""
+    import os
+    from html import escape
+    try:
+        from notification_service import send_notification
+        app_url = os.environ.get("APP_URL", "")
+        if "drawlead" not in app_url:
+            app_url = "https://os.drawlead.com"
+        when = submitted_at.astimezone(timezone(timedelta(hours=5, minutes=30))).strftime("%d %b %Y, %I:%M %p IST")
+        rows = "".join(
+            f'<tr><td style="padding:6px 12px 6px 0;color:#71717a;">{label}</td><td style="padding:6px 0;color:#18181b;"><b>{escape(str(value))}</b></td></tr>'
+            for label, value in (("Name", mapped.get("name")), ("Email", mapped.get("email")), ("Contact", mapped.get("phone")),
+                                 ("Designation", mapped.get("designation") or "—"), ("Form", form.get("title")), ("Submitted", when))
+        )
+        content = (
+            "<p>A new joiner has submitted their onboarding details and is waiting for your approval.</p>"
+            f'<table cellpadding="0" cellspacing="0" style="margin:16px 0;font-size:14px;">{rows}</table>'
+            "<p>Open Drawlead OS → HR Admin → Recruitment → Onboarding to review the full details (ID and bank details are shown only there) and approve.</p>"
+        )
+        await send_notification(
+            [ONBOARDING_APPROVER_EMAIL], f"Onboarding details submitted — {mapped.get('name', '')}",
+            "New onboarding submission", content, f"{app_url}/recruitment", "Review & approve",
+        )
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Onboarding submission email failed")
 
 
 # ============== CANDIDATES ROUTES ==============
