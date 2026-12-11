@@ -42,8 +42,9 @@ const OPENING_STATUS_STYLE = {
 const EMPTY_FORM = {
   name: '', email: '', phone: '', address: '', position_applied: '',
   experience_years: '', source: '', salary_expected: '', salary_offered: '',
-  resume_link: '', notes: '', assigned_to: '', stage_id: '',
+  resume_link: '', resume_file_id: '', notes: '', assigned_to: '', stage_id: '',
 };
+const RESUME_EXT = ['pdf', 'doc', 'docx'];
 
 const EMPTY_OPENING_FORM = {
   title: '', department: '', status: 'Open', openings_count: 1, description: '',
@@ -147,22 +148,46 @@ const RecruitmentPage = () => {
   const [editingCandidateId, setEditingCandidateId] = useState(null);
   const [candidateForm, setCandidateForm] = useState(EMPTY_FORM);
   const [candidateAnswers, setCandidateAnswers] = useState([]); // answers from the public application form
+  const [resumeFileName, setResumeFileName] = useState(''); // name of the uploaded resume shown in the form
+  const [uploadingResume, setUploadingResume] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  const uploadResume = async (file) => {
+    if (!file) return;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!RESUME_EXT.includes(ext)) { toast.error('Upload a PDF or Word document (.pdf, .doc, .docx)'); return; }
+    if (file.size > 5 * 1024 * 1024) { toast.error('The file is larger than 5 MB'); return; }
+    setUploadingResume(true);
+    try {
+      const res = await api.post('/recruitment/files/upload', file, {
+        headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
+      });
+      setCandidateForm((f) => ({ ...f, resume_file_id: res.data.file_id }));
+      setResumeFileName(res.data.filename);
+      toast.success('Resume uploaded — save the candidate to attach it');
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Resume upload failed');
+    } finally {
+      setUploadingResume(false);
+    }
+  };
 
   const openNewCandidate = () => {
     setEditingCandidateId(null);
     setCandidateAnswers([]);
+    setResumeFileName('');
     setCandidateForm({ ...EMPTY_FORM, stage_id: stages[0]?.stage_id || '' });
     setShowCandidateModal(true);
   };
   const openEditCandidate = (c) => {
     setEditingCandidateId(c.candidate_id);
     setCandidateAnswers(c.application_answers || []);
+    setResumeFileName(c.resume_file_id ? (c.resume_file_name || 'resume') : '');
     setCandidateForm({
       name: c.name || '', email: c.email || '', phone: c.phone || '', address: c.address || '',
       position_applied: c.position_applied || '', experience_years: c.experience_years || '',
       source: c.source || '', salary_expected: c.salary_expected || '', salary_offered: c.salary_offered || '',
-      resume_link: c.resume_link || '', notes: c.notes || '', assigned_to: c.assigned_to || '',
+      resume_link: c.resume_link || '', resume_file_id: c.resume_file_id || '', notes: c.notes || '', assigned_to: c.assigned_to || '',
       stage_id: c.stage_id || '',
     });
     setShowCandidateModal(true);
@@ -615,6 +640,29 @@ const RecruitmentPage = () => {
               <div>
                 <Label className={textPrimary}>Resume Link</Label>
                 <Input value={candidateForm.resume_link} onChange={(e) => setCandidateForm({ ...candidateForm, resume_link: e.target.value })} placeholder="https://…" className={`${bgSecondary} border ${borderColor}`} />
+              </div>
+              <div>
+                <Label className={textPrimary}>Upload Resume <span className={`font-normal text-xs ${textSecondary}`}>(PDF, DOC or DOCX · up to 5 MB)</span></Label>
+                {candidateForm.resume_file_id ? (
+                  <div className={`mt-1 flex items-center gap-2 rounded-lg border ${borderColor} ${bgSecondary} px-3 py-2`} data-testid="candidate-resume-file">
+                    <FileText className="h-4 w-4 text-[#6366f1] shrink-0" />
+                    <span className={`text-sm ${textPrimary} truncate flex-1`}>{resumeFileName || 'resume'}</span>
+                    {editingCandidateId && candidates.find((c) => c.candidate_id === editingCandidateId)?.resume_file_id === candidateForm.resume_file_id && (
+                      <button type="button" onClick={() => downloadFile(candidateForm.resume_file_id, resumeFileName)} className="text-xs text-[#6366f1] hover:underline">Download</button>
+                    )}
+                    <label className="text-xs text-[#6366f1] hover:underline cursor-pointer">
+                      Replace
+                      <input type="file" accept=".pdf,.doc,.docx" className="hidden" onChange={(e) => { uploadResume(e.target.files?.[0]); e.target.value = ''; }} />
+                    </label>
+                    <button type="button" onClick={() => { setCandidateForm({ ...candidateForm, resume_file_id: '' }); setResumeFileName(''); }} className="text-xs text-red-500 hover:underline">Remove</button>
+                  </div>
+                ) : (
+                  <label className={`mt-1 flex items-center justify-center gap-2 rounded-lg border-2 border-dashed ${borderColor} px-3 py-4 text-sm cursor-pointer hover:border-[#6366f1] ${textSecondary}`} data-testid="candidate-resume-upload">
+                    {uploadingResume ? <Loader2 className="h-4 w-4 animate-spin text-[#6366f1]" /> : <FileText className="h-4 w-4 text-[#6366f1]" />}
+                    {uploadingResume ? 'Uploading…' : 'Click to upload resume'}
+                    <input type="file" accept=".pdf,.doc,.docx" className="hidden" disabled={uploadingResume} onChange={(e) => { uploadResume(e.target.files?.[0]); e.target.value = ''; }} />
+                  </label>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

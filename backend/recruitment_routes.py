@@ -65,6 +65,7 @@ class CandidateCreate(BaseModel):
     salary_expected: float = 0
     salary_offered: float = 0
     resume_link: str = ''
+    resume_file_id: str = ''  # from POST /recruitment/files/upload
     notes: str = ''
     assigned_to: str = ''  # recruiter/interviewer user_id
     stage_id: str = ''
@@ -80,6 +81,7 @@ class CandidateUpdate(BaseModel):
     salary_expected: Optional[float] = None
     salary_offered: Optional[float] = None
     resume_link: Optional[str] = None
+    resume_file_id: Optional[str] = None  # "" removes the uploaded resume
     notes: Optional[str] = None
     assigned_to: Optional[str] = None
     stage_id: Optional[str] = None
@@ -594,10 +596,24 @@ async def public_upload_file(token: str, request: Request):
     """Applicant uploads a resume (PDF/DOC/DOCX, max 5 MB) before submitting;
     the returned file_id is sent as that field's answer. Raw file body, with
     the original name in the X-File-Name header (URL-encoded)."""
-    from urllib.parse import unquote
     opening = await _opening_by_token(token)
     if opening.get("status") != "Open":
         raise HTTPException(status_code=400, detail="This position is no longer accepting applications")
+    return await _store_resume_upload(request, {"opening_id": opening["opening_id"]})
+
+
+@recruitment_router.post("/files/upload")
+async def hr_upload_file(request: Request):
+    """HR uploads a candidate's resume from the Add/Edit Candidate form; it is
+    attached when the candidate is saved (resume_file_id)."""
+    user = await get_current_user_from_request(request)
+    return await _store_resume_upload(request, {"opening_id": None, "uploaded_by": user["user_id"]})
+
+
+async def _store_resume_upload(request: Request, extra: dict) -> dict:
+    """Validate a raw PDF/DOC/DOCX body (max 5 MB, name in X-File-Name) and
+    store it unattached; it's claimed when a candidate is saved with it."""
+    from urllib.parse import unquote
     filename = " ".join(unquote(request.headers.get("x-file-name") or "").split())[:150] or "resume"
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in UPLOAD_TYPES:
@@ -612,14 +628,25 @@ async def public_upload_file(token: str, request: Request):
     if not content or not looks_right(content):
         raise HTTPException(status_code=400, detail=f"This doesn't look like a valid .{ext} file")
     now = datetime.now(timezone.utc)
-    # Uploads that never became part of a submitted application are cleared after a day.
+    # Uploads never attached to a candidate are cleared after a day.
     await db.recruitment_files.delete_many({"candidate_id": None, "created_at": {"$lt": now - timedelta(days=1)}})
     file_id = uuid.uuid4().hex
     await db.recruitment_files.insert_one({
-        "file_id": file_id, "opening_id": opening["opening_id"], "candidate_id": None,
+        "file_id": file_id, **extra, "candidate_id": None,
         "filename": filename, "mime": mime, "size": len(content), "content": content, "created_at": now,
     })
     return {"file_id": file_id, "filename": filename, "size": len(content)}
+
+
+async def _attach_resume(file_id: str, candidate_id: str) -> str:
+    """Claim an uploaded file for a candidate; returns its file name."""
+    f = await db.recruitment_files.find_one(
+        {"file_id": file_id, "candidate_id": {"$in": [None, candidate_id]}}, {"_id": 0, "filename": 1},
+    )
+    if not f:
+        raise HTTPException(status_code=400, detail="The uploaded resume has expired — please upload it again")
+    await db.recruitment_files.update_one({"file_id": file_id}, {"$set": {"candidate_id": candidate_id}})
+    return f["filename"]
 
 
 @recruitment_router.get("/files/{file_id}")
@@ -1118,6 +1145,7 @@ async def create_candidate(payload: CandidateCreate, request: Request):
         "updated_at": now,
         "is_deleted": False,
     }
+    doc["resume_file_name"] = await _attach_resume(payload.resume_file_id, candidate_id) if payload.resume_file_id else ""
     await db.recruitment_candidates.insert_one(doc)
     doc.pop("_id", None)
     return doc
@@ -1132,6 +1160,14 @@ async def update_candidate(candidate_id: str, payload: CandidateUpdate, request:
     update_dict = {k: v for k, v in payload.dict().items() if v is not None}
     now = datetime.now(timezone.utc)
     update_dict["updated_at"] = now
+    if "resume_file_id" in update_dict:
+        new_file = update_dict["resume_file_id"]
+        if not new_file:
+            update_dict["resume_file_name"] = ""
+        elif new_file != candidate.get("resume_file_id"):
+            update_dict["resume_file_name"] = await _attach_resume(new_file, candidate_id)
+        else:
+            del update_dict["resume_file_id"]
 
     push_ops = {}
     if update_dict.get("stage_id") and update_dict["stage_id"] != candidate.get("stage_id"):
