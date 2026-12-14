@@ -2304,6 +2304,7 @@ DEFAULT_MY_PROFILE_TABS = {
     "attendance": True,
     "profile": True,
     "requests": True,
+    "payslips": True,
     "payroll": True,
     "reviews": True,
     "security": True,

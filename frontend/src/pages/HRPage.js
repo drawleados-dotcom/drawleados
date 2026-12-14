@@ -13,11 +13,12 @@ import {
   Home, Building, Square, Send, Shield, Lock, Eye, EyeOff,
   CheckCircle, XCircle, AlertCircle, ChevronRight, Key, Play,
   LayoutGrid, List, X, Trophy, TrendingUp, Target, MessageSquare,
-  Coffee
+  Coffee, CreditCard
 } from 'lucide-react';
 import { toast } from 'sonner';
 import axios from 'axios';
 import TwoFactorSettings from '../components/TwoFactorSettings';
+import MyPayslips from '../components/hr/MyPayslips';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -44,7 +45,7 @@ export default function HRPage() {
   // declared early so the data-loading effect below can react to it.
   const [activeRequestSubTab, setActiveRequestSubTab] = useState('req-leave');
   const [tabVisibility, setTabVisibility] = useState({
-    attendance: true, profile: true, requests: true,
+    attendance: true, profile: true, requests: true, payslips: true,
     payroll: true, reviews: true, security: true,
   });
   
@@ -235,6 +236,8 @@ export default function HRPage() {
       else if (activeRequestSubTab === 'req-leave') { loadLeaveRequests(); loadLeaveBalance(); }
       else if (activeRequestSubTab === 'req-permission') loadPermissionRequests();
       else if (activeRequestSubTab === 'req-remote') loadWfhRequests();
+    } else if (activeTab === 'payslips') {
+      loadProfile();
     } else if (activeTab === 'payroll') {
       loadPayslips();
     } else if (activeTab === 'reviews') {
@@ -366,6 +369,7 @@ export default function HRPage() {
     { id: 'attendance', label: 'Attendance', icon: Clock },
     { id: 'profile', label: 'My Profile', icon: User },
     { id: 'requests', label: 'Requests', icon: Send },
+    { id: 'payslips', label: 'Payslips', icon: CreditCard },
     { id: 'payroll', label: 'Payroll', icon: FileText },
     { id: 'reviews', label: 'Reviews', icon: Award },
     { id: 'security', label: 'Security', icon: Shield },
@@ -374,7 +378,7 @@ export default function HRPage() {
   // If the currently active tab gets hidden, switch to the first visible one
   useEffect(() => {
     if (tabVisibility[activeTab] === false) {
-      const firstVisible = ['attendance','profile','requests','payroll','reviews','security'].find(id => tabVisibility[id] !== false);
+      const firstVisible = ['attendance','profile','requests','payslips','payroll','reviews','security'].find(id => tabVisibility[id] !== false);
       if (firstVisible) setActiveTab(firstVisible);
     }
   }, [tabVisibility, activeTab]);
@@ -553,6 +557,10 @@ export default function HRPage() {
               />
             )}
           </div>
+        )}
+
+        {activeTab === 'payslips' && (
+          <MyPayslips user={authUser || {}} profile={profile || {}} bgCard={bgCard} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
         )}
 
         {activeTab === 'payroll' && (

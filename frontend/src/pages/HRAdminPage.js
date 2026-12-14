@@ -188,7 +188,7 @@ export default function HRAdminPage() {
 
   // My Profile Tab Visibility Config
   const [myProfileConfig, setMyProfileConfig] = useState({
-    attendance: true, profile: true, requests: true,
+    attendance: true, profile: true, requests: true, payslips: true,
     payroll: true, reviews: true, security: true,
   });
   const [myProfileConfigDraft, setMyProfileConfigDraft] = useState(null);
@@ -1725,6 +1725,7 @@ export default function HRAdminPage() {
                   { id: 'attendance', label: 'Attendance', icon: Clock, desc: 'Clock-in / clock-out & monthly attendance history' },
                   { id: 'profile', label: 'My Profile', icon: User, desc: 'Personal details & documents' },
                   { id: 'requests', label: 'Requests', icon: Send, desc: 'Leave, permission and remote-work requests' },
+                  { id: 'payslips', label: 'Payslips', icon: CreditCard, desc: 'Approved payslips — view & download only' },
                   { id: 'payroll', label: 'Payroll', icon: FileText, desc: 'Salary breakdown and payslips' },
                   { id: 'reviews', label: 'Reviews', icon: Star, desc: 'Performance reviews and feedback' },
                   { id: 'security', label: 'Security', icon: Shield, desc: 'Password & 2-factor authentication' },
