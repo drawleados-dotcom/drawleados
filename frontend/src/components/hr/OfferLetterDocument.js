@@ -190,7 +190,7 @@ const TitleBlock = ({ title }) => (
 );
 
 /** Crops transparent / white margins off a signature image so it renders at a natural size. */
-const useTrimmedImage = (src) => {
+export const useTrimmedImage = (src) => {
   const [out, setOut] = useState(src);
   useEffect(() => {
     setOut(src);

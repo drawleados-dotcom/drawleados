@@ -899,7 +899,7 @@ const OfferLetterSettingsDialog = ({ settings, onClose, onSaved, textSecondary, 
   const save = async () => {
     setSaving(true);
     try {
-      const keys = ['company_address', 'company_email', 'signer_name', 'signer_title', 'signer_email', 'regards_label',
+      const keys = ['company_address', 'company_email', 'company_phone', 'signer_name', 'signer_title', 'signer_email', 'regards_label',
         'signature_image', 'logo_url', 'letter_title', 'top_bar_color', 'accent_color', 'show_watermark'];
       const payload = Object.fromEntries(keys.map((k) => [k, s[k]]));
       const res = await api.put('/recruitment/offer-letters/settings', payload);
@@ -930,6 +930,7 @@ const OfferLetterSettingsDialog = ({ settings, onClose, onSaved, textSecondary, 
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1"><Label>Letterhead email</Label><Input value={s.company_email || ''} onChange={(e) => set('company_email', e.target.value)} /></div>
+              <div className="space-y-1"><Label>Phone <span className="text-xs font-normal text-gray-500">(payslip header)</span></Label><Input value={s.company_phone || ''} onChange={(e) => set('company_phone', e.target.value)} placeholder="+91 6383145061" /></div>
               <div className="space-y-1"><Label>Default letter title</Label><Input value={s.letter_title || ''} onChange={(e) => set('letter_title', e.target.value.toUpperCase())} /></div>
             </div>
 

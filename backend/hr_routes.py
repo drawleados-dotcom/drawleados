@@ -3087,6 +3087,112 @@ async def edit_payslip(payslip_id: str, request: Request, updates: dict):
 
     return await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
 
+class PayslipDetailsPayload(BaseModel):
+    employee_name: Optional[str] = None
+    employee_id: Optional[str] = None
+    department: Optional[str] = None
+    designation: Optional[str] = None
+    salary_date: Optional[str] = None
+    authorized_by: Optional[str] = None
+    authorized_title: Optional[str] = None
+    total_working_days: float
+    days_absent: float = 0
+    paid_leaves: float = 0
+    extra_days: float = 0
+    gross_salary: float
+    net_salary: Optional[float] = None   # None -> per day x (working days - absent + extra)
+
+
+@hr_router.put("/admin/payslip/{payslip_id}/details")
+async def update_payslip_details(payslip_id: str, payload: PayslipDetailsPayload, request: Request):
+    """Edit everything shown on the payslip (employee details, attendance, salary) from the
+    payslip viewer. Works for manual and auto-generated payslips; blocked once paid."""
+    from server import get_current_user
+    user = await get_current_user(request)
+    if not has_hr_access(user):
+        raise HTTPException(status_code=403, detail="HR Admin access required")
+    payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+    if not payslip:
+        raise HTTPException(status_code=404, detail="Payslip not found")
+    if payslip.get("status") in ("paid", "partially_paid"):
+        raise HTTPException(status_code=400, detail="Cannot edit a payslip that has already been paid")
+
+    wd, absent, paid, extra = payload.total_working_days, payload.days_absent, payload.paid_leaves, payload.extra_days
+    gross = payload.gross_salary
+    if wd <= 0:
+        raise HTTPException(status_code=400, detail="Total working days must be more than 0")
+    if min(absent, paid, extra, gross) < 0:
+        raise HTTPException(status_code=400, detail="Values cannot be negative")
+    if absent + paid > wd:
+        raise HTTPException(status_code=400, detail="Absent + paid leave cannot exceed total working days")
+    per_day = round(gross / wd, 2)
+    net = payload.net_salary if payload.net_salary is not None else round(gross / wd * (wd - absent + extra), 2)
+    if net < 0:
+        raise HTTPException(status_code=400, detail="Net pay cannot be negative")
+
+    updates = {
+        "total_working_days": wd, "days_absent": absent, "paid_leaves": paid, "extra_days": extra,
+        "days_present": wd - absent - paid,
+        "gross_salary": gross, "per_day_salary": per_day, "net_salary": round(net, 2),
+        "updated_at": datetime.now(timezone.utc), "updated_by": user.user_id,
+    }
+    for key in ("employee_name", "employee_id", "department", "designation", "salary_date", "authorized_by", "authorized_title"):
+        value = getattr(payload, key)
+        if value is not None:
+            updates[key] = value.strip()[:200]
+    if "designation" in updates and "employee_designation" in payslip:
+        updates["employee_designation"] = updates["designation"]
+    if "base_salary" in payslip:
+        updates["base_salary"] = gross
+    # Keep the nested attendance / calculation blocks (auto-generated payslips) in step.
+    if isinstance(payslip.get("attendance"), dict):
+        att = dict(payslip["attendance"])
+        att.update({"total_working_days": wd, "absent_days": absent, "paid_leaves": paid, "extra_days": extra,
+                    "days_present": wd - absent - paid, "casual_leaves": paid, "sick_leaves": 0})
+        updates["attendance"] = att
+    if isinstance(payslip.get("calculation"), dict):
+        calc = dict(payslip["calculation"])
+        calc.update({"per_day_salary": per_day})
+        updates["calculation"] = calc
+
+    await db.payslips.update_one({"payslip_id": payslip_id}, {"$set": updates})
+    return await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+
+
+class PayslipEmailPayload(BaseModel):
+    to: str
+    cc: Optional[str] = ""
+    subject: str
+    message: str
+    pdf_base64: str
+    file_name: Optional[str] = "Payslip.pdf"
+
+
+@hr_router.post("/admin/payslip/{payslip_id}/email")
+async def email_payslip(payslip_id: str, payload: PayslipEmailPayload, request: Request):
+    """Email the payslip PDF (rendered in the browser, same as Download) to the employee."""
+    from server import get_current_user
+    from recruitment_routes import send_pdf_email
+    user = await get_current_user(request)
+    if not has_hr_access(user):
+        raise HTTPException(status_code=403, detail="HR Admin access required")
+    payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+    if not payslip:
+        raise HTTPException(status_code=404, detail="Payslip not found")
+    sent = await send_pdf_email(
+        to=payload.to, cc=payload.cc or "", subject=payload.subject, message=payload.message,
+        pdf_base64=payload.pdf_base64, file_name=payload.file_name or "Payslip.pdf",
+        reply_to=getattr(user, "email", None),
+    )
+    now = datetime.now(timezone.utc)
+    entry = {**sent, "sent_at": now, "sent_by": user.user_id, "sent_by_name": getattr(user, "name", "")}
+    await db.payslips.update_one({"payslip_id": payslip_id}, {
+        "$set": {"last_emailed_at": now, "last_emailed_to": ", ".join(sent["to"])},
+        "$push": {"email_log": entry},
+    })
+    return await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+
+
 @hr_router.put("/admin/payslip/{payslip_id}/override-attendance")
 async def override_payslip_attendance(payslip_id: str, request: Request, updates: dict):
     """Manually override a payslip's attendance counts (HR Admin only) and

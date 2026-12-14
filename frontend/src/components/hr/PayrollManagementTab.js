@@ -4,11 +4,12 @@ import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Badge } from '../ui/badge';
+import PayslipViewDialog from './PayslipViewDialog';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '../ui/dialog';
 import { Switch } from '../ui/switch';
 import { 
   Users, Search, Plus, Eye, Trash2, CreditCard, Edit,
-  Send, CheckCircle, CheckCircle2, Clock, FileText, Download, RefreshCw,
+  Send, CheckCircle, Clock, FileText, Download, RefreshCw,
   ChevronRight, ChevronLeft, User, Calendar, Settings, Timer,
   Wallet, Banknote, Scale
 } from 'lucide-react';
@@ -90,22 +91,6 @@ export default function PayrollManagementTab({
   // Monthly Payroll tab — payslip viewer state (separate from the nested
   // EmployeePayrollDetail viewer so this works at the top level).
   const [monthlyViewPayslip, setMonthlyViewPayslip] = useState(null);
-  // Attendance override form inside that viewer — lets HR correct
-  // Working Days / Present / Absent / Paid Leave on an already-generated
-  // payslip; pay recalculates server-side from these on save.
-  const [editingAttendance, setEditingAttendance] = useState(false);
-  const [attendanceForm, setAttendanceForm] = useState({ total_working_days: 0, days_present: 0, absent_days: 0, paid_leave: 0 });
-  const [savingAttendance, setSavingAttendance] = useState(false);
-  useEffect(() => {
-    if (!monthlyViewPayslip) return;
-    setAttendanceForm({
-      total_working_days: monthlyViewPayslip.attendance?.total_working_days ?? 0,
-      days_present: monthlyViewPayslip.attendance?.days_present ?? 0,
-      absent_days: monthlyViewPayslip.attendance?.absent_days ?? 0,
-      paid_leave: (monthlyViewPayslip.attendance?.casual_leaves ?? 0) + (monthlyViewPayslip.attendance?.sick_leaves ?? 0),
-    });
-    setEditingAttendance(false);
-  }, [monthlyViewPayslip?.payslip_id]);
 
   // Payroll Settings state
   const [payrollSettings, setPayrollSettings] = useState({
@@ -200,37 +185,6 @@ export default function PayrollManagementTab({
     }
   };
   
-  // Save an attendance override for the payslip currently open in the
-  // Monthly Payroll viewer — separate endpoint from handleEditPayslip
-  // above, since /edit only allows remarks and blocks finalized payslips
-  // entirely, while this recalculates pay and is allowed up through
-  // "Generated" (blocked only once actually paid).
-  const handleSaveAttendanceOverride = async () => {
-    if (!monthlyViewPayslip) return;
-    setSavingAttendance(true);
-    try {
-      const res = await axios.put(
-        `${API}/api/hr/admin/payslip/${monthlyViewPayslip.payslip_id}/override-attendance`,
-        {
-          total_working_days: Number(attendanceForm.total_working_days),
-          days_present: Number(attendanceForm.days_present),
-          absent_days: Number(attendanceForm.absent_days),
-          paid_leave: Number(attendanceForm.paid_leave),
-        },
-        { headers }
-      );
-      setMonthlyViewPayslip(res.data);
-      setEditingAttendance(false);
-      toast.success('Attendance updated — pay recalculated');
-      onRefreshPayslips();
-    } catch (error) {
-      toast.error(error.response?.data?.detail || 'Failed to update attendance');
-      console.error(error);
-    } finally {
-      setSavingAttendance(false);
-    }
-  };
-
   // Regenerate Payslip
   const handleRegeneratePayslip = async (payslipId) => {
     try {
@@ -744,175 +698,14 @@ export default function PayrollManagementTab({
         );
       })()}
 
-      {/* Monthly Payroll — Payslip View Modal */}
-      <Dialog open={!!monthlyViewPayslip} onOpenChange={(o) => !o && setMonthlyViewPayslip(null)}>
-        <DialogContent className={`${bgCard} border ${borderColor} max-w-2xl`}>
-          {monthlyViewPayslip && (
-            <>
-              <DialogHeader>
-                <DialogTitle className={`${textPrimary} flex items-center gap-2`}>
-                  <FileText className="h-5 w-5 text-[#6366f1]" />
-                  Payslip — {months[monthlyViewPayslip.month - 1]} {monthlyViewPayslip.year}
-                </DialogTitle>
-                <DialogDescription className={textSecondary}>
-                  Salary details for the selected month.
-                </DialogDescription>
-              </DialogHeader>
-              <div className={`flex items-center gap-2 ${textSecondary} text-sm -mt-2`}>
-                <Badge className={getStatusColor(monthlyViewPayslip.status)}>{getStatusLabel(monthlyViewPayslip.status)}</Badge>
-                <span>·</span>
-                <span>{monthlyViewPayslip.employee_name || '—'}</span>
-                {monthlyViewPayslip.employee_id && (
-                  <>
-                    <span>·</span>
-                    <span>{monthlyViewPayslip.employee_id}</span>
-                  </>
-                )}
-              </div>
-              <div className="space-y-4 py-2">
-                <div className="grid grid-cols-2 gap-3">
-                  <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor}`}>
-                    <p className={`text-[10px] uppercase tracking-wide ${textSecondary}`}>Designation</p>
-                    <p className={`text-sm font-medium ${textPrimary}`}>{monthlyViewPayslip.employee_designation || '—'}</p>
-                  </div>
-                  <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor}`}>
-                    <p className={`text-[10px] uppercase tracking-wide ${textSecondary}`}>Salary Date</p>
-                    <p className={`text-sm font-medium ${textPrimary}`}>{monthlyViewPayslip.created_at ? new Date(monthlyViewPayslip.created_at).toLocaleDateString('en-GB') : '—'}</p>
-                  </div>
-                </div>
-                {monthlyViewPayslip.attendance && (
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <p className={`text-xs uppercase tracking-wide ${textSecondary}`}>Attendance</p>
-                      {!editingAttendance && monthlyViewPayslip.status !== 'paid' && monthlyViewPayslip.status !== 'partially_paid' && (
-                        <button
-                          type="button"
-                          onClick={() => setEditingAttendance(true)}
-                          className="text-xs text-[#6366f1] hover:underline flex items-center gap-1"
-                          data-testid="monthly-view-edit-attendance"
-                        >
-                          <Edit className="h-3 w-3" /> Edit
-                        </button>
-                      )}
-                    </div>
-                    {editingAttendance ? (
-                      <>
-                        <div className="grid grid-cols-4 gap-2">
-                          {[
-                            { key: 'total_working_days', l: 'Working Days' },
-                            { key: 'days_present', l: 'Present' },
-                            { key: 'absent_days', l: 'Absent' },
-                            { key: 'paid_leave', l: 'Paid Leave' },
-                          ].map((f) => (
-                            <div key={f.key} className={`p-2.5 rounded-lg ${bgSecondary} border ${borderColor}`}>
-                              <p className={`text-[10px] uppercase ${textSecondary} mb-1`}>{f.l}</p>
-                              <Input
-                                type="number"
-                                min="0"
-                                value={attendanceForm[f.key]}
-                                onChange={(e) => setAttendanceForm((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                                className="h-7 text-sm text-center px-1"
-                                data-testid={`monthly-view-edit-${f.key}`}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                        <div className="flex items-center justify-end gap-2 mt-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setEditingAttendance(false)}
-                            className={borderColor}
-                            data-testid="monthly-view-cancel-attendance"
-                          >
-                            Cancel
-                          </Button>
-                          <Button
-                            size="sm"
-                            onClick={handleSaveAttendanceOverride}
-                            disabled={savingAttendance}
-                            className="bg-[#6366f1] hover:bg-[#4f46e5] text-white"
-                            data-testid="monthly-view-save-attendance"
-                          >
-                            {savingAttendance ? 'Saving…' : 'Save & Recalculate'}
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="grid grid-cols-4 gap-2">
-                        {[
-                          { l: 'Working Days', v: monthlyViewPayslip.attendance?.total_working_days ?? '—' },
-                          { l: 'Present', v: monthlyViewPayslip.attendance?.days_present ?? '—', accent: '#10b981' },
-                          { l: 'Absent', v: monthlyViewPayslip.attendance?.absent_days ?? 0, accent: '#ef4444' },
-                          { l: 'Paid Leave', v: (monthlyViewPayslip.attendance?.casual_leaves ?? 0) + (monthlyViewPayslip.attendance?.sick_leaves ?? 0) },
-                        ].map((s) => (
-                          <div key={s.l} className={`p-2.5 rounded-lg ${bgSecondary} border ${borderColor} text-center`}>
-                            <p className={`text-[10px] uppercase ${textSecondary}`}>{s.l}</p>
-                            <p className="text-base font-bold mt-1" style={{ color: s.accent || undefined }}>{s.v}</p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-                <div>
-                  <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-2`}>Salary Breakdown</p>
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor} text-center`}>
-                      <p className={`text-[10px] uppercase ${textSecondary}`}>Gross</p>
-                      <p className={`text-base font-bold ${textPrimary} mt-1`}>₹{Number(monthlyViewPayslip.base_salary || 0).toLocaleString('en-IN')}</p>
-                    </div>
-                    <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor} text-center`}>
-                      <p className={`text-[10px] uppercase ${textSecondary}`}>Per Day</p>
-                      <p className={`text-base font-bold ${textPrimary} mt-1`}>₹{Number(monthlyViewPayslip.calculation?.per_day_salary || 0).toLocaleString('en-IN')}</p>
-                    </div>
-                    <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor} text-center`}>
-                      <p className={`text-[10px] uppercase ${textSecondary}`}>Net Pay</p>
-                      <p className={`text-base font-bold mt-1 text-[#10b981]`}>₹{Number(monthlyViewPayslip.net_salary || 0).toLocaleString('en-IN')}</p>
-                    </div>
-                  </div>
-                </div>
-                {monthlyViewPayslip.hr_remarks && (
-                  <div className={`p-3 rounded-lg ${bgSecondary} border ${borderColor}`}>
-                    <p className={`text-[10px] uppercase tracking-wide ${textSecondary}`}>HR Remarks</p>
-                    <p className={`text-sm ${textPrimary} italic mt-1`}>&ldquo;{monthlyViewPayslip.hr_remarks}&rdquo;</p>
-                  </div>
-                )}
-              </div>
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setMonthlyViewPayslip(null)} className={borderColor}>Close</Button>
-                {monthlyViewPayslip.status === 'generated' || monthlyViewPayslip.status === 'paid' ? (
-                  <Button
-                    onClick={async () => {
-                      try {
-                        const token = localStorage.getItem('session_token');
-                        const res = await axios.get(`${API}/api/payroll/payslip/${monthlyViewPayslip.payslip_id}/pdf`, {
-                          headers: { Authorization: `Bearer ${token}` },
-                          responseType: 'blob',
-                        });
-                        const url = URL.createObjectURL(res.data);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `payslip_${monthlyViewPayslip.employee_name || 'employee'}_${months[monthlyViewPayslip.month - 1]}_${monthlyViewPayslip.year}.pdf`;
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        URL.revokeObjectURL(url);
-                      } catch (e) {
-                        toast.error('Failed to download PDF');
-                      }
-                    }}
-                    className="bg-[#6366f1] hover:bg-[#4f46e5] text-white"
-                    data-testid="monthly-view-download"
-                  >
-                    <Download className="h-4 w-4 mr-1" /> Download PDF
-                  </Button>
-                ) : null}
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+      {/* Monthly Payroll — Payslip View (Drawlead payslip design, PDF / print / email) */}
+      {monthlyViewPayslip && (
+        <PayslipViewDialog
+          payslip={monthlyViewPayslip}
+          onClose={() => setMonthlyViewPayslip(null)}
+          onChanged={(u) => setMonthlyViewPayslip(u)}
+        />
+      )}
 
       {/* Employee Detail View */}
       {activeSubTab === 'employee-detail' && selectedEmployee && (
@@ -1378,9 +1171,6 @@ function SalaryPayslipView({
 }) {
   const API = process.env.REACT_APP_BACKEND_URL;
   const token = localStorage.getItem('session_token');
-  // Derive isDark from theme props so KV/Stat tiles in the View modal pick the
-  // right colors (white-mode previously rendered white text on white bg).
-  const isDark = !String(bgCard || '').includes('white');
   const [previousPayslips, setPreviousPayslips] = useState([]);
   const [showPreviousPayslips, setShowPreviousPayslips] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -1909,89 +1699,20 @@ function SalaryPayslipView({
         </Dialog>
 
         {/* Comprehensive Payslip View Modal — opens from row View button */}
-        <Dialog open={!!viewingPayslip} onOpenChange={(o) => !o && setViewingPayslip(null)}>
-          <DialogContent className={`${bgCard} border ${borderColor} max-w-3xl max-h-[92vh] overflow-y-auto`} data-testid="payslip-view-modal">
-            {viewingPayslip && (
-              <>
-                <DialogHeader>
-                  <DialogTitle className={`${textPrimary} flex items-center gap-2`}>
-                    <CreditCard className="h-5 w-5 text-[#a78bfa]" />
-                    Payslip — {months[viewingPayslip.month - 1]} {viewingPayslip.year}
-                  </DialogTitle>
-                  <DialogDescription className={textSecondary}>
-                    <Badge className={getStatusColor(viewingPayslip.status)}>{getStatusLabel(viewingPayslip.status)}</Badge>
-                  </DialogDescription>
-                </DialogHeader>
-                <div className={`p-3 rounded-lg ${bgSecondary} grid grid-cols-2 md:grid-cols-4 gap-3 mt-2`}>
-                  <KV l="Employee" v={viewingPayslip.employee_name || employee?.name} isDark={isDark} />
-                  <KV l="Employee ID" v={viewingPayslip.employee_id || '—'} isDark={isDark} />
-                  <KV l="Designation" v={viewingPayslip.designation || employee?.designation || '—'} isDark={isDark} />
-                  <KV l="Joining" v={viewingPayslip.joining_date || employee?.joining_date || '—'} isDark={isDark} />
-                </div>
-                {(() => {
-                  const a = viewingPayslip.attendance || {};
-                  const totalWD = a.total_working_days ?? viewingPayslip.total_working_days ?? 0;
-                  const absent = a.absent_days ?? viewingPayslip.days_absent ?? 0;
-                  const paidLeave = a.paid_leaves ?? viewingPayslip.paid_leaves ?? 0;
-                  const extra = a.extra_days ?? viewingPayslip.extra_days ?? 0;
-                  const present = Math.max(0, Number(totalWD) - Number(absent));
-                  return (
-                    <div className="mt-3">
-                      <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-2`}>Monthly Summary</p>
-                      <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-                        <Stat l="Total Working Days" v={totalWD || '—'} isDark={isDark} />
-                        <Stat l="Present" v={present} green isDark={isDark} />
-                        <Stat l="Paid Leave" v={paidLeave} isDark={isDark} />
-                        <Stat l="Absent" v={absent} red isDark={isDark} />
-                        <Stat l="Extra Days" v={extra} green isDark={isDark} />
-                      </div>
-                    </div>
-                  );
-                })()}
-                <div className="mt-3">
-                  <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-2`}>Salary Breakdown</p>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                    <Stat l="Gross" v={`₹${Number(viewingPayslip.base_salary ?? viewingPayslip.gross_salary ?? 0).toLocaleString('en-IN')}`} isDark={isDark} />
-                    <Stat l="Per Day" v={`₹${Number(viewingPayslip.per_day_salary ?? 0).toLocaleString('en-IN')}`} isDark={isDark} />
-                    <Stat l="Net Pay" v={`₹${Number(viewingPayslip.net_salary ?? 0).toLocaleString('en-IN')}`} green isDark={isDark} />
-                    {viewingPayslip.status === 'partially_paid' && (
-                      <>
-                        <Stat l="Paid So Far" v={`₹${Number(viewingPayslip.amount_paid ?? 0).toLocaleString('en-IN')}`} green isDark={isDark} />
-                        <Stat l="Remaining" v={`₹${(Number(viewingPayslip.net_salary ?? 0) - Number(viewingPayslip.amount_paid ?? 0)).toLocaleString('en-IN')}`} isDark={isDark} />
-                      </>
-                    )}
-                  </div>
-                </div>
-                <DialogFooter className="mt-4 flex-wrap gap-2">
-                  <Button variant="outline" onClick={() => setViewingPayslip(null)} className="mr-auto">Close</Button>
-                  {viewingPayslip.status === 'draft' && (
-                    <>
-                      <Button onClick={() => { onDeletePayslip(viewingPayslip.payslip_id); setViewingPayslip(null); }} variant="ghost" className="text-red-400 hover:bg-red-500/10" data-testid="view-modal-delete-btn">
-                        <Trash2 className="h-4 w-4 mr-2" /> Delete
-                      </Button>
-                      <Button onClick={() => { onEditPayslip(viewingPayslip); setViewingPayslip(null); }} variant="outline" data-testid="view-modal-edit-btn">
-                        <Edit className="h-4 w-4 mr-2" /> Edit
-                      </Button>
-                      <Button onClick={() => { setReviewPayslip(viewingPayslip); setReviewType('ceo'); setShowReviewModal(true); setViewingPayslip(null); }} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="view-modal-send-ceo-btn">
-                        <Send className="h-4 w-4 mr-2" /> Send to CEO Review
-                      </Button>
-                    </>
-                  )}
-                  {viewingPayslip.status === 'ceo_review' && (
-                    <Button onClick={() => { setReviewPayslip(viewingPayslip); setReviewType('ceo-decision'); setShowReviewModal(true); setViewingPayslip(null); }} className="bg-emerald-600 hover:bg-emerald-700 text-white" data-testid="view-modal-ceo-approve-btn">
-                      <CheckCircle2 className="h-4 w-4 mr-2" /> CEO Approve / Reject
-                    </Button>
-                  )}
-                  {(viewingPayslip.status === 'generated' || viewingPayslip.status === 'paid') && (
-                    <Button onClick={() => onDownloadPDF(viewingPayslip)} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="payslip-view-download">
-                      <Download className="h-4 w-4 mr-2" /> Download PDF
-                    </Button>
-                  )}
-                </DialogFooter>
-              </>
-            )}
-          </DialogContent>
-        </Dialog>
+        {viewingPayslip && (
+          <PayslipViewDialog
+            payslip={viewingPayslip}
+            employee={employee || {}}
+            getStatusColor={getStatusColor}
+            getStatusLabel={getStatusLabel}
+            onClose={() => setViewingPayslip(null)}
+            onChanged={(u) => setViewingPayslip(u)}
+            onDelete={(ps) => { onDeletePayslip(ps.payslip_id); setViewingPayslip(null); }}
+            onRegenerate={onRegeneratePayslip ? (ps) => onRegeneratePayslip(ps.payslip_id) : undefined}
+            onSendToCeo={(ps) => { setReviewPayslip(ps); setReviewType('ceo'); setShowReviewModal(true); setViewingPayslip(null); }}
+            onCeoDecision={(ps) => { setReviewPayslip(ps); setReviewType('ceo-decision'); setShowReviewModal(true); setViewingPayslip(null); }}
+          />
+        )}
       </div>
     );
   }
@@ -2452,157 +2173,24 @@ function SalaryPayslipView({
       </Dialog>
 
       {/* Comprehensive Payslip View Modal — opened from the row View button */}
-      <Dialog open={!!viewingPayslip} onOpenChange={(o) => !o && setViewingPayslip(null)}>
-        <DialogContent className={`${bgCard} border ${borderColor} max-w-3xl max-h-[92vh] overflow-y-auto`} data-testid="payslip-view-modal">
-          {viewingPayslip && (
-            <>
-              <DialogHeader>
-                <DialogTitle className={`${textPrimary} flex items-center gap-2`}>
-                  <CreditCard className="h-5 w-5 text-[#a78bfa]" />
-                  Payslip — {months[viewingPayslip.month - 1]} {viewingPayslip.year}
-                </DialogTitle>
-                <DialogDescription className={textSecondary}>
-                  <Badge className={getStatusColor(viewingPayslip.status)}>{getStatusLabel(viewingPayslip.status)}</Badge>
-                </DialogDescription>
-              </DialogHeader>
-
-              {/* Employee block */}
-              <div className={`p-3 rounded-lg ${bgSecondary} grid grid-cols-2 md:grid-cols-4 gap-3 mt-2`}>
-                <KV l="Employee" v={viewingPayslip.employee_name || employee?.name} />
-                <KV l="Employee ID" v={viewingPayslip.employee_id || '—'} />
-                <KV l="Designation" v={viewingPayslip.designation || employee?.designation || '—'} />
-                <KV l="Joining" v={viewingPayslip.joining_date || employee?.joining_date || '—'} />
-              </div>
-
-              {/* Attendance summary */}
-              {viewingPayslip.attendance && (
-                <div className="mt-3">
-                  <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-2`}>Monthly Summary</p>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                    <Stat l="Working Days" v={viewingPayslip.attendance?.total_working_days ?? viewingPayslip.total_working_days ?? '—'} />
-                    <Stat l="Absent" v={viewingPayslip.attendance?.absent_days ?? viewingPayslip.days_absent ?? 0} red />
-                    <Stat l="Paid Leave" v={viewingPayslip.attendance?.paid_leaves ?? viewingPayslip.paid_leaves ?? 0} />
-                    <Stat l="Extra Days" v={viewingPayslip.attendance?.extra_days ?? viewingPayslip.extra_days ?? 0} green />
-                  </div>
-                </div>
-              )}
-
-              {/* Salary breakdown */}
-              <div className="mt-3">
-                <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-2`}>Salary Breakdown</p>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                  <Stat l="Gross" v={`₹${Number(viewingPayslip.base_salary ?? viewingPayslip.gross_salary ?? 0).toLocaleString('en-IN')}`} />
-                  <Stat l="Per Day" v={`₹${Number(viewingPayslip.per_day_salary ?? 0).toLocaleString('en-IN')}`} />
-                  <Stat l="Net Pay" v={`₹${Number(viewingPayslip.net_salary ?? 0).toLocaleString('en-IN')}`} green />
-                </div>
-              </div>
-
-              {/* Authorisation */}
-              {(viewingPayslip.authorized_by || viewingPayslip.authorized_title) && (
-                <div className={`mt-3 p-3 rounded-lg ${bgSecondary} flex items-center justify-between`}>
-                  <div>
-                    <p className={`text-xs ${textSecondary}`}>Authorized By</p>
-                    <p className={`text-sm ${textPrimary}`}>{viewingPayslip.authorized_by || '—'}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className={`text-xs ${textSecondary}`}>Title</p>
-                    <p className={`text-sm ${textPrimary}`}>{viewingPayslip.authorized_title || '—'}</p>
-                  </div>
-                </div>
-              )}
-
-              <DialogFooter className="mt-4 flex-wrap gap-2">
-                <Button variant="outline" onClick={() => setViewingPayslip(null)} className="mr-auto">Close</Button>
-
-                {/* Status-aware actions. Order: destructive → editorial → progression → download. */}
-                {viewingPayslip.status === 'draft' && (
-                  <>
-                    <Button
-                      onClick={() => { onDeletePayslip(viewingPayslip.payslip_id); setViewingPayslip(null); }}
-                      variant="ghost"
-                      className="text-red-400 hover:bg-red-500/10"
-                      data-testid="view-modal-delete-btn"
-                    >
-                      <Trash2 className="h-4 w-4 mr-2" /> Delete
-                    </Button>
-                    <Button
-                      onClick={() => { onEditPayslip(viewingPayslip); setViewingPayslip(null); }}
-                      variant="outline"
-                      data-testid="view-modal-edit-btn"
-                    >
-                      <Edit className="h-4 w-4 mr-2" /> Edit
-                    </Button>
-                    <Button
-                      onClick={() => { onRegeneratePayslip(viewingPayslip.payslip_id); }}
-                      variant="outline"
-                      data-testid="view-modal-regen-btn"
-                    >
-                      <RefreshCw className="h-4 w-4 mr-2" /> Regenerate
-                    </Button>
-                    <Button
-                      onClick={() => { setReviewPayslip(viewingPayslip); setReviewType('ceo'); setShowReviewModal(true); setViewingPayslip(null); }}
-                      className="bg-[#6366f1] hover:bg-[#4f46e5] text-white"
-                      data-testid="view-modal-send-ceo-btn"
-                    >
-                      <Send className="h-4 w-4 mr-2" /> Send to CEO Review
-                    </Button>
-                  </>
-                )}
-
-                {viewingPayslip.status === 'ceo_review' && (
-                  <>
-                    <Button
-                      onClick={() => { setReviewPayslip(viewingPayslip); setReviewType('ceo-decision'); setShowReviewModal(true); setViewingPayslip(null); }}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                      data-testid="view-modal-ceo-approve-btn"
-                    >
-                      <CheckCircle2 className="h-4 w-4 mr-2" /> CEO Approve / Reject
-                    </Button>
-                  </>
-                )}
-
-                {(viewingPayslip.status === 'generated' || viewingPayslip.status === 'partially_paid') && (
-                  <Button
-                    onClick={() => onDownloadPDF(viewingPayslip)}
-                    className="bg-[#6366f1] hover:bg-[#4f46e5] text-white"
-                    data-testid="payslip-view-download"
-                  >
-                    <Download className="h-4 w-4 mr-2" /> Download PDF
-                  </Button>
-                )}
-
-                {viewingPayslip.status === 'paid' && (
-                  <Button
-                    onClick={() => onDownloadPDF(viewingPayslip)}
-                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                  >
-                    <Download className="h-4 w-4 mr-2" /> Download PDF
-                  </Button>
-                )}
-              </DialogFooter>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
+        {viewingPayslip && (
+          <PayslipViewDialog
+            payslip={viewingPayslip}
+            employee={employee || {}}
+            getStatusColor={getStatusColor}
+            getStatusLabel={getStatusLabel}
+            onClose={() => setViewingPayslip(null)}
+            onChanged={(u) => setViewingPayslip(u)}
+            onDelete={(ps) => { onDeletePayslip(ps.payslip_id); setViewingPayslip(null); }}
+            onRegenerate={onRegeneratePayslip ? (ps) => onRegeneratePayslip(ps.payslip_id) : undefined}
+            onSendToCeo={(ps) => { setReviewPayslip(ps); setReviewType('ceo'); setShowReviewModal(true); setViewingPayslip(null); }}
+            onCeoDecision={(ps) => { setReviewPayslip(ps); setReviewType('ceo-decision'); setShowReviewModal(true); setViewingPayslip(null); }}
+          />
+        )}
     </div>
   );
 }
 
-// Small read-only stat tiles for the payslip view modal.
-const KV = ({ l, v, isDark = true }) => (
-  <div>
-    <p className={`text-[10px] uppercase tracking-wide ${isDark ? 'text-[#71717a]' : 'text-gray-500'}`}>{l}</p>
-    <p className={`text-sm font-medium break-words ${isDark ? 'text-[#fafafa]' : 'text-gray-900'}`}>{v ?? '—'}</p>
-  </div>
-);
-const Stat = ({ l, v, red, green, isDark = true }) => (
-  <div className={`p-2 rounded-md border ${isDark ? 'bg-[#0c0a09] border-[#27272a]' : 'bg-gray-50 border-gray-200'}`}>
-    <p className={`text-[10px] uppercase tracking-wide ${isDark ? 'text-[#71717a]' : 'text-gray-500'}`}>{l}</p>
-    <p className={`text-sm font-semibold ${red ? (isDark ? 'text-red-400' : 'text-red-600') : green ? (isDark ? 'text-emerald-400' : 'text-emerald-600') : (isDark ? 'text-[#fafafa]' : 'text-gray-900')}`}>{v}</p>
-  </div>
-);
-
-// Salary History View Component
 function SalaryHistoryView({
   employee,
   salaryHistory,
