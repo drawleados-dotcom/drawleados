@@ -1255,6 +1255,50 @@ class OfferLetterPayload(BaseModel):
     signer_email: str = ""
     source: str = "manual"           # employee | onboarding | manual
     source_id: str = ""
+    letter_type: str = "offer"       # offer | experience | relieving
+    joining_date: str = ""           # YYYY-MM-DD (experience / relieving)
+    relieving_date: str = ""         # YYYY-MM-DD (experience / relieving)
+
+
+LETTER_TYPES = {"offer": "OFR", "experience": "EXP", "relieving": "REL"}
+
+
+def _letter_type(value: Optional[str]) -> str:
+    return value if value in LETTER_TYPES else "offer"
+
+
+def _type_filter(letter_type: str) -> dict:
+    if letter_type == "offer":
+        return {"$or": [{"letter_type": "offer"}, {"letter_type": {"$exists": False}}, {"letter_type": None}, {"letter_type": ""}]}
+    return {"letter_type": letter_type}
+
+
+async def _next_ref_no(letter_type: str, when: Optional[datetime] = None) -> str:
+    """Unique, sequential reference number per letter type and year: DL-EXP-2026-0007."""
+    from pymongo import ReturnDocument
+    year = (when or datetime.now(timezone.utc)).year
+    code = LETTER_TYPES[_letter_type(letter_type)]
+    counter = await db.letter_counters.find_one_and_update(
+        {"_id": f"{code}-{year}"}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
+    )
+    return f"DL-{code}-{year}-{int(counter['seq']):04d}"
+
+
+def _ymd(value) -> str:
+    """Normalise a stored date (datetime or string) to YYYY-MM-DD, or ''."""
+    if not value:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d")
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})", str(value).strip())
+    if m:
+        return m.group(1)
+    for fmt in ("%d-%m-%Y", "%d/%m/%Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(str(value).strip(), fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
 
 
 async def _offer_settings() -> dict:
@@ -1292,10 +1336,13 @@ async def update_offer_letter_settings(payload: OfferLetterSettingsUpdate, reque
 
 
 @recruitment_router.get("/offer-letters/recipients")
-async def offer_letter_recipients(request: Request):
+async def offer_letter_recipients(request: Request, type: str = "offer"):
     """Everyone a letter can be addressed to: approved onboarding hires (not
-    yet employees) and active employees, with whatever address we have."""
+    yet employees) and employees, with whatever address we have. Offer letters
+    list current employees only; experience / relieving letters also list past
+    (relieved) employees with their joining and relieving dates."""
     await _require_hr(request)
+    letter_type = _letter_type(type)
     out = []
     subs = await db.onboarding_submissions.find(
         {"is_deleted": {"$ne": True}, "approval_status": "approved"},
@@ -1311,22 +1358,30 @@ async def offer_letter_recipients(request: Request):
             "designation": s.get("designation", ""),
             "address": values.get("current_address") or values.get("permanent_address") or "",
         })
+    user_filter = {"status": {"$ne": "inactive"}} if letter_type == "offer" else {"role": {"$ne": "super_admin"}}
     users = await db.users.find(
-        {"status": {"$ne": "inactive"}},
-        {"_id": 0, "user_id": 1, "name": 1, "email": 1, "designation": 1},
-    ).sort("name", 1).to_list(1000)
+        user_filter,
+        {"_id": 0, "user_id": 1, "name": 1, "email": 1, "designation": 1, "status": 1, "join_date": 1, "created_at": 1},
+    ).sort("name", 1).to_list(2000)
     profiles = {
         p["user_id"]: p for p in await db.employee_profiles.find(
             {"user_id": {"$in": [u["user_id"] for u in users]}},
-            {"_id": 0, "user_id": 1, "address": 1, "permanent_address": 1},
-        ).to_list(1000)
+            {"_id": 0, "user_id": 1, "address": 1, "permanent_address": 1, "designation": 1, "department": 1,
+             "joining_date": 1, "relieving_date": 1, "status": 1},
+        ).to_list(2000)
     }
     for u in users:
         p = profiles.get(u["user_id"], {})
+        past = u.get("status") == "inactive" or p.get("status") == "inactive"
         out.append({
             "source": "employee", "id": u["user_id"], "name": u.get("name", ""), "email": u.get("email", ""),
-            "designation": u.get("designation", ""), "address": p.get("address") or p.get("permanent_address") or "",
+            "designation": u.get("designation") or p.get("designation") or "",
+            "department": p.get("department") or "",
+            "address": p.get("address") or p.get("permanent_address") or "",
             "has_onboarding": u["user_id"] in linked,
+            "employment": "past" if past else "current",
+            "joining_date": _ymd(p.get("joining_date") or u.get("join_date")),
+            "relieving_date": _ymd(p.get("relieving_date")) if past else "",
         })
     return out
 
@@ -1355,29 +1410,43 @@ def _clean_offer(payload: OfferLetterPayload) -> dict:
         "signer_email": payload.signer_email.strip()[:200],
         "source": payload.source if payload.source in ("employee", "onboarding", "manual") else "manual",
         "source_id": payload.source_id.strip()[:100],
+        "letter_type": _letter_type(payload.letter_type),
+        "joining_date": payload.joining_date if _OFFER_DATE.match(payload.joining_date or "") else "",
+        "relieving_date": payload.relieving_date if _OFFER_DATE.match(payload.relieving_date or "") else "",
     }
 
 
 async def _offer_or_404(letter_id: str) -> dict:
     doc = await db.offer_letters.find_one({"letter_id": letter_id, "is_deleted": {"$ne": True}}, {"_id": 0})
     if not doc:
-        raise HTTPException(status_code=404, detail="Offer letter not found")
+        raise HTTPException(status_code=404, detail="Letter not found")
+    if not doc.get("ref_no"):
+        doc["ref_no"] = await _next_ref_no(doc.get("letter_type") or "offer", doc.get("created_at"))
+        await db.offer_letters.update_one({"letter_id": letter_id, "ref_no": {"$exists": False}}, {"$set": {"ref_no": doc["ref_no"]}})
     return doc
 
 
 @recruitment_router.get("/offer-letters")
-async def list_offer_letters(request: Request):
+async def list_offer_letters(request: Request, type: str = "offer"):
     await _require_hr(request)
-    return await db.offer_letters.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    query = {"is_deleted": {"$ne": True}, **_type_filter(_letter_type(type))}
+    # Letters created before reference numbers existed get one now, oldest first.
+    missing = await db.offer_letters.find({**query, "ref_no": {"$exists": False}}, {"_id": 0, "letter_id": 1, "letter_type": 1, "created_at": 1}).sort("created_at", 1).to_list(1000)
+    for m in missing:
+        ref = await _next_ref_no(m.get("letter_type") or "offer", m.get("created_at"))
+        await db.offer_letters.update_one({"letter_id": m["letter_id"], "ref_no": {"$exists": False}}, {"$set": {"ref_no": ref}})
+    return await db.offer_letters.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
 
 
 @recruitment_router.post("/offer-letters")
 async def create_offer_letter(payload: OfferLetterPayload, request: Request):
     user = await _require_hr(request)
     now = datetime.now(timezone.utc)
+    clean = _clean_offer(payload)
     doc = {
         "letter_id": f"ofl_{uuid.uuid4().hex[:12]}",
-        **_clean_offer(payload),
+        "ref_no": await _next_ref_no(clean["letter_type"], now),
+        **clean,
         "created_by": user["user_id"], "created_by_name": user.get("name", ""),
         "created_at": now, "updated_at": now, "is_deleted": False,
     }
@@ -1388,9 +1457,11 @@ async def create_offer_letter(payload: OfferLetterPayload, request: Request):
 @recruitment_router.put("/offer-letters/{letter_id}")
 async def update_offer_letter(letter_id: str, payload: OfferLetterPayload, request: Request):
     user = await _require_hr(request)
-    await _offer_or_404(letter_id)
+    existing = await _offer_or_404(letter_id)
+    clean = _clean_offer(payload)
+    clean["letter_type"] = existing.get("letter_type") or "offer"   # a letter keeps its type (and Ref No)
     await db.offer_letters.update_one({"letter_id": letter_id}, {"$set": {
-        **_clean_offer(payload), "updated_at": datetime.now(timezone.utc), "updated_by": user["user_id"],
+        **clean, "updated_at": datetime.now(timezone.utc), "updated_by": user["user_id"],
     }})
     return await _offer_or_404(letter_id)
 
@@ -1402,7 +1473,7 @@ async def delete_offer_letter(letter_id: str, request: Request):
     await db.offer_letters.update_one({"letter_id": letter_id}, {"$set": {
         "is_deleted": True, "deleted_by": user["user_id"], "deleted_at": datetime.now(timezone.utc),
     }})
-    return {"message": "Offer letter deleted"}
+    return {"message": "Letter deleted"}
 
 
 # ---- email an offer letter (PDF attached) ----

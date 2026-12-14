@@ -12,10 +12,7 @@ import { Label } from '../components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/dialog';
 import { toast } from 'sonner';
-import {
-  ArrowLeft, Kanban, List, Plus, ExternalLink, Trash2, Pencil, Settings,
-  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2, UserCheck, FileSignature,
-} from 'lucide-react';
+import { ArrowLeft, Kanban, List, Plus, ExternalLink, Trash2, Pencil, Settings, Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2, UserCheck, FileSignature, Award, LogOut } from 'lucide-react';
 import OnboardingPanel from '../components/hr/OnboardingPanel';
 import OfferLettersPanel from '../components/hr/OfferLettersPanel';
 import ApplicationFormBuilder, { applyUrl } from '../components/hr/ApplicationFormBuilder';
@@ -27,6 +24,8 @@ const TABS = [
   { key: 'openings', label: 'Opening Positions', icon: LayoutList },
   { key: 'onboarding', label: 'Onboarding', icon: UserCheck },
   { key: 'offer_letters', label: 'Offer Letters', icon: FileSignature },
+  { key: 'experience_letters', label: 'Experience Letters', icon: Award },
+  { key: 'relieving_letters', label: 'Relieving Letters', icon: LogOut },
 ];
 
 const STAGE_COLORS = [
@@ -568,8 +567,8 @@ const RecruitmentPage = () => {
         {activeTab === 'onboarding' && (
           <OnboardingPanel bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
         )}
-        {activeTab === 'offer_letters' && (
-          <OfferLettersPanel bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
+        {['offer_letters', 'experience_letters', 'relieving_letters'].includes(activeTab) && (
+          <OfferLettersPanel key={activeTab} letterType={activeTab.replace('_letters', '')} bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
         )}
 
         {/* ============== CANDIDATE MODAL ============== */}

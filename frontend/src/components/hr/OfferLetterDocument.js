@@ -81,7 +81,7 @@ export const parseLetterBody = (text) => {
       prev.text += ` ${line}`;
       return;
     }
-    if (!blocks.some((b) => b.type !== 'break') && /^dear\b/i.test(line)) {
+    if (!blocks.some((b) => b.type !== 'break') && /^(dear\b|to whom it may concern)/i.test(line)) {
       blocks.push({ type: 'greeting', text: line.replace(/[,:]$/, '') });
       return;
     }
@@ -243,7 +243,24 @@ const SignatureBlock = ({ letter, settings }) => {
 };
 
 // ---------------------------------------------------------------- page
-const Page = ({ settings, children, first }) => {
+export const LETTER_TITLES = { offer: 'JOB OFFER LETTER', experience: 'EXPERIENCE LETTER', relieving: 'RELIEVING LETTER' };
+
+/** "14 Dec 2026, 05:42 PM" from an API timestamp (naive UTC or ISO). */
+export const formatStamp = (ts) => {
+  if (!ts) return '';
+  const iso = typeof ts === 'string' && !/(Z|[+-]\d\d:?\d\d)$/.test(ts) ? `${ts}Z` : ts;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }).replace(' am', ' AM').replace(' pm', ' PM');
+};
+
+const letterFooter = (letter) => {
+  const ref = letter.ref_no || 'Assigned on save';
+  const stamp = formatStamp(letter.created_at);
+  return `Ref No: ${ref}${stamp ? `   •   Issued: ${stamp}` : ''}`;
+};
+
+const Page = ({ settings, children, first, footer }) => {
   const logo = settings.logo_url || settings.fallback_logo_url;
   return (
     <div
@@ -288,6 +305,17 @@ const Page = ({ settings, children, first }) => {
           background: settings.accent_color || '#32b46f', borderTopLeftRadius: 70, borderTopRightRadius: 70,
         }}
       />
+      {footer && (
+        <div
+          data-ol-footer
+          style={{
+            position: 'absolute', left: 0, right: 0, top: 1080, height: 43, display: 'flex', alignItems: 'center',
+            justifyContent: 'center', color: '#fff', fontSize: 11.5, fontWeight: 600, letterSpacing: 0.4, whiteSpace: 'pre',
+          }}
+        >
+          {footer}
+        </div>
+      )}
     </div>
   );
 };
@@ -299,7 +327,8 @@ const Page = ({ settings, children, first }) => {
  */
 const OfferLetterDocument = forwardRef(({ letter, settings, scale = 1, gap = 24 }, ref) => {
   const blocks = useMemo(() => parseLetterBody(letter.body), [letter.body]);
-  const title = letter.letter_title || settings.letter_title || 'JOB OFFER LETTER';
+  const type = letter.letter_type || 'offer';
+  const title = letter.letter_title || (type === 'offer' ? settings.letter_title : '') || LETTER_TITLES[type] || LETTER_TITLES.offer;
   const measureRef = useRef(null);
   const pagesRef = useRef(null);
   const [heights, setHeights] = useState(null);
@@ -372,7 +401,7 @@ const OfferLetterDocument = forwardRef(({ letter, settings, scale = 1, gap = 24 
         >
           {pages.map((idxs, p) => (
             <div key={p} style={{ boxShadow: '0 1px 6px rgba(0,0,0,0.18)' }}>
-              <Page settings={settings} first={p === 0}>
+              <Page settings={settings} first={p === 0} footer={p === pages.length - 1 ? letterFooter(letter) : ''}>
                 {p === 0 && <ToBlock letter={letter} />}
                 {p === 0 && <TitleBlock title={title} />}
                 {idxs.map((i, k) => <Block key={i} block={blocks[i]} gap={k === 0 && p > 0 ? 0 : gapBefore(blocks[i], blocks[i - 1])} />)}

@@ -7,9 +7,11 @@ import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import { toast } from 'sonner';
 import {
-  Plus, Search, Download, Printer, Eye, Pencil, Trash2, Settings, Loader2, FileSignature, UserCheck, Users, X, Mail, Send,
+  Plus, Search, Download, Printer, Eye, Pencil, Trash2, Settings, Loader2, FileSignature, UserCheck, Users, X, Mail, Send, UserX, Wand2, Hash,
 } from 'lucide-react';
-import OfferLetterDocument, { downloadLetterPdf, letterPdfBase64, printLetter, formatLetterDate, ensureLetterFont } from './OfferLetterDocument';
+import OfferLetterDocument, {
+  downloadLetterPdf, letterPdfBase64, printLetter, formatLetterDate, ensureLetterFont, formatStamp, LETTER_TITLES,
+} from './OfferLetterDocument';
 
 // Recruitment > Offer Letters. Backend: recruitment_routes.py /recruitment/offer-letters*.
 
@@ -17,11 +19,105 @@ const todayISO = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
-const fileNameFor = (l) => `Offer Letter - ${(l.recipient_name || 'Candidate').replace(/[\\/:*?"<>|]/g, '')}${l.position ? ` - ${l.position.replace(/[\\/:*?"<>|]/g, '')}` : ''}.pdf`;
+// One panel serves all three letter types (same letterhead, same PDF).
+export const TYPE_META = {
+  offer: { label: 'Offer Letters', one: 'offer letter', file: 'Offer Letter', person: 'Candidate' },
+  experience: { label: 'Experience Letters', one: 'experience letter', file: 'Experience Letter', person: 'Employee' },
+  relieving: { label: 'Relieving Letters', one: 'relieving letter', file: 'Relieving Letter', person: 'Employee' },
+};
+const metaOf = (l) => TYPE_META[l?.letter_type] || TYPE_META.offer;
+const clean = (v) => (v || '').replace(/[\\/:*?"<>|]/g, '');
+const fileNameFor = (l) => `${metaOf(l).file} - ${clean(l.recipient_name) || metaOf(l).person}${l.position ? ` - ${clean(l.position)}` : ''}.pdf`;
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const longDate = (ymd, fallback) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd || '');
+  return m ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : fallback;
+};
+const firstNameOf = (name) => {
+  const parts = (name || '').replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').split(/\s+/).filter(Boolean);
+  // "S. Nawsathul Afshana" -> "Nawsathul"; skip initials
+  return parts.find((p) => p.replace(/\./g, '').length > 2) || parts[0] || 'there';
+};
+
+const ROLE_DUTIES = [
+  [/design|graphic|creative|ui|ux|video|motion|illustrat/i, [
+    'Creating graphics for social media, advertisements, branding and print materials',
+    'Designing posters, banners, marketing creatives and digital assets',
+    'Producing and editing videos for campaigns and internal communication',
+    'Supporting UI/UX design for websites and applications',
+  ]],
+  [/develop|engineer|software|programmer|full ?stack|front ?end|back ?end|devops|\bit\b|tech/i, [
+    'Designing, developing and maintaining software applications',
+    'Writing clean, well-tested and maintainable code',
+    'Troubleshooting, debugging and improving existing systems',
+    'Collaborating with the team on product features and releases',
+  ]],
+  [/market|seo|social|content|digital|brand|ads|performance/i, [
+    'Planning and executing digital marketing campaigns',
+    'Managing social media content, engagement and growth',
+    'Preparing marketing content and supporting SEO activities',
+    'Tracking campaign performance and preparing reports',
+  ]],
+  [/sales|business development|\bbde\b|\bbdm\b|account manager|client|relationship/i, [
+    'Generating and qualifying new business leads',
+    'Managing client relationships and follow-ups',
+    'Preparing proposals and closing sales opportunities',
+    'Maintaining the sales pipeline and reporting on targets',
+  ]],
+  [/\bhr\b|human|recruit|talent|people/i, [
+    'Managing end-to-end recruitment and onboarding',
+    'Maintaining employee records, attendance and HR documentation',
+    'Supporting payroll inputs and employee engagement activities',
+    'Handling employee queries and HR policy implementation',
+  ]],
+  [/account|finance|audit|tax/i, [
+    'Maintaining books of accounts and financial records',
+    'Preparing invoices, payments and reconciliations',
+    'Supporting GST, TDS and statutory compliance',
+    'Preparing financial reports for management',
+  ]],
+];
+const dutiesFor = (role) => (ROLE_DUTIES.find(([re]) => re.test(role || '')) || [null, [
+  'Carrying out the responsibilities assigned for the role with diligence',
+  'Coordinating with team members to deliver work on time',
+  'Maintaining quality standards and following company processes',
+  'Contributing ideas and supporting team initiatives',
+]])[1];
+
+/** Ready-made letter content for experience / relieving letters. */
+export const letterTemplate = (type, form, company = 'Drawlead') => {
+  const name = form.recipient_name?.trim() || '[Employee name]';
+  const first = form.recipient_name?.trim() ? firstNameOf(form.recipient_name) : '[Name]';
+  const role = form.position?.trim() || '[Designation]';
+  const join = longDate(form.joining_date, '[joining date]');
+  const relieve = longDate(form.relieving_date, '[last working day]');
+  if (type === 'experience') {
+    return [
+      'To Whom It May Concern',
+      `This is to certify that **${name}** was employed with **${company}** as **${role}** from **${join}** to **${relieve}**.`,
+      `During the tenure, ${first} was responsible for:`,
+      ...dutiesFor(role).map((d) => `• ${d}`),
+      `${first} has been sincere, hardworking and dependable, and has always conducted with professionalism and integrity. ${first} was a valuable member of our team.`,
+      `We wish ${first} all the very best in future endeavours.`,
+    ].join('\n');
+  }
+  if (type === 'relieving') {
+    return [
+      `Dear ${first}`,
+      `This is with reference to your resignation from the position of **${role}**. We confirm that your resignation has been accepted and you are relieved from your duties at **${company}** with effect from the close of business hours on **${relieve}**.`,
+      `We confirm that you were employed with us from **${join}** to **${relieve}**. All your dues have been settled and there are no pending obligations from either side, as per the company policy.`,
+      'Please note that the confidentiality obligations you agreed to during your employment continue to apply after your relieving.',
+      `We thank you for your contributions to **${company}** and wish you success in all your future endeavours.`,
+    ].join('\n');
+  }
+  return '';
+};
 
 const EMPTY = {
   recipient_name: '', recipient_address: '', recipient_email: '', position: '', letter_date: todayISO(),
   letter_title: '', body: '', signer_name: '', signer_title: '', signer_email: '', source: 'manual', source_id: '',
+  letter_type: 'offer', joining_date: '', relieving_date: '',
 };
 
 const FORMAT_TIPS = [
@@ -32,7 +128,8 @@ const FORMAT_TIPS = [
   '"Regards" and the signature are added automatically',
 ];
 
-const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) => {
+const OfferLettersPanel = ({ letterType = 'offer', bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) => {
+  const meta = TYPE_META[letterType] || TYPE_META.offer;
   const [letters, setLetters] = useState([]);
   const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -43,28 +140,28 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
 
   const load = useCallback(async () => {
     try {
-      const [l, s] = await Promise.all([api.get('/recruitment/offer-letters'), api.get('/recruitment/offer-letters/settings')]);
+      const [l, s] = await Promise.all([api.get('/recruitment/offer-letters', { params: { type: letterType } }), api.get('/recruitment/offer-letters/settings')]);
       setLetters(l.data || []);
       setSettings(s.data);
     } catch (e) {
-      toast.error(e?.response?.data?.detail || 'Could not load offer letters');
+      toast.error(e?.response?.data?.detail || `Could not load ${meta.one}s`);
     } finally {
       setLoading(false);
     }
-  }, []);
-  useEffect(() => { ensureLetterFont(); load(); }, [load]);
+  }, [letterType]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { ensureLetterFont(); setLoading(true); load(); }, [load]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return letters;
-    return letters.filter((l) => [l.recipient_name, l.position, l.recipient_email, l.signer_name].some((v) => (v || '').toLowerCase().includes(q)));
+    return letters.filter((l) => [l.recipient_name, l.position, l.recipient_email, l.signer_name, l.ref_no].some((v) => (v || '').toLowerCase().includes(q)));
   }, [letters, search]);
 
   const remove = async (l) => {
-    if (!window.confirm(`Delete the offer letter for ${l.recipient_name}?`)) return;
+    if (!window.confirm(`Delete the ${meta.one} for ${l.recipient_name}?`)) return;
     try {
       await api.delete(`/recruitment/offer-letters/${l.letter_id}`);
-      toast.success('Offer letter deleted');
+      toast.success('Letter deleted');
       load();
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not delete');
@@ -74,7 +171,7 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
   const openNew = () => {
     if (!settings) return;
     setEditing({
-      ...EMPTY, letter_date: todayISO(),
+      ...EMPTY, letter_date: todayISO(), letter_type: letterType,
       signer_name: settings.signer_name, signer_title: settings.signer_title, signer_email: settings.signer_email,
     });
   };
@@ -83,19 +180,19 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
     <div className="space-y-4" data-testid="offer-letters-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className={`text-xl font-semibold ${textPrimary}`}>Offer Letters</h2>
+          <h2 className={`text-xl font-semibold ${textPrimary}`}>{meta.label}</h2>
           <p className={`text-sm ${textSecondary}`}>{letters.length} letter{letters.length === 1 ? '' : 's'} · printed on the Drawlead letterhead</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className={`absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 ${textSecondary}`} />
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name or position" className={`pl-9 w-60 ${bgSecondary}`} />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, position or Ref No" className={`pl-9 w-60 ${bgSecondary}`} />
           </div>
           <Button variant="outline" onClick={() => setShowSettings(true)} disabled={!settings} data-testid="offer-settings-btn">
             <Settings className="h-4 w-4 mr-2" /> Letter settings
           </Button>
           <Button onClick={openNew} disabled={!settings} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="offer-create-btn">
-            <Plus className="h-4 w-4 mr-2" /> Create new offer letter
+            <Plus className="h-4 w-4 mr-2" /> Create new {meta.one}
           </Button>
         </div>
       </div>
@@ -106,12 +203,13 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
         ) : filtered.length === 0 ? (
           <div className={`p-10 text-center ${textSecondary}`}>
             <FileSignature className="h-10 w-10 mx-auto mb-2 opacity-40" />
-            {letters.length ? 'No letters match your search' : 'No offer letters yet — click “Create new offer letter”.'}
+            {letters.length ? 'No letters match your search' : `No ${meta.one}s yet — click “Create new ${meta.one}”.`}
           </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
               <tr className={`text-xs uppercase ${textSecondary} border-b ${borderColor}`}>
+                <th className="px-4 py-3 text-left font-medium">Ref No</th>
                 <th className="px-4 py-3 text-left font-medium">Name</th>
                 <th className="px-4 py-3 text-left font-medium">Position</th>
                 <th className="px-4 py-3 text-left font-medium">Letter date</th>
@@ -123,6 +221,10 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
             <tbody>
               {filtered.map((l) => (
                 <tr key={l.letter_id} className={`border-b ${borderColor} last:border-0`}>
+                  <td className="px-4 py-3 whitespace-nowrap" data-testid={`letter-ref-${l.letter_id}`}>
+                    <div className={`font-mono text-xs font-semibold ${textPrimary} flex items-center gap-1`}><Hash className="h-3 w-3 opacity-60" />{l.ref_no || '—'}</div>
+                    <div className={`text-[11px] ${textSecondary}`}>{formatStamp(l.created_at)}</div>
+                  </td>
                   <td className={`px-4 py-3 ${textPrimary} font-medium`}>
                     <button type="button" className="hover:underline text-left" onClick={() => setViewing(l)}>{l.recipient_name}</button>
                     {l.recipient_email && <div className={`text-xs ${textSecondary} font-normal`}>{l.recipient_email}</div>}
@@ -157,6 +259,7 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
       {editing && settings && (
         <OfferLetterEditor
           initial={editing}
+          letterType={letterType}
           settings={settings}
           onClose={() => setEditing(null)}
           onSaved={(saved) => { setEditing(null); load(); setViewing(saved); }}
@@ -181,47 +284,79 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
 };
 
 // ------------------------------------------------------------------ editor
-const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, textSecondary, borderColor, bgSecondary }) => {
-  const [form, setForm] = useState(initial);
+const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, textPrimary, textSecondary, borderColor, bgSecondary }) => {
+  const type = initial.letter_type || letterType || 'offer';
+  const meta = TYPE_META[type] || TYPE_META.offer;
+  const company = settings.company_name || 'Drawlead';
+  const usesTemplate = type !== 'offer';
+  const [form, setForm] = useState(() => (
+    usesTemplate && !initial.letter_id && !initial.body ? { ...initial, body: letterTemplate(type, initial, settings.company_name || 'Drawlead') } : initial
+  ));
+  // Last auto-generated body: while the text is untouched it follows the selected person / dates.
+  const autoBody = useRef(usesTemplate && !initial.letter_id && !initial.body ? letterTemplate(type, initial, settings.company_name || 'Drawlead') : null);
   const [recipients, setRecipients] = useState([]);
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOpen, setPickerOpen] = useState(!initial.letter_id);
   const [saving, setSaving] = useState(false);
-  const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+  const set = (k, v) => setForm((f) => {
+    const next = { ...f, [k]: v };
+    if (usesTemplate && k !== 'body' && ['recipient_name', 'position', 'joining_date', 'relieving_date'].includes(k) && f.body === autoBody.current) {
+      next.body = letterTemplate(type, next, company);
+      autoBody.current = next.body;
+    }
+    return next;
+  });
+  const applyTemplate = () => {
+    if (form.body.trim() && form.body !== autoBody.current && !window.confirm('Replace the current text with the template?')) return;
+    const body = letterTemplate(type, form, company);
+    autoBody.current = body;
+    setForm((f) => ({ ...f, body }));
+  };
 
   useEffect(() => {
-    api.get('/recruitment/offer-letters/recipients').then((r) => setRecipients(r.data || [])).catch(() => {});
-  }, []);
+    api.get('/recruitment/offer-letters/recipients', { params: { type } }).then((r) => setRecipients(r.data || [])).catch(() => {});
+  }, [type]);
 
   const groups = useMemo(() => {
     const q = pickerQuery.trim().toLowerCase();
     const match = (r) => !q || [r.name, r.email, r.designation].some((v) => (v || '').toLowerCase().includes(q));
-    return [
-      { key: 'onboarding', label: 'Approved hires (onboarding)', icon: UserCheck, items: recipients.filter((r) => r.source === 'onboarding' && match(r)) },
-      { key: 'employee', label: 'Employees', icon: Users, items: recipients.filter((r) => r.source === 'employee' && match(r)) },
-    ];
-  }, [recipients, pickerQuery]);
+    const hires = { key: 'onboarding', label: 'New hires (approved onboarding)', icon: UserCheck, items: recipients.filter((r) => r.source === 'onboarding' && match(r)) };
+    const current = { key: 'employee', label: type === 'offer' ? 'Employees' : 'Current employees', icon: Users, items: recipients.filter((r) => r.source === 'employee' && r.employment !== 'past' && match(r)) };
+    const past = { key: 'past', label: 'Past employees (relieved)', icon: UserX, items: recipients.filter((r) => r.source === 'employee' && r.employment === 'past' && match(r)) };
+    if (type === 'offer') return [hires, current];
+    if (type === 'relieving') return [past, current, hires];
+    return [current, past, hires];
+  }, [recipients, pickerQuery, type]);
 
   const pick = (r) => {
-    setForm((f) => ({
-      ...f, recipient_name: r.name || '', recipient_email: r.email || '', recipient_address: r.address || f.recipient_address,
-      position: r.designation || f.position, source: r.source, source_id: r.id,
-    }));
+    setForm((f) => {
+      const next = {
+        ...f, recipient_name: r.name || '', recipient_email: r.email || '', recipient_address: r.address || f.recipient_address,
+        position: r.designation || f.position, source: r.source, source_id: r.id,
+        joining_date: r.joining_date || f.joining_date, relieving_date: r.relieving_date || f.relieving_date,
+      };
+      if (usesTemplate && (!f.body.trim() || f.body === autoBody.current)) {
+        next.body = letterTemplate(type, next, company);
+        autoBody.current = next.body;
+      }
+      return next;
+    });
     setPickerOpen(false);
     setPickerQuery('');
   };
 
   const save = async () => {
     if (!form.recipient_name.trim()) { toast.error('Enter the recipient’s name'); return; }
-    if (!form.body.trim()) { toast.error('Paste the letter content (from “Dear …” to the last line)'); return; }
+    if (!form.body.trim()) { toast.error('Enter the letter content'); return; }
     setSaving(true);
     try {
-      const payload = { ...form };
-      ['letter_id', 'created_at', 'updated_at', 'created_by', 'created_by_name', 'is_deleted', 'updated_by'].forEach((k) => delete payload[k]);
+      const payload = { ...form, letter_type: type };
+      ['letter_id', 'ref_no', 'created_at', 'updated_at', 'created_by', 'created_by_name', 'is_deleted', 'updated_by',
+        'email_log', 'last_emailed_at', 'last_emailed_to', '_openEmail'].forEach((k) => delete payload[k]);
       const res = form.letter_id
         ? await api.put(`/recruitment/offer-letters/${form.letter_id}`, payload)
         : await api.post('/recruitment/offer-letters', payload);
-      toast.success(form.letter_id ? 'Offer letter updated' : 'Offer letter created');
+      toast.success(form.letter_id ? 'Letter updated' : `${meta.file} created · ${res.data?.ref_no || ''}`);
       onSaved(res.data);
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Could not save the letter');
@@ -235,7 +370,10 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
     <Dialog open onOpenChange={(o) => !o && !saving && onClose()}>
       <DialogContent className="max-w-[1200px] w-[96vw] max-h-[92vh] overflow-y-auto" data-testid="offer-editor">
         <DialogHeader>
-          <DialogTitle>{form.letter_id ? 'Edit offer letter' : 'Create new offer letter'}</DialogTitle>
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            {form.letter_id ? `Edit ${meta.one}` : `Create new ${meta.one}`}
+            {form.ref_no && <span className="font-mono text-xs px-2 py-0.5 rounded bg-[#6366f1]/10 text-[#6366f1]">{form.ref_no}</span>}
+          </DialogTitle>
         </DialogHeader>
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-6">
           {/* form */}
@@ -243,7 +381,7 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
             {/* recipient picker */}
             <div className={`rounded-lg border ${borderColor} p-3 space-y-2`}>
               <div className="flex items-center justify-between">
-                <Label className={textPrimary}>Select employee or approved hire</Label>
+                <Label className={textPrimary}>{type === 'offer' ? 'Select employee or approved hire' : 'Select current, past or new employee'}</Label>
                 {!pickerOpen && (
                   <button type="button" className="text-xs text-[#6366f1] hover:underline" onClick={() => setPickerOpen(true)}>Change</button>
                 )}
@@ -271,6 +409,11 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
                           >
                             <span className={`font-medium ${textPrimary}`}>{r.name}</span>
                             <span className={`text-xs ${textSecondary}`}>{r.designation ? ` · ${r.designation}` : ''}{r.email ? ` · ${r.email}` : ''}</span>
+                            {type !== 'offer' && (r.joining_date || r.relieving_date) && (
+                              <span className={`block text-[11px] ${textSecondary}`}>
+                                {r.joining_date ? `Joined ${formatLetterDate(r.joining_date)}` : ''}{r.relieving_date ? ` · Relieved ${formatLetterDate(r.relieving_date)}` : ''}
+                              </span>
+                            )}
                           </button>
                         ))}
                       </div>
@@ -280,7 +423,7 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
                 </>
               ) : (
                 <p className={`text-sm ${textSecondary}`}>
-                  {form.source === 'manual' ? 'Entered manually' : form.source === 'onboarding' ? 'Approved hire' : 'Employee'}: <span className={textPrimary}>{form.recipient_name || '—'}</span>
+                  {form.source === 'manual' ? 'Entered manually' : form.source === 'onboarding' ? 'New hire' : 'Employee'}: <span className={textPrimary}>{form.recipient_name || '—'}</span>
                 </p>
               )}
             </div>
@@ -299,24 +442,43 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
                 <Textarea rows={3} value={form.recipient_address} onChange={(e) => set('recipient_address', e.target.value)} placeholder={'99 A/4 IHFD Flat, 7th Street\nShankar Nagar, Pammal\nChennai'} data-testid="offer-address" />
               </div>
               <div className={field}>
-                <Label>Position (for the list)</Label>
+                <Label>{type === 'offer' ? 'Position (for the list)' : 'Role / designation'}</Label>
                 <Input value={form.position} onChange={(e) => set('position', e.target.value)} placeholder="Graphic Designer" />
               </div>
+              {usesTemplate && (
+                <>
+                  <div className={field}>
+                    <Label>Joining date</Label>
+                    <Input type="date" value={form.joining_date || ''} onChange={(e) => set('joining_date', e.target.value)} data-testid="letter-joining" />
+                  </div>
+                  <div className={field}>
+                    <Label>{type === 'relieving' ? 'Relieving / last working date' : 'Last working date'}</Label>
+                    <Input type="date" value={form.relieving_date || ''} onChange={(e) => set('relieving_date', e.target.value)} data-testid="letter-relieving" />
+                  </div>
+                </>
+              )}
               <div className={field}>
                 <Label>Letter title</Label>
-                <Input value={form.letter_title} onChange={(e) => set('letter_title', e.target.value.toUpperCase())} placeholder={settings.letter_title || 'JOB OFFER LETTER'} />
+                <Input value={form.letter_title} onChange={(e) => set('letter_title', e.target.value.toUpperCase())} placeholder={type === 'offer' ? (settings.letter_title || LETTER_TITLES.offer) : LETTER_TITLES[type]} />
               </div>
             </div>
 
             <div className={field}>
               <div className="flex items-end justify-between gap-2">
-                <Label>Letter content * <span className={`font-normal text-xs ${textSecondary}`}>— paste from “Dear …” to the last line</span></Label>
+                <Label>Letter content * <span className={`font-normal text-xs ${textSecondary}`}>
+                  {usesTemplate ? '— template filled from name, role and dates; edit freely' : '— paste from “Dear …” to the last line'}
+                </span></Label>
+                {usesTemplate && (
+                  <Button type="button" size="sm" variant="outline" onClick={applyTemplate} data-testid="letter-template-btn">
+                    <Wand2 className="h-3.5 w-3.5 mr-1" /> Use template
+                  </Button>
+                )}
               </div>
               <Textarea
                 rows={16}
                 value={form.body}
                 onChange={(e) => set('body', e.target.value)}
-                placeholder={'Dear Nirmalraj\nWe are pleased to offer you the position of **Graphic Designer at Drawlead,** effective from **10th December 2025**. …\nPosition\n• Job Title: Graphic Designer\n• Department: Creative / Marketing\nSalary & Benefits\n• Monthly Salary: ₹25,000 INR\n…'}
+                placeholder={usesTemplate ? 'Pick an employee above, or click “Use template”' : 'Dear Nirmalraj\nWe are pleased to offer you the position of **Graphic Designer at Drawlead,** effective from **10th December 2025**. …\nPosition\n• Job Title: Graphic Designer\n• Department: Creative / Marketing\nSalary & Benefits\n• Monthly Salary: ₹25,000 INR\n…'}
                 className="font-mono text-xs"
                 data-testid="offer-body"
               />
@@ -350,7 +512,7 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
           <Button variant="ghost" onClick={onClose} disabled={saving}>Cancel</Button>
           <Button onClick={save} disabled={saving} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="offer-save">
             {saving && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            {form.letter_id ? 'Save changes' : 'Create offer letter'}
+            {form.letter_id ? 'Save changes' : `Create ${meta.one}`}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -394,7 +556,14 @@ const OfferLetterViewer = ({ letter, settings, onClose, onEdit, onEmailed }) => 
         )}
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center justify-between gap-2 pr-6">
-            <span>Offer letter · {letter.recipient_name}</span>
+            <span className="flex flex-col">
+              <span>{metaOf(letter).file} · {letter.recipient_name}</span>
+              {letter.ref_no && (
+                <span className="text-xs font-normal text-gray-500 font-mono" data-testid="letter-viewer-ref">
+                  Ref No: {letter.ref_no}{letter.created_at ? ` · Issued ${formatStamp(letter.created_at)}` : ''}
+                </span>
+              )}
+            </span>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={onEdit} disabled={!!busy}><Pencil className="h-4 w-4 mr-1" /> Edit</Button>
               <Button size="sm" variant="outline" onClick={() => setEmailOpen(true)} disabled={!!busy} data-testid="offer-email-btn">
@@ -420,29 +589,45 @@ const OfferLetterViewer = ({ letter, settings, onClose, onEdit, onEmailed }) => 
 
 
 // ------------------------------------------------------------------ email
-const firstNameOf = (name) => {
-  const parts = (name || '').replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').split(/\s+/).filter(Boolean);
-  // "S. Nawsathul Afshana" -> "Nawsathul"; skip initials
-  return parts.find((p) => p.replace(/\./g, '').length > 2) || parts[0] || 'there';
-};
-
 const emailTemplate = (letter, settings) => {
   const company = settings.company_name || 'Drawlead';
   const position = letter.position || 'the role';
   const signer = letter.signer_name || settings.signer_name || '';
   const title = letter.signer_title || settings.signer_title || '';
+  const type = letter.letter_type || 'offer';
+  const ref = letter.ref_no ? ` (Ref No: ${letter.ref_no})` : '';
+  const BODY = {
+    offer: [
+      `We are delighted to offer you the position of ${position} at ${company}. Please find your offer letter${ref} attached to this email.`,
+      '',
+      'Kindly go through the letter and reply to this email to confirm your acceptance. If you have any questions, feel free to reach out to us.',
+      '',
+      'We look forward to welcoming you to the team.',
+    ],
+    experience: [
+      `Please find attached your experience letter${ref} for your tenure as ${position} at ${company}.`,
+      '',
+      'Thank you for your valuable contributions to the team. We wish you all the very best in your future endeavours.',
+    ],
+    relieving: [
+      `Please find attached your relieving letter${ref} confirming that you have been relieved from your duties as ${position} at ${company}.`,
+      '',
+      'Thank you for your contributions during your time with us. We wish you success in all your future endeavours.',
+    ],
+  };
+  const SUBJECT = {
+    offer: `Job Offer Letter – ${letter.position ? `${letter.position} | ` : ''}${company}`,
+    experience: `Experience Letter – ${letter.recipient_name || ''} | ${company}`,
+    relieving: `Relieving Letter – ${letter.recipient_name || ''} | ${company}`,
+  };
   return {
-    subject: `Job Offer Letter – ${letter.position ? `${letter.position} | ` : ''}${company}`,
+    subject: SUBJECT[type] || SUBJECT.offer,
     message: [
       `Dear ${firstNameOf(letter.recipient_name)},`,
       '',
       `Greetings from ${company}!`,
       '',
-      `We are delighted to offer you the position of ${position} at ${company}. Please find your offer letter attached to this email.`,
-      '',
-      'Kindly go through the letter and reply to this email to confirm your acceptance. If you have any questions, feel free to reach out to us.',
-      '',
-      'We look forward to welcoming you to the team.',
+      ...(BODY[type] || BODY.offer),
       '',
       'Regards,',
       signer,
@@ -505,7 +690,7 @@ const OfferLetterEmailDialog = ({ letter, settings, getNodes, onClose, onSent })
     <Dialog open onOpenChange={(o) => !o && !sending && onClose()}>
       <DialogContent className="max-w-[620px] w-[96vw] max-h-[92vh] overflow-y-auto" data-testid="offer-email-dialog">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><Mail className="h-5 w-5 text-[#6366f1]" /> Email offer letter</DialogTitle>
+          <DialogTitle className="flex items-center gap-2"><Mail className="h-5 w-5 text-[#6366f1]" /> Email {metaOf(letter).one}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
           <div>
