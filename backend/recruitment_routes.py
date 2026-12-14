@@ -1325,6 +1325,18 @@ async def get_offer_letter_settings(request: Request):
     return await _offer_settings()
 
 
+@recruitment_router.get("/letterhead")
+async def get_letterhead(request: Request):
+    """Read-only letterhead for documents employees can open themselves (their payslips):
+    address, contacts, logo, signature and colours — any signed-in user."""
+    await get_current_user_from_request(request)
+    s = await _offer_settings()
+    keys = ("company_name", "company_address", "company_email", "company_phone", "signer_name", "signer_title",
+            "signature_image", "fallback_signature_image", "logo_url", "fallback_logo_url",
+            "top_bar_color", "accent_color", "show_watermark")
+    return {k: s.get(k) for k in keys}
+
+
 @recruitment_router.put("/offer-letters/settings")
 async def update_offer_letter_settings(payload: OfferLetterSettingsUpdate, request: Request):
     user = await _require_hr(request)

@@ -3116,14 +3116,15 @@ async def _number_payslips(month: int, year: int) -> None:
 
 @hr_router.post("/admin/payslip/{payslip_id}/code")
 async def ensure_payslip_code(payslip_id: str, request: Request):
-    """Returns the payslip with its Payslip ID (assigned on first use, in creation order for the month)."""
+    """Returns the payslip with its Payslip ID (assigned on first use, in creation order for the month).
+    HR can open any payslip; an employee only their own."""
     from server import get_current_user
     user = await get_current_user(request)
-    if not has_hr_access(user):
-        raise HTTPException(status_code=403, detail="HR Admin access required")
     payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
     if not payslip:
         raise HTTPException(status_code=404, detail="Payslip not found")
+    if not has_hr_access(user) and payslip.get("user_id") != user.user_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
     if not payslip.get("payslip_code"):
         await _number_payslips(payslip.get("month"), payslip.get("year"))
         payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})

@@ -19,7 +19,7 @@ const useLetterhead = () => {
   const [s, setS] = useState(settingsCache);
   useEffect(() => {
     if (settingsCache) return;
-    api.get('/recruitment/offer-letters/settings')
+    api.get('/recruitment/letterhead')
       .then((r) => { settingsCache = r.data; setS(r.data); })
       .catch(() => setS({ company_name: 'Drawlead' }));
   }, []);
@@ -41,6 +41,7 @@ export default function PayslipViewDialog({
   payslip, employee = {}, onClose, onChanged,
   getStatusColor, getStatusLabel,
   onDelete, onRegenerate, onSendToCeo, onCeoDecision,
+  readOnly = false,        // employee view (My Profile): view, print and download only
 }) {
   const settings = useLetterhead();
   const [ps, setPs] = useState(payslip);
@@ -88,7 +89,7 @@ export default function PayslipViewDialog({
   if (!ps) return null;
   const p = view;
   const status = ps.status;
-  const locked = ['paid', 'partially_paid'].includes(status);
+  const locked = readOnly || ['paid', 'partially_paid'].includes(status);
 
   const startEdit = () => setEdit(formFromPayslip(ps, employee));
   const saveEdit = async () => {
@@ -136,9 +137,9 @@ export default function PayslipViewDialog({
           <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
             <CreditCard className="h-5 w-5 text-[#32b46f]" />
             Payslip — {MONTHS[(p.month || 1) - 1]} {p.year}
-            {getStatusColor && <Badge className={getStatusColor(status)}>{getStatusLabel ? getStatusLabel(status) : status}</Badge>}
+            {!readOnly && getStatusColor && <Badge className={getStatusColor(status)}>{getStatusLabel ? getStatusLabel(status) : status}</Badge>}
             {ps.payslip_code && <span className="font-mono text-xs px-2 py-0.5 rounded bg-[#32b46f]/10 text-[#1f7a4a] dark:text-[#5fd394]" data-testid="payslip-code">{ps.payslip_code}</span>}
-            {ps.last_emailed_at && (
+            {!readOnly && ps.last_emailed_at && (
               <span className="text-xs font-normal text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
                 <Mail className="h-3.5 w-3.5" /> Emailed to {ps.last_emailed_to}
               </span>
@@ -168,7 +169,7 @@ export default function PayslipViewDialog({
         <DialogFooter className="mt-2 flex-wrap gap-2 sm:justify-start">
           <Button variant="outline" onClick={close} className="sm:mr-auto">Close</Button>
 
-          {status === 'draft' && (
+          {!readOnly && status === 'draft' && (
             <>
               {onDelete && (
                 <Button onClick={() => onDelete(ps)} variant="ghost" className="text-red-500 hover:bg-red-500/10" data-testid="view-modal-delete-btn">
@@ -187,12 +188,12 @@ export default function PayslipViewDialog({
               <Edit className="h-4 w-4 mr-2" /> Edit details
             </Button>
           )}
-          {status === 'draft' && onSendToCeo && (
+          {!readOnly && status === 'draft' && onSendToCeo && (
             <Button onClick={() => onSendToCeo(ps)} variant="outline" className="border-[#6366f1] text-[#6366f1]" data-testid="view-modal-send-ceo-btn">
               <Send className="h-4 w-4 mr-2" /> Send to CEO Review
             </Button>
           )}
-          {status === 'ceo_review' && onCeoDecision && (
+          {!readOnly && status === 'ceo_review' && onCeoDecision && (
             <Button onClick={() => onCeoDecision(ps)} className="bg-emerald-600 hover:bg-emerald-700 text-white" data-testid="view-modal-ceo-approve-btn">
               <CheckCircle2 className="h-4 w-4 mr-2" /> CEO Approve / Reject
             </Button>
@@ -201,9 +202,11 @@ export default function PayslipViewDialog({
           <Button variant="outline" onClick={print} disabled={!ready}>
             <Printer className="h-4 w-4 mr-2" /> Print
           </Button>
-          <Button variant="outline" onClick={() => setEmailOpen(true)} disabled={!ready} data-testid="payslip-email-btn">
-            <Mail className="h-4 w-4 mr-2" /> Email
-          </Button>
+          {!readOnly && (
+            <Button variant="outline" onClick={() => setEmailOpen(true)} disabled={!ready} data-testid="payslip-email-btn">
+              <Mail className="h-4 w-4 mr-2" /> Email
+            </Button>
+          )}
           <Button onClick={download} disabled={!ready} className="bg-[#32b46f] hover:bg-[#2a9a5f] text-white" data-testid="payslip-view-download">
             {busy === 'pdf' ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
             {busy === 'pdf' ? 'Preparing…' : 'Download PDF'}

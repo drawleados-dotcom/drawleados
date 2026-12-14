@@ -9,11 +9,17 @@ import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
 import { 
   User, Mail, Phone, Building, Calendar, Clock, Shield, 
-  Key, Eye, EyeOff, CheckCircle, AlertCircle, Lock, Send
+  Key, Eye, EyeOff, CheckCircle, AlertCircle, Lock, Send, CreditCard, Download, Loader2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import axios from 'axios';
 import TwoFactorSettings from '../components/TwoFactorSettings';
+import PayslipViewDialog from '../components/hr/PayslipViewDialog';
+import { payslipFigures, fmtSalaryDate, money } from '../components/hr/payslipPdf';
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+// Employees see a payslip once it is approved (never drafts or ones under review).
+const RELEASED = ['generated', 'paid', 'partially_paid', 'acknowledged', 'pending_finance'];
 
 const API = process.env.REACT_APP_BACKEND_URL;
 
@@ -22,7 +28,9 @@ export default function ProfilePage() {
   const { isDark } = useTheme();
   const [profile, setProfile] = useState(null);
   const [attendanceSummary, setAttendanceSummary] = useState({});
-  const [activeTab, setActiveTab] = useState('details');
+  const [activeTab, setActiveTab] = useState(() => (new URLSearchParams(window.location.search).get('tab') === 'payslips' ? 'payslips' : 'details'));
+  const [payslips, setPayslips] = useState(null);      // null = not loaded yet
+  const [viewingPayslip, setViewingPayslip] = useState(null);
   
   // Password change state
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -142,9 +150,17 @@ export default function ProfilePage() {
     return colors[role] || 'bg-gray-500/20 text-gray-400';
   };
 
+  useEffect(() => {
+    if (activeTab !== 'payslips' || payslips) return;
+    axios.get(`${API}/api/hr/payslips`, { headers })
+      .then((res) => setPayslips((res.data || []).filter((p) => RELEASED.includes(p.status))))
+      .catch(() => { setPayslips([]); toast.error('Could not load your payslips'); });
+  }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const tabs = [
     { id: 'details', label: 'My Details', icon: User },
     { id: 'attendance', label: 'Attendance Summary', icon: Clock },
+    { id: 'payslips', label: 'Payslips', icon: CreditCard },
     { id: 'security', label: 'Security', icon: Shield },
   ];
 
@@ -312,6 +328,63 @@ export default function ProfilePage() {
               </div>
             </CardContent>
           </Card>
+        )}
+
+        {activeTab === 'payslips' && (
+          <Card className={`${bgCard} border ${borderColor}`} data-testid="profile-payslips">
+            <CardHeader>
+              <CardTitle className={textPrimary}>My Payslips</CardTitle>
+              <p className={`text-sm ${textSecondary}`}>View and download your approved payslips.</p>
+            </CardHeader>
+            <CardContent>
+              {payslips === null ? (
+                <div className={`py-10 text-center ${textSecondary}`}><Loader2 className="h-5 w-5 animate-spin inline mr-2" />Loading…</div>
+              ) : payslips.length === 0 ? (
+                <div className={`py-10 text-center ${textSecondary}`}>
+                  <CreditCard className="h-10 w-10 mx-auto mb-2 opacity-40" />
+                  No payslips yet. They appear here once HR releases them.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className={`text-xs uppercase ${textSecondary} border-b ${borderColor}`}>
+                        <th className="px-3 py-2 text-left font-medium">Month</th>
+                        <th className="px-3 py-2 text-left font-medium">Payslip ID</th>
+                        <th className="px-3 py-2 text-left font-medium">Salary date</th>
+                        <th className="px-3 py-2 text-right font-medium">Net pay</th>
+                        <th className="px-3 py-2 text-right font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payslips.map((p) => (
+                        <tr key={p.payslip_id} className={`border-b ${borderColor} last:border-0`}>
+                          <td className={`px-3 py-3 font-medium ${textPrimary}`}>{MONTH_NAMES[(p.month || 1) - 1]} {p.year}</td>
+                          <td className={`px-3 py-3 font-mono text-xs ${textSecondary}`}>{p.payslip_code || '—'}</td>
+                          <td className={`px-3 py-3 ${textSecondary}`}>{fmtSalaryDate(p.salary_date)}</td>
+                          <td className="px-3 py-3 text-right font-semibold text-[#10b981]">₹{money(payslipFigures(p).net)}</td>
+                          <td className="px-3 py-3 text-right">
+                            <Button size="sm" variant="outline" onClick={() => setViewingPayslip(p)} data-testid={`profile-payslip-view-${p.payslip_id}`}>
+                              <Download className="h-4 w-4 mr-1" /> View / Download
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+        {viewingPayslip && (
+          <PayslipViewDialog
+            readOnly
+            payslip={viewingPayslip}
+            employee={{ name: user?.name, email: user?.email, department: profile?.department, employee_id: profile?.employee_id, designation: profile?.designation }}
+            onClose={() => setViewingPayslip(null)}
+            onChanged={(u) => setPayslips((list) => (list || []).map((x) => (x.payslip_id === u.payslip_id ? u : x)))}
+          />
         )}
 
         {activeTab === 'security' && (

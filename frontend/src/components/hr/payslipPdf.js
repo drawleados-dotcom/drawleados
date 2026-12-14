@@ -161,10 +161,9 @@ const formatStamp = (d) => d.toLocaleString('en-GB', { day: '2-digit', month: 's
 export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => {
   const p = payslip || {};
   const f = payslipFigures(p);
-  const [fonts, logo, logoGray, sig] = await Promise.all([
+  const [fonts, logo, sig] = await Promise.all([
     loadFonts(),
     loadImage(settings.logo_url || settings.fallback_logo_url),
-    loadImage(settings.logo_url || settings.fallback_logo_url, { gray: true }),
     loadImage(settings.signature_image || settings.fallback_signature_image, { trim: true }),
   ]);
   const accent = /^#[0-9a-f]{6}$/i.test(settings.accent_color || '') ? settings.accent_color : '#32b46f';
@@ -216,13 +215,6 @@ export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => 
   } else {
     font('bold', 22, TEXT);
     pdf.text(settings.company_name || 'Drawlead', L, 64);
-  }
-  if (settings.show_watermark !== false && (logoGray || logo)) {
-    const wmImg = logoGray || logo;
-    opacity(0.05);
-    const wm = fitBox(wmImg, 0, 300, 360, 108);
-    pdf.addImage(wmImg.data, 'PNG', (PAGE_W - wm.w) / 2, wm.y, wm.w, wm.h, 'logo-wm', 'FAST');
-    opacity(1);
   }
   // Address wraps into a right-aligned block that stays clear of the logo and the title.
   let hy = 38;
@@ -379,11 +371,14 @@ export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => 
   font('normal', 8.6, '#333333');
   pdf.text('This is a system-generated payslip and does not require a company seal.', rx + 14, sy + 84.5);
 
-  // ---------- draft mark ----------
-  if (!isFinalPayslip(p)) {
-    opacity(0.05);
-    font('bold', 110, '#000000');
-    pdf.text('DRAFT', PAGE_W / 2 - 190, 420, { angle: 14 });
+  // ---------- watermark: faint diagonal DRAWLEAD across the body ----------
+  if (settings.show_watermark !== false) {
+    opacity(0.045);
+    font('bold', 104, '#000000');
+    const wmText = (settings.company_name || 'Drawlead').toUpperCase();
+    const ww = pdf.getTextWidth(wmText);
+    const ang = (14 * Math.PI) / 180;
+    pdf.text(wmText, PAGE_W / 2 - (ww / 2) * Math.cos(ang), 338 + (ww / 2) * Math.sin(ang), { angle: 14 });
     opacity(1);
   }
 
