@@ -7,9 +7,9 @@ import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import { toast } from 'sonner';
 import {
-  Plus, Search, Download, Printer, Eye, Pencil, Trash2, Settings, Loader2, FileSignature, UserCheck, Users, X,
+  Plus, Search, Download, Printer, Eye, Pencil, Trash2, Settings, Loader2, FileSignature, UserCheck, Users, X, Mail, Send,
 } from 'lucide-react';
-import OfferLetterDocument, { downloadLetterPdf, printLetter, formatLetterDate, ensureLetterFont } from './OfferLetterDocument';
+import OfferLetterDocument, { downloadLetterPdf, letterPdfBase64, printLetter, formatLetterDate, ensureLetterFont } from './OfferLetterDocument';
 
 // Recruitment > Offer Letters. Backend: recruitment_routes.py /recruitment/offer-letters*.
 
@@ -126,6 +126,11 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
                   <td className={`px-4 py-3 ${textPrimary} font-medium`}>
                     <button type="button" className="hover:underline text-left" onClick={() => setViewing(l)}>{l.recipient_name}</button>
                     {l.recipient_email && <div className={`text-xs ${textSecondary} font-normal`}>{l.recipient_email}</div>}
+                    {l.last_emailed_at && (
+                      <div className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400 flex items-center gap-1 mt-0.5" title={`Sent to ${l.last_emailed_to || ''}`}>
+                        <Mail className="h-3 w-3" /> Emailed {new Date(l.last_emailed_at.endsWith?.('Z') || /[+-]\d\d:\d\d$/.test(l.last_emailed_at) ? l.last_emailed_at : `${l.last_emailed_at}Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}
+                      </div>
+                    )}
                   </td>
                   <td className={`px-4 py-3 ${textSecondary}`}>{l.position || '—'}</td>
                   <td className={`px-4 py-3 ${textSecondary}`}>{formatLetterDate(l.letter_date)}</td>
@@ -137,6 +142,7 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-1">
                       <Button size="sm" variant="ghost" title="View / download" onClick={() => setViewing(l)}><Eye className="h-4 w-4" /></Button>
+                      <Button size="sm" variant="ghost" title="Send by email" onClick={() => setViewing({ ...l, _openEmail: true })} data-testid={`offer-email-row-${l.letter_id}`}><Mail className="h-4 w-4" /></Button>
                       <Button size="sm" variant="ghost" title="Edit" onClick={() => setEditing({ ...EMPTY, ...l })}><Pencil className="h-4 w-4" /></Button>
                       <Button size="sm" variant="ghost" title="Delete" className="text-red-500" onClick={() => remove(l)}><Trash2 className="h-4 w-4" /></Button>
                     </div>
@@ -159,6 +165,7 @@ const OfferLettersPanel = ({ bgCard, bgSecondary, textPrimary, textSecondary, bo
       )}
       {viewing && settings && (
         <OfferLetterViewer letter={viewing} settings={settings} onClose={() => setViewing(null)}
+          onEmailed={(updated) => { load(); setViewing(updated); }}
           onEdit={() => { setEditing({ ...EMPTY, ...viewing }); setViewing(null); }} />
       )}
       {showSettings && settings && (
@@ -352,9 +359,10 @@ const OfferLetterEditor = ({ initial, settings, onClose, onSaved, textPrimary, t
 };
 
 // ------------------------------------------------------------------ viewer
-const OfferLetterViewer = ({ letter, settings, onClose, onEdit }) => {
+const OfferLetterViewer = ({ letter, settings, onClose, onEdit, onEmailed }) => {
   const docRef = useRef(null);
   const [busy, setBusy] = useState(null);
+  const [emailOpen, setEmailOpen] = useState(!!letter._openEmail);
   const run = async (kind) => {
     const nodes = docRef.current?.pageNodes() || [];
     if (!nodes.length) return;
@@ -376,11 +384,22 @@ const OfferLetterViewer = ({ letter, settings, onClose, onEdit }) => {
   return (
     <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
       <DialogContent className="max-w-[860px] w-[96vw] max-h-[94vh] overflow-y-auto" data-testid="offer-viewer">
+        {emailOpen && (
+          <OfferLetterEmailDialog
+            letter={letter} settings={settings}
+            getNodes={() => docRef.current?.pageNodes() || []}
+            onClose={() => setEmailOpen(false)}
+            onSent={(updated) => { setEmailOpen(false); onEmailed?.(updated); }}
+          />
+        )}
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <span>Offer letter · {letter.recipient_name}</span>
             <div className="flex gap-2">
               <Button size="sm" variant="outline" onClick={onEdit} disabled={!!busy}><Pencil className="h-4 w-4 mr-1" /> Edit</Button>
+              <Button size="sm" variant="outline" onClick={() => setEmailOpen(true)} disabled={!!busy} data-testid="offer-email-btn">
+                <Mail className="h-4 w-4 mr-1" /> Send email
+              </Button>
               <Button size="sm" variant="outline" onClick={() => run('print')} disabled={!!busy}>
                 {busy === 'print' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Printer className="h-4 w-4 mr-1" />} Print
               </Button>
@@ -394,6 +413,137 @@ const OfferLetterViewer = ({ letter, settings, onClose, onEdit }) => {
         <div className="rounded-lg bg-gray-200 dark:bg-[#09090b] p-4 flex justify-center overflow-x-auto">
           <OfferLetterDocument ref={docRef} letter={letter} settings={settings} scale={0.95} gap={20} />
         </div>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+
+// ------------------------------------------------------------------ email
+const firstNameOf = (name) => {
+  const parts = (name || '').replace(/^(mr|mrs|ms|miss|dr)\.?\s+/i, '').split(/\s+/).filter(Boolean);
+  // "S. Nawsathul Afshana" -> "Nawsathul"; skip initials
+  return parts.find((p) => p.replace(/\./g, '').length > 2) || parts[0] || 'there';
+};
+
+const emailTemplate = (letter, settings) => {
+  const company = settings.company_name || 'Drawlead';
+  const position = letter.position || 'the role';
+  const signer = letter.signer_name || settings.signer_name || '';
+  const title = letter.signer_title || settings.signer_title || '';
+  return {
+    subject: `Job Offer Letter – ${letter.position ? `${letter.position} | ` : ''}${company}`,
+    message: [
+      `Dear ${firstNameOf(letter.recipient_name)},`,
+      '',
+      `Greetings from ${company}!`,
+      '',
+      `We are delighted to offer you the position of ${position} at ${company}. Please find your offer letter attached to this email.`,
+      '',
+      'Kindly go through the letter and reply to this email to confirm your acceptance. If you have any questions, feel free to reach out to us.',
+      '',
+      'We look forward to welcoming you to the team.',
+      '',
+      'Regards,',
+      signer,
+      title,
+      company,
+    ].filter((line, i, arr) => !(line === '' && arr[i - 1] === '') && line !== undefined).join('\n').replace(/\n+$/, ''),
+  };
+};
+
+const OfferLetterEmailDialog = ({ letter, settings, getNodes, onClose, onSent }) => {
+  const tpl = useMemo(() => emailTemplate(letter, settings), [letter, settings]);
+  const [to, setTo] = useState(letter.recipient_email || '');
+  const [cc, setCc] = useState('');
+  const [subject, setSubject] = useState(tpl.subject);
+  const [message, setMessage] = useState(tpl.message);
+  const [sending, setSending] = useState(false);
+  const [lookingUp, setLookingUp] = useState(!letter.recipient_email);
+
+  // No email saved on the letter: fetch it from the person's onboarding / employee record.
+  useEffect(() => {
+    if (letter.recipient_email) return undefined;
+    let alive = true;
+    (async () => {
+      try {
+        const { data } = await api.get('/recruitment/offer-letters/recipients');
+        const list = Array.isArray(data) ? data : (data?.recipients || []);
+        const name = (letter.recipient_name || '').trim().toLowerCase();
+        const hit = list.find((r) => letter.source_id && r.id === letter.source_id)
+          || list.find((r) => (r.name || '').trim().toLowerCase() === name);
+        if (alive && hit?.email) setTo((cur) => cur || hit.email);
+      } catch { /* ignore — user can type it */ } finally {
+        if (alive) setLookingUp(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [letter]);
+
+  const send = async () => {
+    if (!to.trim()) { toast.error('Enter the recipient’s email address'); return; }
+    if (!subject.trim() || !message.trim()) { toast.error('Subject and message are required'); return; }
+    const nodes = getNodes();
+    if (!nodes.length) { toast.error('The letter preview is not ready yet'); return; }
+    setSending(true);
+    try {
+      const pdf = await letterPdfBase64(nodes);
+      const { data } = await api.post(`/recruitment/offer-letters/${letter.letter_id}/email`, {
+        to, cc, subject, message, pdf_base64: pdf, file_name: fileNameFor(letter),
+      });
+      toast.success(`Offer letter emailed to ${to}`);
+      onSent(data);
+    } catch (e) {
+      console.error(e);
+      toast.error(e?.response?.data?.detail || 'Could not send the email');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !sending && onClose()}>
+      <DialogContent className="max-w-[620px] w-[96vw] max-h-[92vh] overflow-y-auto" data-testid="offer-email-dialog">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Mail className="h-5 w-5 text-[#6366f1]" /> Email offer letter</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div>
+            <Label>To</Label>
+            <div className="relative">
+              <Input value={to} onChange={(e) => setTo(e.target.value)} placeholder="candidate@email.com" data-testid="offer-email-to" />
+              {lookingUp && <Loader2 className="h-4 w-4 animate-spin absolute right-3 top-3 text-gray-400" />}
+            </div>
+            {!lookingUp && !to && <p className="text-xs text-amber-600 mt-1">No email found for {letter.recipient_name} — please type it.</p>}
+          </div>
+          <div>
+            <Label>CC <span className="text-xs font-normal text-gray-500">(optional, comma separated)</span></Label>
+            <Input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="hr@drawlead.com" />
+          </div>
+          <div>
+            <Label>Subject</Label>
+            <Input value={subject} onChange={(e) => setSubject(e.target.value)} data-testid="offer-email-subject" />
+          </div>
+          <div>
+            <Label>Message</Label>
+            <Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={13} className="text-sm" data-testid="offer-email-message" />
+          </div>
+          <div className="flex items-center gap-2 rounded-lg border border-gray-200 dark:border-[#27272a] px-3 py-2 text-sm">
+            <FileSignature className="h-4 w-4 text-red-500 shrink-0" />
+            <span className="truncate">{fileNameFor(letter)}</span>
+            <span className="ml-auto text-xs text-gray-500 shrink-0">PDF · attached automatically</span>
+          </div>
+          {letter.last_emailed_at && (
+            <p className="text-xs text-gray-500">Last sent to {letter.last_emailed_to}.</p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={sending}>Cancel</Button>
+          <Button onClick={send} disabled={sending || lookingUp} className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" data-testid="offer-email-send">
+            {sending ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+            {sending ? 'Sending…' : 'Send email'}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

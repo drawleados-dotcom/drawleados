@@ -1403,3 +1403,108 @@ async def delete_offer_letter(letter_id: str, request: Request):
         "is_deleted": True, "deleted_by": user["user_id"], "deleted_at": datetime.now(timezone.utc),
     }})
     return {"message": "Offer letter deleted"}
+
+
+# ---- email an offer letter (PDF attached) ----
+
+class OfferLetterEmailPayload(BaseModel):
+    to: str
+    cc: Optional[str] = ""
+    subject: str
+    message: str
+    pdf_base64: str
+    file_name: Optional[str] = "Offer Letter.pdf"
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _email_list(raw: str) -> List[str]:
+    out = [e.strip() for e in re.split(r"[,;\s]+", raw or "") if e.strip()]
+    bad = [e for e in out if not _EMAIL_RE.match(e)]
+    if bad:
+        raise HTTPException(status_code=400, detail=f"Invalid email address: {', '.join(bad)}")
+    return out
+
+
+@recruitment_router.post("/offer-letters/{letter_id}/email")
+async def email_offer_letter(letter_id: str, payload: OfferLetterEmailPayload, request: Request):
+    """Email the offer letter to the candidate with the PDF (rendered in the browser) attached."""
+    import asyncio
+    import base64
+    import os
+    from html import escape
+
+    user = await _require_hr(request)
+    letter = await _offer_or_404(letter_id)
+    to = _email_list(payload.to)
+    cc = _email_list(payload.cc or "")
+    if not to:
+        raise HTTPException(status_code=400, detail="Enter the recipient's email address")
+    if not payload.subject.strip() or not payload.message.strip():
+        raise HTTPException(status_code=400, detail="Subject and message are required")
+    pdf_b64 = (payload.pdf_base64 or "").split(",", 1)[-1].strip()
+    try:
+        pdf_bytes = base64.b64decode(pdf_b64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="The PDF attachment is not valid")
+    if not pdf_bytes.startswith(b"%PDF") or len(pdf_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="The PDF attachment is not valid")
+
+    try:
+        import resend
+    except ImportError:
+        raise HTTPException(status_code=503, detail="Email service is not installed on the server")
+    api_key = os.environ.get("RESEND_API_KEY", "")
+    if not api_key or api_key == "re_your_api_key_here":
+        raise HTTPException(status_code=503, detail="Email service is not configured (RESEND_API_KEY)")
+    resend.api_key = api_key
+
+    settings = await _offer_settings()
+    company = settings.get("company_name") or "Drawlead"
+    accent = settings.get("accent_color") or "#32b46f"
+    sender = os.environ.get("SENDER_EMAIL", "onboarding@resend.dev")
+    from_addr = sender if "<" in sender else f"{company} <{sender}>"
+    reply_to = letter.get("signer_email") or settings.get("signer_email") or user.get("email")
+
+    body_html = "<br>".join(escape(line) for line in payload.message.strip().splitlines())
+    html = f"""<div style="background:#f4f5f7;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
+  <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb">
+    <div style="height:6px;background:{escape(accent)}"></div>
+    <div style="padding:28px 28px 8px;color:#1f2937;font-size:15px;line-height:1.6">{body_html}</div>
+    <div style="margin:16px 28px 28px;padding:12px 14px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;font-size:13px;color:#4b5563">
+      &#128206; Attached: <strong>{escape(payload.file_name or 'Offer Letter.pdf')}</strong>
+    </div>
+  </div>
+  <div style="max-width:600px;margin:10px auto 0;text-align:center;font-size:11px;color:#9ca3af">{escape(company)}</div>
+</div>"""
+
+    file_name = re.sub(r'[\\/:*?"<>|]+', " ", payload.file_name or "Offer Letter.pdf").strip() or "Offer Letter.pdf"
+    if not file_name.lower().endswith(".pdf"):
+        file_name += ".pdf"
+    params = {
+        "from": from_addr,
+        "to": to,
+        "subject": payload.subject.strip(),
+        "html": html,
+        "text": payload.message.strip(),
+        "attachments": [{"filename": file_name, "content": pdf_b64}],
+    }
+    if cc:
+        params["cc"] = cc
+    if reply_to:
+        params["reply_to"] = reply_to
+    try:
+        result = await asyncio.to_thread(resend.Emails.send, params)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Email could not be sent: {e}")
+
+    now = datetime.now(timezone.utc)
+    entry = {"to": to, "cc": cc, "subject": payload.subject.strip(), "sent_at": now,
+             "sent_by": user["user_id"], "sent_by_name": user.get("name", ""),
+             "email_id": (result or {}).get("id") if isinstance(result, dict) else None}
+    await db.offer_letters.update_one({"letter_id": letter_id}, {
+        "$set": {"last_emailed_at": now, "last_emailed_to": ", ".join(to)},
+        "$push": {"email_log": entry},
+    })
+    return await _offer_or_404(letter_id)

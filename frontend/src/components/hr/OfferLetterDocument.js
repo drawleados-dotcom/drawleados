@@ -397,7 +397,8 @@ const waitForImages = (root) => Promise.all(
   Array.from(root.querySelectorAll('img')).map((img) => (img.complete ? null : new Promise((r) => { img.onload = r; img.onerror = r; }))),
 );
 
-export const downloadLetterPdf = async (nodes, fileName) => {
+/** Renders the letter pages to a jsPDF document (same output as Download PDF). */
+export const buildLetterPdf = async (nodes) => {
   if (document.fonts?.ready) await document.fonts.ready;
   // Capture full-size copies of the pages (the preview is zoomed out and
   // sits in a scrolling dialog), in a temporary host behind the app.
@@ -415,10 +416,21 @@ export const downloadLetterPdf = async (nodes, fileName) => {
       if (i > 0) pdf.addPage();
       pdf.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
     }
-    pdf.save(fileName);
+    return pdf;
   } finally {
     host.remove();
   }
+};
+
+export const downloadLetterPdf = async (nodes, fileName) => {
+  const pdf = await buildLetterPdf(nodes);
+  pdf.save(fileName);
+};
+
+/** The PDF as a base64 string (no data: prefix), for email attachments. */
+export const letterPdfBase64 = async (nodes) => {
+  const pdf = await buildLetterPdf(nodes);
+  return pdf.output('datauristring').split(',')[1];
 };
 
 export const printLetter = (nodes, title) => {
