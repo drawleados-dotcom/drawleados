@@ -1427,41 +1427,16 @@ function SalaryPayslipView({
     if (filterMonth !== 'all' && p.month !== parseInt(filterMonth, 10)) return false;
     return true;
   });
-  const totalMonthsPaid = allPayslips.filter((p) => p.status === 'paid').length;
-  // Total Salary Paid = only what's been actually paid via Cashbook expense —
-  // uses the running `amount_paid` so a partially-paid payslip only
-  // contributes the portion genuinely disbursed so far.
-  const totalSalaryPaid = allPayslips.reduce((s, p) => {
-    if (p.status === 'paid') return s + Number(p.amount_paid ?? p.net_salary ?? 0);
-    if (p.status === 'partially_paid') return s + Number(p.amount_paid || 0);
-    return s;
-  }, 0);
-  // Total Salary = sum of every created payslip regardless of status.
-  const totalSalary = allPayslips.reduce((s, p) => s + Number(p.net_salary || 0), 0);
   const fmtINR = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 
   const renderSummaryAndTable = () => (
     <>
+      {/* Only the payslip count — salary totals are intentionally not shown here. */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className={`p-4 rounded-xl border ${borderColor} ${bgCard}`}>
+        <div className={`p-4 rounded-xl border ${borderColor} ${bgCard}`} data-testid="summary-payslip-count">
           <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-1`}>Payslips Created</p>
           <p className={`text-2xl font-bold ${textPrimary}`}>{allPayslips.length}</p>
           <p className={`text-[10px] ${textSecondary}`}>total entries</p>
-        </div>
-        <div className={`p-4 rounded-xl border ${borderColor} ${bgCard}`} data-testid="summary-total-salary">
-          <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-1`}>Total Salary</p>
-          <p className={`text-2xl font-bold ${textPrimary}`}>{fmtINR(totalSalary)}</p>
-          <p className={`text-[10px] ${textSecondary}`}>sum of all payslips</p>
-        </div>
-        <div className={`p-4 rounded-xl border ${borderColor} ${bgCard}`} data-testid="summary-total-months">
-          <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-1`}>Months Paid</p>
-          <p className={`text-2xl font-bold ${textPrimary}`}>{totalMonthsPaid}</p>
-          <p className={`text-[10px] ${textSecondary}`}>via cashbook expense</p>
-        </div>
-        <div className={`p-4 rounded-xl border ${borderColor} ${bgCard}`} data-testid="summary-total-paid">
-          <p className={`text-xs uppercase tracking-wide ${textSecondary} mb-1`}>Total Salary Paid</p>
-          <p className="text-2xl font-bold text-emerald-400">{fmtINR(totalSalaryPaid)}</p>
-          <p className={`text-[10px] ${textSecondary}`}>only expense-recorded</p>
         </div>
       </div>
       <Card className={`${bgCard} border ${borderColor}`} data-testid="payslip-list-card">
