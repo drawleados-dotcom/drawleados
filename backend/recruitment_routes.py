@@ -1201,3 +1201,205 @@ async def get_team_members(request: Request):
         {"is_active": {"$ne": False}, "status": {"$ne": "inactive"}}, {"_id": 0, "user_id": 1, "name": 1}
     ).sort("name", 1).to_list(500)
     return users
+
+
+# ============== OFFER LETTERS ==============
+# HR writes offer letters for employees / approved hires: recipient name,
+# address and date, a pasted body ("Dear …" to the last line), and the
+# letterhead + signature from Offer Letter Settings. The PDF itself is
+# rendered in the browser so it matches the on-screen preview exactly.
+
+OFFER_SETTINGS_DEFAULTS = {
+    "company_address": "No. 624, 3rd Floor, C2, Khivraj Building,\nAnna Salai, Chennai - 600 006",
+    "company_email": "Official@drawlead.com",
+    "signer_name": "Vinoth Kumar Babu",
+    "signer_title": "FOUNDER & CEO",
+    "signer_email": "vinoth@drawlead.com",
+    "regards_label": "Regards,",
+    "signature_image": "",      # empty -> falls back to the invoice signature in Company Profile
+    "logo_url": "",             # empty -> Company Profile logo
+    "letter_title": "JOB OFFER LETTER",
+    "top_bar_color": "#201504",
+    "accent_color": "#32b46f",
+    "show_watermark": True,
+}
+_OFFER_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+_OFFER_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class OfferLetterSettingsUpdate(BaseModel):
+    company_address: Optional[str] = None
+    company_email: Optional[str] = None
+    signer_name: Optional[str] = None
+    signer_title: Optional[str] = None
+    signer_email: Optional[str] = None
+    regards_label: Optional[str] = None
+    signature_image: Optional[str] = None
+    logo_url: Optional[str] = None
+    letter_title: Optional[str] = None
+    top_bar_color: Optional[str] = None
+    accent_color: Optional[str] = None
+    show_watermark: Optional[bool] = None
+
+
+class OfferLetterPayload(BaseModel):
+    recipient_name: str
+    recipient_address: str = ""
+    recipient_email: str = ""
+    position: str = ""
+    letter_date: str                 # YYYY-MM-DD
+    letter_title: str = ""
+    body: str
+    signer_name: str = ""
+    signer_title: str = ""
+    signer_email: str = ""
+    source: str = "manual"           # employee | onboarding | manual
+    source_id: str = ""
+
+
+async def _offer_settings() -> dict:
+    doc = await db.offer_letter_settings.find_one({"_id": "default"}) or {}
+    doc.pop("_id", None)
+    out = {**OFFER_SETTINGS_DEFAULTS, **doc}
+    profile = await db.company_profile.find_one({}, {"_id": 0, "logo_url": 1, "invoice_signature_image": 1, "company_name": 1}) or {}
+    out["fallback_logo_url"] = profile.get("logo_url") or ""
+    out["fallback_signature_image"] = profile.get("invoice_signature_image") or ""
+    out["company_name"] = profile.get("company_name") or "Drawlead"
+    return out
+
+
+@recruitment_router.get("/offer-letters/settings")
+async def get_offer_letter_settings(request: Request):
+    await _require_hr(request)
+    return await _offer_settings()
+
+
+@recruitment_router.put("/offer-letters/settings")
+async def update_offer_letter_settings(payload: OfferLetterSettingsUpdate, request: Request):
+    user = await _require_hr(request)
+    data = payload.model_dump(exclude_unset=True)
+    for key in ("top_bar_color", "accent_color"):
+        if key in data and data[key] is not None and not _OFFER_COLOR.match(data[key]):
+            raise HTTPException(status_code=400, detail=f"{key.replace('_', ' ').capitalize()} must be a hex colour like #34b36f")
+    for key in ("signature_image", "logo_url"):
+        if data.get(key) and len(data[key]) > 3_000_000:
+            raise HTTPException(status_code=400, detail="Image is too large — keep it under 2 MB")
+    data = {k: (v.strip() if isinstance(v, str) and k not in ("signature_image", "logo_url") else v) for k, v in data.items() if v is not None}
+    data["updated_at"] = datetime.now(timezone.utc)
+    data["updated_by"] = user["user_id"]
+    await db.offer_letter_settings.update_one({"_id": "default"}, {"$set": data}, upsert=True)
+    return await _offer_settings()
+
+
+@recruitment_router.get("/offer-letters/recipients")
+async def offer_letter_recipients(request: Request):
+    """Everyone a letter can be addressed to: approved onboarding hires (not
+    yet employees) and active employees, with whatever address we have."""
+    await _require_hr(request)
+    out = []
+    subs = await db.onboarding_submissions.find(
+        {"is_deleted": {"$ne": True}, "approval_status": "approved"},
+        {"_id": 0, "submission_id": 1, "name": 1, "email": 1, "designation": 1, "answers": 1, "employee_user_id": 1, "submitted_at": 1},
+    ).sort("submitted_at", -1).to_list(1000)
+    linked = set()
+    for s in subs:
+        values = _onboarding_values(s)
+        if s.get("employee_user_id"):
+            linked.add(s["employee_user_id"])
+        out.append({
+            "source": "onboarding", "id": s["submission_id"], "name": s.get("name", ""), "email": s.get("email", ""),
+            "designation": s.get("designation", ""),
+            "address": values.get("current_address") or values.get("permanent_address") or "",
+        })
+    users = await db.users.find(
+        {"status": {"$ne": "inactive"}},
+        {"_id": 0, "user_id": 1, "name": 1, "email": 1, "designation": 1},
+    ).sort("name", 1).to_list(1000)
+    profiles = {
+        p["user_id"]: p for p in await db.employee_profiles.find(
+            {"user_id": {"$in": [u["user_id"] for u in users]}},
+            {"_id": 0, "user_id": 1, "address": 1, "permanent_address": 1},
+        ).to_list(1000)
+    }
+    for u in users:
+        p = profiles.get(u["user_id"], {})
+        out.append({
+            "source": "employee", "id": u["user_id"], "name": u.get("name", ""), "email": u.get("email", ""),
+            "designation": u.get("designation", ""), "address": p.get("address") or p.get("permanent_address") or "",
+            "has_onboarding": u["user_id"] in linked,
+        })
+    return out
+
+
+def _clean_offer(payload: OfferLetterPayload) -> dict:
+    name = payload.recipient_name.strip()
+    body = payload.body.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter the recipient's name")
+    if not body:
+        raise HTTPException(status_code=400, detail="Paste the letter content")
+    if len(body) > 30000:
+        raise HTTPException(status_code=400, detail="Letter content is too long")
+    if not _OFFER_DATE.match(payload.letter_date or ""):
+        raise HTTPException(status_code=400, detail="Pick the letter date")
+    return {
+        "recipient_name": name[:200],
+        "recipient_address": payload.recipient_address.strip()[:1000],
+        "recipient_email": payload.recipient_email.strip()[:200],
+        "position": payload.position.strip()[:200],
+        "letter_date": payload.letter_date,
+        "letter_title": payload.letter_title.strip()[:120],
+        "body": body,
+        "signer_name": payload.signer_name.strip()[:200],
+        "signer_title": payload.signer_title.strip()[:200],
+        "signer_email": payload.signer_email.strip()[:200],
+        "source": payload.source if payload.source in ("employee", "onboarding", "manual") else "manual",
+        "source_id": payload.source_id.strip()[:100],
+    }
+
+
+async def _offer_or_404(letter_id: str) -> dict:
+    doc = await db.offer_letters.find_one({"letter_id": letter_id, "is_deleted": {"$ne": True}}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Offer letter not found")
+    return doc
+
+
+@recruitment_router.get("/offer-letters")
+async def list_offer_letters(request: Request):
+    await _require_hr(request)
+    return await db.offer_letters.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+
+
+@recruitment_router.post("/offer-letters")
+async def create_offer_letter(payload: OfferLetterPayload, request: Request):
+    user = await _require_hr(request)
+    now = datetime.now(timezone.utc)
+    doc = {
+        "letter_id": f"ofl_{uuid.uuid4().hex[:12]}",
+        **_clean_offer(payload),
+        "created_by": user["user_id"], "created_by_name": user.get("name", ""),
+        "created_at": now, "updated_at": now, "is_deleted": False,
+    }
+    await db.offer_letters.insert_one(doc)
+    return await _offer_or_404(doc["letter_id"])
+
+
+@recruitment_router.put("/offer-letters/{letter_id}")
+async def update_offer_letter(letter_id: str, payload: OfferLetterPayload, request: Request):
+    user = await _require_hr(request)
+    await _offer_or_404(letter_id)
+    await db.offer_letters.update_one({"letter_id": letter_id}, {"$set": {
+        **_clean_offer(payload), "updated_at": datetime.now(timezone.utc), "updated_by": user["user_id"],
+    }})
+    return await _offer_or_404(letter_id)
+
+
+@recruitment_router.delete("/offer-letters/{letter_id}")
+async def delete_offer_letter(letter_id: str, request: Request):
+    user = await _require_hr(request)
+    await _offer_or_404(letter_id)
+    await db.offer_letters.update_one({"letter_id": letter_id}, {"$set": {
+        "is_deleted": True, "deleted_by": user["user_id"], "deleted_at": datetime.now(timezone.utc),
+    }})
+    return {"message": "Offer letter deleted"}

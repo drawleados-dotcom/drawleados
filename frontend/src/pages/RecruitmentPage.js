@@ -14,9 +14,10 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { toast } from 'sonner';
 import {
   ArrowLeft, Kanban, List, Plus, ExternalLink, Trash2, Pencil, Settings,
-  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2, UserCheck,
+  Loader2, ArrowUp, ArrowDown, X, Briefcase, Clock, LayoutList, FileText, Link2, UserCheck, FileSignature,
 } from 'lucide-react';
 import OnboardingPanel from '../components/hr/OnboardingPanel';
+import OfferLettersPanel from '../components/hr/OfferLettersPanel';
 import ApplicationFormBuilder, { applyUrl } from '../components/hr/ApplicationFormBuilder';
 import OpeningDetailsDialog, { applicantsFor } from '../components/hr/OpeningDetailsDialog';
 
@@ -25,6 +26,7 @@ const TABS = [
   { key: 'pipeline', label: 'Pipeline', icon: Kanban },
   { key: 'openings', label: 'Opening Positions', icon: LayoutList },
   { key: 'onboarding', label: 'Onboarding', icon: UserCheck },
+  { key: 'offer_letters', label: 'Offer Letters', icon: FileSignature },
 ];
 
 const STAGE_COLORS = [
@@ -565,6 +567,9 @@ const RecruitmentPage = () => {
         {/* ============== ONBOARDING ============== */}
         {activeTab === 'onboarding' && (
           <OnboardingPanel bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
+        )}
+        {activeTab === 'offer_letters' && (
+          <OfferLettersPanel bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
         )}
 
         {/* ============== CANDIDATE MODAL ============== */}
