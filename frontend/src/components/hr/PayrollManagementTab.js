@@ -11,7 +11,7 @@ import {
   Users, Search, Plus, Eye, Trash2, CreditCard, Edit,
   Send, CheckCircle, Clock, FileText, Download, RefreshCw,
   ChevronRight, ChevronLeft, User, Calendar, Settings, Timer,
-  Wallet, Banknote, Scale
+  Wallet, Banknote, Scale, EyeOff
 } from 'lucide-react';
 import { toast } from 'sonner';
 import axios from 'axios';
@@ -91,6 +91,14 @@ export default function PayrollManagementTab({
   // Monthly Payroll tab — payslip viewer state (separate from the nested
   // EmployeePayrollDetail viewer so this works at the top level).
   const [monthlyViewPayslip, setMonthlyViewPayslip] = useState(null);
+  // Employee list: salaries are masked (******) until revealed per row / all.
+  const [revealedSalaries, setRevealedSalaries] = useState(() => new Set());
+  const [showAllSalaries, setShowAllSalaries] = useState(false);
+  const toggleSalary = (id) => setRevealedSalaries((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
 
   // Payroll Settings state
   const [payrollSettings, setPayrollSettings] = useState({
@@ -388,54 +396,89 @@ export default function PayrollManagementTab({
             />
           </div>
 
-          {/* Employees Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredEmployees.map((emp) => {
-              const payslip = getEmployeePayslip(emp.user_id);
-              return (
-                <Card 
-                  key={emp.user_id} 
-                  className={`${bgCard} border ${borderColor} cursor-pointer hover:border-[#6366f1] transition-colors`}
-                  onClick={() => handleSelectEmployee(emp)}
-                >
-                  <CardContent className="p-4">
-                    <div className="flex items-start justify-between mb-3">
-                      <div className="flex items-center gap-3">
-                        <div className="h-12 w-12 rounded-full bg-gradient-to-br from-[#6366f1] to-[#8b5cf6] flex items-center justify-center text-white font-bold text-lg">
-                          {emp.name?.charAt(0).toUpperCase()}
+          {/* Employees List — salary masked until revealed */}
+          <div className={`rounded-xl border ${borderColor} ${bgCard} overflow-x-auto`} data-testid="payroll-employee-list">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className={`text-xs uppercase tracking-wide ${textSecondary} border-b ${borderColor}`}>
+                  <th className="px-4 py-3 text-left font-medium">Employee</th>
+                  <th className="px-4 py-3 text-left font-medium">Designation</th>
+                  <th className="px-4 py-3 text-left font-medium">
+                    <span className="inline-flex items-center gap-1.5">
+                      Current Salary
+                      <button
+                        type="button"
+                        onClick={() => { setShowAllSalaries((v) => !v); setRevealedSalaries(new Set()); }}
+                        className="p-0.5 rounded hover:bg-[#6366f1]/10"
+                        title={showAllSalaries ? 'Hide all salaries' : 'Show all salaries'}
+                        data-testid="payroll-salary-toggle-all"
+                      >
+                        {showAllSalaries ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                    </span>
+                  </th>
+                  <th className="px-4 py-3 text-left font-medium">{months[payslipMonth - 1]} Payslip</th>
+                  <th className="px-4 py-3" />
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEmployees.length === 0 && (
+                  <tr><td colSpan={5} className={`px-4 py-8 text-center ${textSecondary}`}>No employees match your search.</td></tr>
+                )}
+                {filteredEmployees.map((emp) => {
+                  const payslip = getEmployeePayslip(emp.user_id);
+                  const hasSalary = emp.current_salary > 0;
+                  const shown = showAllSalaries ? !revealedSalaries.has(emp.user_id) : revealedSalaries.has(emp.user_id);
+                  return (
+                    <tr
+                      key={emp.user_id}
+                      className={`border-b ${borderColor} last:border-0 cursor-pointer hover:bg-[#6366f1]/5 transition-colors`}
+                      onClick={() => handleSelectEmployee(emp)}
+                      data-testid={`payroll-employee-row-${emp.user_id}`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="h-9 w-9 rounded-full bg-gradient-to-br from-[#6366f1] to-[#8b5cf6] flex items-center justify-center text-white font-semibold shrink-0">
+                            {emp.name?.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <p className={`font-medium ${textPrimary} truncate`}>{emp.name}</p>
+                            {emp.email && <p className={`text-xs ${textSecondary} truncate`}>{emp.email}</p>}
+                          </div>
                         </div>
-                        <div>
-                          <p className={`font-semibold ${textPrimary}`}>{emp.name}</p>
-                          <p className={`text-sm ${textSecondary}`}>{emp.designation || 'No designation'}</p>
-                        </div>
-                      </div>
-                      <ChevronRight className={`h-5 w-5 ${textSecondary}`} />
-                    </div>
-                    
-                    <div className="space-y-2">
-                      <div className="flex justify-between text-sm">
-                        <span className={textSecondary}>Current Salary</span>
-                        <span className={`font-semibold ${emp.current_salary > 0 ? 'text-[#10b981]' : textSecondary}`}>
-                          {emp.current_salary > 0 ? `₹${emp.current_salary.toLocaleString()}` : 'Not Set'}
-                        </span>
-                      </div>
-                      
-                      {payslip ? (
-                        <div className="flex items-center justify-between">
-                          <span className={`text-xs ${textSecondary}`}>{months[payslipMonth - 1]} Payslip</span>
-                          <Badge className={getStatusColor(payslip.status)}>{getStatusLabel(payslip.status)}</Badge>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between">
-                          <span className={`text-xs ${textSecondary}`}>No payslip</span>
-                          <Badge className="bg-gray-500/20 text-gray-400">Not Created</Badge>
-                        </div>
-                      )}
-                    </div>
-                  </CardContent>
-                </Card>
-              );
-            })}
+                      </td>
+                      <td className={`px-4 py-3 ${textSecondary}`}>{emp.designation || 'No designation'}</td>
+                      <td className="px-4 py-3">
+                        {hasSalary ? (
+                          <span className="inline-flex items-center gap-2">
+                            <span className={`font-semibold tabular-nums ${shown ? 'text-[#10b981]' : textPrimary}`}>
+                              {shown ? `₹${emp.current_salary.toLocaleString('en-IN')}` : '******'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); toggleSalary(emp.user_id); }}
+                              className={`p-1 rounded hover:bg-[#6366f1]/10 ${textSecondary}`}
+                              title={shown ? 'Hide salary' : 'Show salary'}
+                              data-testid={`payroll-salary-eye-${emp.user_id}`}
+                            >
+                              {shown ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                            </button>
+                          </span>
+                        ) : (
+                          <span className={textSecondary}>Not Set</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
+                        {payslip
+                          ? <Badge className={getStatusColor(payslip.status)}>{getStatusLabel(payslip.status)}</Badge>
+                          : <Badge className="bg-gray-500/20 text-gray-400">Not Created</Badge>}
+                      </td>
+                      <td className="px-4 py-3 text-right"><ChevronRight className={`h-4 w-4 ${textSecondary} inline`} /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
