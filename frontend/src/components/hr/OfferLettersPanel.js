@@ -40,7 +40,48 @@ const firstNameOf = (name) => {
   return parts.find((p) => p.replace(/\./g, '').length > 2) || parts[0] || 'there';
 };
 
+export const PRESET_ROLES = [
+  'Content Head', 'Content Writer', 'Operations Head', 'Operations Executive', 'Project Manager',
+  'Graphic Designer', 'UI/UX Designer', 'Video Editor', 'Software Developer', 'Full Stack Developer',
+  'Digital Marketing Executive', 'Social Media Manager', 'SEO Executive', 'Marketing Intern',
+  'Sales Executive', 'Business Development Executive', 'HR Executive', 'HR Manager',
+  'Accountant', 'Customer Support Executive', 'Admin Executive', 'Intern',
+];
+
 const ROLE_DUTIES = [
+  [/content|copy ?writ|writer|blog|script/i, [
+    'Planning the content strategy and editorial calendar across channels',
+    'Writing, editing and proofreading content for web, social media, ads and campaigns',
+    'Ensuring brand voice, accuracy and quality across all published content',
+    'Coordinating with design, marketing and client teams on content deliverables',
+    'Tracking content performance and improving reach and engagement',
+  ]],
+  [/operation|\bops\b/i, [
+    'Overseeing day-to-day operations and ensuring smooth workflow across teams',
+    'Defining and improving processes, SOPs and quality standards',
+    'Coordinating project timelines, resources and deliverables with team leads',
+    'Monitoring performance metrics and preparing operational reports',
+    'Handling vendor, client and internal escalations',
+  ]],
+  [/project|delivery|scrum|program/i, [
+    'Planning project scope, timelines and resources',
+    'Coordinating with clients and internal teams to deliver projects on time',
+    'Tracking progress, risks and budgets, and reporting status',
+    'Ensuring quality and client satisfaction on every deliverable',
+  ]],
+  [/support|customer|service|success/i, [
+    'Responding to customer queries over phone, email and chat',
+    'Resolving issues and escalating them to the right teams',
+    'Maintaining customer records and support tickets',
+    'Collecting feedback to improve customer experience',
+  ]],
+  [/admin|office|front desk|reception/i, [
+    'Managing day-to-day office administration and records',
+    'Coordinating meetings, travel, vendors and office supplies',
+    'Supporting HR and accounts with documentation',
+    'Ensuring the office runs smoothly and efficiently',
+  ]],
+
   [/design|graphic|creative|ui|ux|video|motion|illustrat/i, [
     'Creating graphics for social media, advertisements, branding and print materials',
     'Designing posters, banners, marketing creatives and digital assets',
@@ -78,15 +119,21 @@ const ROLE_DUTIES = [
     'Preparing financial reports for management',
   ]],
 ];
-const dutiesFor = (role) => (ROLE_DUTIES.find(([re]) => re.test(role || '')) || [null, [
-  'Carrying out the responsibilities assigned for the role with diligence',
-  'Coordinating with team members to deliver work on time',
-  'Maintaining quality standards and following company processes',
-  'Contributing ideas and supporting team initiatives',
-]])[1];
+const dutiesFor = (role) => {
+  const base = (ROLE_DUTIES.find(([re]) => re.test(role || '')) || [null, [
+    'Carrying out the responsibilities assigned for the role with diligence',
+    'Coordinating with team members to deliver work on time',
+    'Maintaining quality standards and following company processes',
+    'Contributing ideas and supporting team initiatives',
+  ]])[1];
+  // Senior roles also lead a team.
+  return /\b(head|lead|manager|director|chief|vp)\b/i.test(role || '')
+    ? [...base, 'Leading, mentoring and reviewing the work of the team', 'Setting team goals and reporting progress to management']
+    : base;
+};
 
 /** Ready-made letter content for experience / relieving letters. */
-export const letterTemplate = (type, form, company = 'Drawlead') => {
+export const letterTemplate = (type, form, company = 'Drawlead', location = '') => {
   const name = form.recipient_name?.trim() || '[Employee name]';
   const first = form.recipient_name?.trim() ? firstNameOf(form.recipient_name) : '[Name]';
   const role = form.position?.trim() || '[Designation]';
@@ -100,6 +147,33 @@ export const letterTemplate = (type, form, company = 'Drawlead') => {
       ...dutiesFor(role).map((d) => `• ${d}`),
       `${first} has been sincere, hardworking and dependable, and has always conducted with professionalism and integrity. ${first} was a valuable member of our team.`,
       `We wish ${first} all the very best in future endeavours.`,
+    ].join('\n');
+  }
+  if (type === 'offer') {
+    return [
+      `Dear ${first}`,
+      `We are pleased to offer you the position of **${role} at ${company}**, effective from **${join}**. Your skills and experience align well with our team's goals, and we look forward to your contribution to our organization.`,
+      'Position',
+      `• Job Title: ${role}`,
+      ...(location ? [`• Work Location: ${location}`] : []),
+      'Salary & Benefits',
+      '• Monthly Salary: ₹[amount] INR',
+      '• Salary Disbursement: On or before the 10th of every month.',
+      '• Probation Period: 3 months from the date of joining.',
+      '• A performance evaluation will be conducted after probation to confirm your position and review salary accordingly.',
+      'Roles & Responsibilities',
+      ...dutiesFor(role).map((d) => `• ${d}`),
+      '• **Deliver work on time with high-quality output.**',
+      'Confidentiality & Code of Conduct',
+      `As a valued member of ${company}, you are required to:`,
+      '• Maintain strict confidentiality of all company information, client data, strategies and proprietary materials.',
+      '• Not share or distribute any internal information or resources without written approval from the management.',
+      '• Follow all company policies, professional ethics and quality standards.',
+      '• Any breach of confidentiality or misconduct may lead to disciplinary action or termination.',
+      'Employment Terms',
+      '• This offer is based on the information provided by you. Any misrepresentation may result in withdrawal of the offer or termination.',
+      '• During probation, your performance, discipline, teamwork and output will be monitored.',
+      '• After confirmation, you may be assigned additional responsibilities based on business needs.',
     ].join('\n');
   }
   if (type === 'relieving') {
@@ -283,35 +357,88 @@ const OfferLettersPanel = ({ letterType = 'offer', bgCard, bgSecondary, textPrim
   );
 };
 
+// ------------------------------------------------------------------ designation picker
+const RolePicker = ({ value, options, onChange, bgSecondary, borderColor, textSecondary }) => {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value || '');
+  useEffect(() => { setDraft(value || ''); }, [value]);
+  const q = draft.trim().toLowerCase();
+  const list = options.filter((o) => !q || o.toLowerCase().includes(q) || o === value).slice(0, 60);
+  const commit = (role) => { setOpen(false); setDraft(role); if (role !== value) onChange(role); };
+  return (
+    <div className="relative">
+      <Input
+        value={draft}
+        onChange={(e) => { setDraft(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => { setOpen(false); if (draft !== value) onChange(draft); }, 150)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(draft); } if (e.key === 'Escape') setOpen(false); }}
+        placeholder="Choose or type a designation"
+        data-testid="letter-designation"
+      />
+      {open && list.length > 0 && (
+        <div className={`absolute z-50 mt-1 w-full max-h-64 overflow-y-auto rounded-md border ${borderColor} ${bgSecondary} bg-white dark:bg-[#18181b] shadow-lg`}>
+          {list.map((o) => (
+            <button
+              key={o}
+              type="button"
+              onMouseDown={(e) => { e.preventDefault(); commit(o); }}
+              className={`w-full text-left px-3 py-1.5 text-sm hover:bg-[#6366f1]/10 ${o === value ? 'bg-[#6366f1]/10 font-medium' : ''}`}
+            >
+              {o}
+            </button>
+          ))}
+          <div className={`px-3 py-1.5 text-[11px] ${textSecondary} border-t ${borderColor}`}>Type any other designation and press Enter</div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 // ------------------------------------------------------------------ editor
 const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, textPrimary, textSecondary, borderColor, bgSecondary }) => {
   const type = initial.letter_type || letterType || 'offer';
   const meta = TYPE_META[type] || TYPE_META.offer;
   const company = settings.company_name || 'Drawlead';
-  const usesTemplate = type !== 'offer';
-  const [form, setForm] = useState(() => (
-    usesTemplate && !initial.letter_id && !initial.body ? { ...initial, body: letterTemplate(type, initial, settings.company_name || 'Drawlead') } : initial
-  ));
-  // Last auto-generated body: while the text is untouched it follows the selected person / dates.
-  const autoBody = useRef(usesTemplate && !initial.letter_id && !initial.body ? letterTemplate(type, initial, settings.company_name || 'Drawlead') : null);
+  const location = (settings.company_address || '').replace(/\s*\n\s*/g, ' ').trim();
+  const tpl = (f) => letterTemplate(type, f, company, location);
+  const fresh = !initial.letter_id && !initial.body;
+  const [form, setForm] = useState(() => (fresh ? { ...initial, body: tpl(initial) } : initial));
+  // Last auto-generated body: while the text is untouched it follows the selected person / role / dates.
+  const autoBody = useRef(fresh ? tpl(initial) : null);
+  const [roleNotice, setRoleNotice] = useState('');   // role changed but the text was edited by hand
   const [recipients, setRecipients] = useState([]);
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerOpen, setPickerOpen] = useState(!initial.letter_id);
   const [saving, setSaving] = useState(false);
   const set = (k, v) => setForm((f) => {
     const next = { ...f, [k]: v };
-    if (usesTemplate && k !== 'body' && ['recipient_name', 'position', 'joining_date', 'relieving_date'].includes(k) && f.body === autoBody.current) {
-      next.body = letterTemplate(type, next, company);
-      autoBody.current = next.body;
+    if (k !== 'body' && ['recipient_name', 'position', 'joining_date', 'relieving_date'].includes(k)) {
+      if (f.body === autoBody.current || !f.body.trim()) {
+        next.body = tpl(next);
+        autoBody.current = next.body;
+      }
     }
     return next;
   });
-  const applyTemplate = () => {
-    if (form.body.trim() && form.body !== autoBody.current && !window.confirm('Replace the current text with the template?')) return;
-    const body = letterTemplate(type, form, company);
+  /** Designation chosen: the letter text follows the role (asks first if the text was edited by hand). */
+  const setRole = (role) => {
+    const edited = form.body.trim() && form.body !== autoBody.current;
+    set('position', role);
+    setRoleNotice(edited && role.trim() ? role : '');
+  };
+  const applyTemplate = (force) => {
+    if (!force && form.body.trim() && form.body !== autoBody.current && !window.confirm('Replace the current text with the template?')) return;
+    const body = tpl(form);
     autoBody.current = body;
     setForm((f) => ({ ...f, body }));
+    setRoleNotice('');
   };
+  const roleOptions = useMemo(() => {
+    const seen = new Set();
+    return [...PRESET_ROLES, ...recipients.map((r) => (r.designation || '').trim())]
+      .filter((r) => r && !seen.has(r.toLowerCase()) && seen.add(r.toLowerCase()));
+  }, [recipients]);
 
   useEffect(() => {
     api.get('/recruitment/offer-letters/recipients', { params: { type } }).then((r) => setRecipients(r.data || [])).catch(() => {});
@@ -335,8 +462,8 @@ const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, te
         position: r.designation || f.position, source: r.source, source_id: r.id,
         joining_date: r.joining_date || f.joining_date, relieving_date: r.relieving_date || f.relieving_date,
       };
-      if (usesTemplate && (!f.body.trim() || f.body === autoBody.current)) {
-        next.body = letterTemplate(type, next, company);
+      if (!f.body.trim() || f.body === autoBody.current) {
+        next.body = tpl(next);
         autoBody.current = next.body;
       }
       return next;
@@ -434,6 +561,10 @@ const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, te
                 <Input value={form.recipient_name} onChange={(e) => set('recipient_name', e.target.value)} placeholder="Nirmalraj M" data-testid="offer-name" />
               </div>
               <div className={field}>
+                <Label>Designation</Label>
+                <RolePicker value={form.position} options={roleOptions} onChange={setRole} bgSecondary={bgSecondary} borderColor={borderColor} textSecondary={textSecondary} />
+              </div>
+              <div className={field}>
                 <Label>Date *</Label>
                 <Input type="date" value={form.letter_date} onChange={(e) => set('letter_date', e.target.value)} data-testid="offer-date" />
               </div>
@@ -442,15 +573,11 @@ const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, te
                 <Textarea rows={3} value={form.recipient_address} onChange={(e) => set('recipient_address', e.target.value)} placeholder={'99 A/4 IHFD Flat, 7th Street\nShankar Nagar, Pammal\nChennai'} data-testid="offer-address" />
               </div>
               <div className={field}>
-                <Label>{type === 'offer' ? 'Position (for the list)' : 'Role / designation'}</Label>
-                <Input value={form.position} onChange={(e) => set('position', e.target.value)} placeholder="Graphic Designer" />
+                <Label>{type === 'offer' ? 'Joining date (effective from)' : 'Joining date'}</Label>
+                <Input type="date" value={form.joining_date || ''} onChange={(e) => set('joining_date', e.target.value)} data-testid="letter-joining" />
               </div>
-              {usesTemplate && (
+              {type !== 'offer' && (
                 <>
-                  <div className={field}>
-                    <Label>Joining date</Label>
-                    <Input type="date" value={form.joining_date || ''} onChange={(e) => set('joining_date', e.target.value)} data-testid="letter-joining" />
-                  </div>
                   <div className={field}>
                     <Label>{type === 'relieving' ? 'Relieving / last working date' : 'Last working date'}</Label>
                     <Input type="date" value={form.relieving_date || ''} onChange={(e) => set('relieving_date', e.target.value)} data-testid="letter-relieving" />
@@ -466,19 +593,24 @@ const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, te
             <div className={field}>
               <div className="flex items-end justify-between gap-2">
                 <Label>Letter content * <span className={`font-normal text-xs ${textSecondary}`}>
-                  {usesTemplate ? '— template filled from name, role and dates; edit freely' : '— paste from “Dear …” to the last line'}
+                  — template follows the name, designation and dates; edit freely or paste your own
                 </span></Label>
-                {usesTemplate && (
-                  <Button type="button" size="sm" variant="outline" onClick={applyTemplate} data-testid="letter-template-btn">
-                    <Wand2 className="h-3.5 w-3.5 mr-1" /> Use template
-                  </Button>
-                )}
+                <Button type="button" size="sm" variant="outline" onClick={() => applyTemplate(false)} data-testid="letter-template-btn">
+                  <Wand2 className="h-3.5 w-3.5 mr-1" /> Use template
+                </Button>
               </div>
+              {roleNotice && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-500/10 dark:border-amber-500/40 px-3 py-2 text-xs text-amber-800 dark:text-amber-300" data-testid="role-notice">
+                  <span>Designation changed to <strong>{roleNotice}</strong>. Your edited text was kept.</span>
+                  <button type="button" className="ml-auto font-semibold underline" onClick={() => applyTemplate(true)}>Update the letter for {roleNotice}</button>
+                  <button type="button" className="opacity-70" onClick={() => setRoleNotice('')}>Keep my text</button>
+                </div>
+              )}
               <Textarea
                 rows={16}
                 value={form.body}
                 onChange={(e) => set('body', e.target.value)}
-                placeholder={usesTemplate ? 'Pick an employee above, or click “Use template”' : 'Dear Nirmalraj\nWe are pleased to offer you the position of **Graphic Designer at Drawlead,** effective from **10th December 2025**. …\nPosition\n• Job Title: Graphic Designer\n• Department: Creative / Marketing\nSalary & Benefits\n• Monthly Salary: ₹25,000 INR\n…'}
+                placeholder={type !== 'offer' ? 'Pick an employee above, or click “Use template”' : 'Dear Nirmalraj\nWe are pleased to offer you the position of **Graphic Designer at Drawlead,** effective from **10th December 2025**. …\nPosition\n• Job Title: Graphic Designer\n• Department: Creative / Marketing\nSalary & Benefits\n• Monthly Salary: ₹25,000 INR\n…'}
                 className="font-mono text-xs"
                 data-testid="offer-body"
               />

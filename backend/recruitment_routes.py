@@ -1274,15 +1274,19 @@ def _type_filter(letter_type: str) -> dict:
     return {"letter_type": letter_type}
 
 
+_REF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O, 1/I lookalikes
+_SERIAL_REF = re.compile(r"^DL-[A-Z]{3}-\d{4}-\d{4}$")    # old sequential format, replaced on read
+
+
 async def _next_ref_no(letter_type: str, when: Optional[datetime] = None) -> str:
-    """Unique, sequential reference number per letter type and year: DL-EXP-2026-0007."""
-    from pymongo import ReturnDocument
-    year = (when or datetime.now(timezone.utc)).year
+    """Unique random reference number, e.g. DL-OFR-K7M3-Q9XA (not guessable or sequential)."""
     code = LETTER_TYPES[_letter_type(letter_type)]
-    counter = await db.letter_counters.find_one_and_update(
-        {"_id": f"{code}-{year}"}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
-    )
-    return f"DL-{code}-{year}-{int(counter['seq']):04d}"
+    for _ in range(20):
+        raw = "".join(secrets.choice(_REF_ALPHABET) for _ in range(8))
+        ref = f"DL-{code}-{raw[:4]}-{raw[4:]}"
+        if not await db.offer_letters.find_one({"ref_no": ref}, {"_id": 1}):
+            return ref
+    raise HTTPException(status_code=500, detail="Could not generate a unique reference number")
 
 
 def _ymd(value) -> str:
@@ -1422,9 +1426,9 @@ async def _offer_or_404(letter_id: str) -> dict:
     doc = await db.offer_letters.find_one({"letter_id": letter_id, "is_deleted": {"$ne": True}}, {"_id": 0})
     if not doc:
         raise HTTPException(status_code=404, detail="Letter not found")
-    if not doc.get("ref_no"):
+    if not doc.get("ref_no") or _SERIAL_REF.match(doc["ref_no"]):
         doc["ref_no"] = await _next_ref_no(doc.get("letter_type") or "offer", doc.get("created_at"))
-        await db.offer_letters.update_one({"letter_id": letter_id, "ref_no": {"$exists": False}}, {"$set": {"ref_no": doc["ref_no"]}})
+        await db.offer_letters.update_one({"letter_id": letter_id}, {"$set": {"ref_no": doc["ref_no"]}})
     return doc
 
 
@@ -1433,10 +1437,13 @@ async def list_offer_letters(request: Request, type: str = "offer"):
     await _require_hr(request)
     query = {"is_deleted": {"$ne": True}, **_type_filter(_letter_type(type))}
     # Letters created before reference numbers existed get one now, oldest first.
-    missing = await db.offer_letters.find({**query, "ref_no": {"$exists": False}}, {"_id": 0, "letter_id": 1, "letter_type": 1, "created_at": 1}).sort("created_at", 1).to_list(1000)
+    missing = await db.offer_letters.find(
+        {**query, "$and": [{"$or": [{"ref_no": {"$exists": False}}, {"ref_no": {"$regex": _SERIAL_REF.pattern}}]}]},
+        {"_id": 0, "letter_id": 1, "letter_type": 1, "created_at": 1},
+    ).to_list(1000)
     for m in missing:
         ref = await _next_ref_no(m.get("letter_type") or "offer", m.get("created_at"))
-        await db.offer_letters.update_one({"letter_id": m["letter_id"], "ref_no": {"$exists": False}}, {"$set": {"ref_no": ref}})
+        await db.offer_letters.update_one({"letter_id": m["letter_id"]}, {"$set": {"ref_no": ref}})
     return await db.offer_letters.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
 
 
