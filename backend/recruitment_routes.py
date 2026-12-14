@@ -1258,6 +1258,7 @@ class OfferLetterPayload(BaseModel):
     letter_type: str = "offer"       # offer | experience | relieving
     joining_date: str = ""           # YYYY-MM-DD (experience / relieving)
     relieving_date: str = ""         # YYYY-MM-DD (experience / relieving)
+    show_candidate_sign: bool = True  # offer letters: "Accepted by" block for the candidate
 
 
 LETTER_TYPES = {"offer": "OFR", "experience": "EXP", "relieving": "REL"}
@@ -1413,6 +1414,7 @@ def _clean_offer(payload: OfferLetterPayload) -> dict:
         "letter_type": _letter_type(payload.letter_type),
         "joining_date": payload.joining_date if _OFFER_DATE.match(payload.joining_date or "") else "",
         "relieving_date": payload.relieving_date if _OFFER_DATE.match(payload.relieving_date or "") else "",
+        "show_candidate_sign": bool(payload.show_candidate_sign),
     }
 
 

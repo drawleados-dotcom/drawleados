@@ -226,6 +226,30 @@ const useTrimmedImage = (src) => {
 
 const SignatureBlock = ({ letter, settings }) => {
   const sig = useTrimmedImage(settings.signature_image || settings.fallback_signature_image);
+  const showCandidate = (letter.letter_type || 'offer') === 'offer' && letter.show_candidate_sign !== false;
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      <CompanySignature letter={letter} settings={settings} sig={sig} />
+      {showCandidate && <CandidateSignature letter={letter} />}
+    </div>
+  );
+};
+
+/** Right-hand acceptance block on offer letters: the candidate signs above the line. */
+const CandidateSignature = ({ letter }) => (
+  <div data-ol-candidate style={{ fontFamily: FONT, color: TEXT, paddingTop: 16, width: 250 }}>
+    <div style={{ fontSize: 12.3, fontWeight: 600, lineHeight: '15px' }}>Accepted by,</div>
+    <div style={{ height: 94, display: 'flex', alignItems: 'flex-end', paddingBottom: 6 }}>
+      <span style={{ fontSize: 10.5, color: '#9a9a9a', letterSpacing: 0.3 }}>Candidate signature</span>
+    </div>
+    <div style={{ width: 200, borderTop: '2.5px solid #000' }} />
+    <div style={{ fontSize: 16.4, fontWeight: 600, lineHeight: '20px', marginTop: 5, color: '#000' }}>{letter.recipient_name || 'Candidate name'}</div>
+    {letter.position && <div style={{ fontSize: 14.4, lineHeight: '17px', color: '#000' }}>{letter.position}</div>}
+    <div style={{ fontSize: 13, lineHeight: '19.5px', color: '#555', marginTop: 2 }}>Date: ____________________</div>
+  </div>
+);
+
+const CompanySignature = ({ letter, settings, sig }) => {
   return (
     <div style={{ fontFamily: FONT, color: TEXT, paddingTop: 16, paddingLeft: 2 }}>
       <div style={{ fontSize: 12.3, fontWeight: 600, lineHeight: '15px' }}>{settings.regards_label || 'Regards,'}</div>

@@ -117,7 +117,7 @@ export const letterTemplate = (type, form, company = 'Drawlead') => {
 const EMPTY = {
   recipient_name: '', recipient_address: '', recipient_email: '', position: '', letter_date: todayISO(),
   letter_title: '', body: '', signer_name: '', signer_title: '', signer_email: '', source: 'manual', source_id: '',
-  letter_type: 'offer', joining_date: '', relieving_date: '',
+  letter_type: 'offer', joining_date: '', relieving_date: '', show_candidate_sign: true,
 };
 
 const FORMAT_TIPS = [
@@ -498,6 +498,23 @@ const OfferLetterEditor = ({ initial, letterType, settings, onClose, onSaved, te
                 Signature image: {settings.signature_image || settings.fallback_signature_image ? 'from Letter settings' : 'none — upload one in Letter settings'}
               </p>
             </div>
+            {type === 'offer' && (
+              <label className={`flex items-start gap-3 rounded-lg border ${borderColor} p-3 cursor-pointer`}>
+                <input
+                  type="checkbox"
+                  className="mt-1 h-4 w-4 accent-[#6366f1]"
+                  checked={form.show_candidate_sign !== false}
+                  onChange={(e) => set('show_candidate_sign', e.target.checked)}
+                  data-testid="offer-candidate-sign"
+                />
+                <span>
+                  <span className={`block text-sm font-medium ${textPrimary}`}>Candidate acceptance (signature block)</span>
+                  <span className={`block text-xs ${textSecondary}`}>
+                    Adds “Accepted by” on the right of the last page — signature line, {form.recipient_name || 'candidate name'}{form.position ? `, ${form.position}` : ''} and date.
+                  </span>
+                </span>
+              </label>
+            )}
           </div>
 
           {/* live preview */}
