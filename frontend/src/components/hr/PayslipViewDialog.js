@@ -131,7 +131,7 @@ export default function PayslipViewDialog({
   const close = () => !busy && !saving && onClose();
   return (
     <Dialog open onOpenChange={(o) => !o && close()}>
-      <DialogContent className="max-w-[980px] w-[96vw] max-h-[96vh] overflow-y-auto" data-testid="payslip-view-modal">
+      <DialogContent className="max-w-[1120px] w-[96vw] max-h-[96vh] overflow-y-auto" data-testid="payslip-view-modal">
         <DialogHeader>
           <DialogTitle className="flex flex-wrap items-center gap-2 pr-6">
             <CreditCard className="h-5 w-5 text-[#32b46f]" />
@@ -155,7 +155,7 @@ export default function PayslipViewDialog({
               title="Payslip PDF"
               src={`${pdfUrl}#toolbar=0&navpanes=0&view=FitH`}
               className="w-full rounded bg-white"
-              style={{ height: 'min(78vh, 1180px)', border: 0 }}
+              style={{ aspectRatio: '297 / 214', maxHeight: '76vh', border: 0 }}
               data-testid="payslip-pdf-preview"
             />
           ) : (

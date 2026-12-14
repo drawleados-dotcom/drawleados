@@ -1,22 +1,23 @@
 import jsPDF from 'jspdf';
 
 /**
- * Drawlead payslip PDF — drawn with real text and vector shapes (not a
- * screenshot), on the same letterhead as the offer letters: dark top bar,
- * logo + address, faint logo watermark, green rounded bottom band, Montserrat.
+ * Drawlead payslip PDF — A4 landscape, drawn with real text and vector shapes
+ * (not a screenshot), on the offer-letter letterhead: top bar, logo + address,
+ * faint watermark, green rounded bottom band, Montserrat. The body is black &
+ * white; colour is used only in the letterhead and the footer band.
  * The View Payslip dialog shows this exact PDF, so preview = download = email.
- *
- * Geometry mirrors OfferLetterDocument.js (px at 96 dpi x 0.75 = pt).
  */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const PAGE_W = 595.28;
-const L = 59.25;                 // 79px left margin (offer letter)
-const R = PAGE_W - L;            // symmetric right edge for tables
+const PAGE_W = 841.89;           // A4 landscape
+const PAGE_H = 595.28;
+const L = 42;
+const R = PAGE_W - L;
 const CW = R - L;
-const HEAD_R = 545.3;            // letterhead text right edge (727px)
 const TEXT = '#201504';
-const MUTED = '#6b7280';
-const LINE = '#dfe3e8';
+const INK = '#111111';
+const FILL = '#f1f1f1';
+const MUTED = '#6b6b6b';
+const LINE = '#dcdcdc';
 
 // ------------------------------------------------------------------ data helpers
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
@@ -98,11 +99,11 @@ const loadFonts = async () => {
   return fontCache;
 };
 
-/** Loads an image as PNG data (optionally trimming white/transparent margins). Resolves null if it cannot be read. */
+/** Loads an image as PNG data (optionally trimmed of white/transparent margins, or greyscale). Resolves null if unreadable. */
 const imageCache = new Map();
-const loadImage = (src, { trim = false } = {}) => {
+const loadImage = (src, { trim = false, gray = false } = {}) => {
   if (!src) return Promise.resolve(null);
-  const key = `${trim}|${src}`;
+  const key = `${trim}|${gray}|${src}`;
   if (!imageCache.has(key)) {
     imageCache.set(key, new Promise((resolve) => {
       const img = new Image();
@@ -112,6 +113,15 @@ const loadImage = (src, { trim = false } = {}) => {
           let w = img.naturalWidth; let h = img.naturalHeight;
           const c = document.createElement('canvas'); c.width = w; c.height = h;
           const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+          if (gray) {
+            const data = ctx.getImageData(0, 0, w, h);
+            const d = data.data;
+            for (let i = 0; i < d.length; i += 4) {
+              const g = Math.round(0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]);
+              d[i] = g; d[i + 1] = g; d[i + 2] = g;
+            }
+            ctx.putImageData(data, 0, 0);
+          }
           let out = c;
           if (trim) {
             const d = ctx.getImageData(0, 0, w, h).data;
@@ -140,19 +150,6 @@ const loadImage = (src, { trim = false } = {}) => {
   return imageCache.get(key);
 };
 
-const tint = (hex, amount) => {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
-  const n = m ? parseInt(m[1], 16) : 0x32b46f;
-  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => Math.round(c + (255 - c) * amount));
-  return `#${ch.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
-};
-const shade = (hex, amount) => {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
-  const n = m ? parseInt(m[1], 16) : 0x32b46f;
-  const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => Math.round(c * (1 - amount)));
-  return `#${ch.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
-};
-
 const formatStamp = (d) => d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
   .replace(' am', ' AM').replace(' pm', ' PM');
 
@@ -164,17 +161,16 @@ const formatStamp = (d) => d.toLocaleString('en-GB', { day: '2-digit', month: 's
 export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => {
   const p = payslip || {};
   const f = payslipFigures(p);
-  const [fonts, logo, sig] = await Promise.all([
+  const [fonts, logo, logoGray, sig] = await Promise.all([
     loadFonts(),
     loadImage(settings.logo_url || settings.fallback_logo_url),
+    loadImage(settings.logo_url || settings.fallback_logo_url, { gray: true }),
     loadImage(settings.signature_image || settings.fallback_signature_image, { trim: true }),
   ]);
   const accent = /^#[0-9a-f]{6}$/i.test(settings.accent_color || '') ? settings.accent_color : '#32b46f';
   const topBar = /^#[0-9a-f]{6}$/i.test(settings.top_bar_color || '') ? settings.top_bar_color : '#201504';
-  const accentDark = shade(accent, 0.35);
-  const accentSoft = tint(accent, 0.9);
 
-  const pdf = new jsPDF({ unit: 'pt', format: 'a4', compress: true });
+  const pdf = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4', compress: true });
   pdf.addFileToVFS(FONT_FILES.regular, fonts.regular);
   pdf.addFont(FONT_FILES.regular, 'Montserrat', 'normal');
   pdf.addFileToVFS(FONT_FILES.semibold, fonts.semibold);
@@ -185,7 +181,7 @@ export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => 
   const monthLabel = `${MONTHS[(p.month || 1) - 1] || ''} ${p.year || ''}`.trim();
   pdf.setProperties({ title: `Payslip - ${title} - ${monthLabel}`, subject: 'Payslip', author: settings.company_name || 'Drawlead', creator: 'Drawlead OS' });
 
-  const font = (weight, size, color = TEXT) => {
+  const font = (weight, size, color = INK) => {
     if (weight === 'semibold') pdf.setFont('MontserratSemi', 'normal');
     else pdf.setFont('Montserrat', weight === 'bold' ? 'bold' : 'normal');
     pdf.setFontSize(size);
@@ -202,53 +198,55 @@ export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => 
     pdf.text(text, cx - w / 2, y, { charSpace });
   };
   const opacity = (o) => pdf.setGState(new pdf.GState({ opacity: o }));
-
-  // ---------- letterhead (same as the offer letters) ----------
-  pdf.setFillColor(topBar);
-  pdf.rect(0, 0, PAGE_W, 14.25, 'F');
-
-  const fitBox = (img, x, y, bw, bh, alignY = 'middle') => {
+  const fitBox = (img, x, y, bw, bh) => {
     const s = Math.min(bw / img.w, bh / img.h);
     const w = img.w * s; const h = img.h * s;
-    return { x, y: alignY === 'middle' ? y + (bh - h) / 2 : y, w, h };
+    return { x, y: y + (bh - h) / 2, w, h };
   };
-  if (logo) {
-    const b = fitBox(logo, 54, 47.25, 164.25, 50.25);
-    pdf.addImage(logo.data, 'PNG', b.x, b.y, b.w, b.h, 'logo', 'FAST');
-    if (settings.show_watermark !== false) {
-      opacity(0.06);
-      const wm = fitBox(logo, 131.25, 397.5, 333, 99.75);
-      pdf.addImage(logo.data, 'PNG', wm.x + (333 - wm.w) / 2, wm.y, wm.w, wm.h, 'logo', 'FAST');
-      opacity(1);
-    }
-  } else {
-    font('bold', 22);
-    pdf.text(settings.company_name || 'Drawlead', 54, 80);
-  }
+  const box = (x, y, w, h) => {               // thin-ruled rectangle
+    pdf.setDrawColor(LINE); pdf.setLineWidth(0.7); pdf.rect(x, y, w, h);
+  };
 
-  let hy = 52 + 9.6 * 0.8;
-  font('normal', 9.6, '#000000');
-  (settings.company_address || '').split('\n').map((s) => s.trim()).filter(Boolean).forEach((line) => {
-    pdf.text(line, HEAD_R, hy, { align: 'right' });
-    hy += 12.75;
-  });
+  // ---------- letterhead (offer-letter style, in colour) ----------
+  pdf.setFillColor(topBar);
+  pdf.rect(0, 0, PAGE_W, 12, 'F');
+  if (logo) {
+    const b = fitBox(logo, L, 30, 170, 52);
+    pdf.addImage(logo.data, 'PNG', b.x, b.y, b.w, b.h, 'logo', 'FAST');
+  } else {
+    font('bold', 22, TEXT);
+    pdf.text(settings.company_name || 'Drawlead', L, 64);
+  }
+  if (settings.show_watermark !== false && (logoGray || logo)) {
+    const wmImg = logoGray || logo;
+    opacity(0.05);
+    const wm = fitBox(wmImg, 0, 300, 360, 108);
+    pdf.addImage(wmImg.data, 'PNG', (PAGE_W - wm.w) / 2, wm.y, wm.w, wm.h, 'logo-wm', 'FAST');
+    opacity(1);
+  }
+  // Address wraps into a right-aligned block that stays clear of the logo and the title.
+  let hy = 38;
+  font('normal', 9.4, '#000000');
+  (settings.company_address || '').split('\n').map((t) => t.trim()).filter(Boolean)
+    .flatMap((line) => pdf.splitTextToSize(line, 250)).slice(0, 3)
+    .forEach((line) => { pdf.text(line, R, hy, { align: 'right' }); hy += 12.2; });
   if (settings.company_email) {
-    font('bold', 12);
-    pdf.text(settings.company_email, HEAD_R, hy + 1.5, { align: 'right' });
-    hy += 14.6;
+    font('bold', 11.5, TEXT);
+    pdf.text(settings.company_email, R, hy + 2, { align: 'right' });
+    hy += 14;
   }
   if (settings.company_phone) {
-    font('normal', 9.6, '#000000');
-    pdf.text(settings.company_phone, HEAD_R, hy + 0.5, { align: 'right' });
+    font('normal', 9.4, '#000000');
+    pdf.text(settings.company_phone, R, hy + 1, { align: 'right' });
   }
 
-  // ---------- title ----------
-  font('bold', 21);
-  spaced('PAYSLIP', PAGE_W / 2, 140, 1.2);
-  font('semibold', 11, accentDark);
-  spaced(monthLabel.toUpperCase(), PAGE_W / 2, 158, 1.5);
+  // ---------- title (centre of the header) ----------
+  font('bold', 22);
+  spaced('PAYSLIP', PAGE_W / 2, 58, 1.4);
+  font('semibold', 10.5, '#333333');
+  spaced(monthLabel.toUpperCase(), PAGE_W / 2, 75, 1.6);
 
-  // ---------- employee details card ----------
+  // ---------- employee details: one row of six ----------
   const code = payslipCodeOf(p) || '—';
   const details = [
     ['Employee Name', p.employee_name || employee.name || '--'],
@@ -258,150 +256,142 @@ export const buildPayslipPdf = async (payslip, settings = {}, employee = {}) => 
     ['Salary Date', fmtSalaryDate(p.salary_date)],
     ['Payslip ID', code],
   ];
-  const cardY = 180;
-  pdf.setFillColor('#f7f9f8');
-  pdf.setDrawColor('#e3e8e5');
+  const widths = [1.2, 0.85, 0.95, 1.3, 0.8, 1.35];
+  const unit = CW / widths.reduce((a, b) => a + b, 0);
+  const cardY = 104;
+  pdf.setFillColor('#f7f7f7');
+  pdf.setDrawColor('#e0e0e0');
   pdf.setLineWidth(0.8);
-  pdf.roundedRect(L, cardY, CW, 96, 8, 8, 'FD');
-  const colW = CW / 3;
+  pdf.roundedRect(L, cardY, CW, 56, 7, 7, 'FD');
+  let dx = L;
   details.forEach(([label, value], i) => {
-    const col = i % 3; const row = Math.floor(i / 3);
-    const x = L + 16 + col * colW;
-    const y = cardY + 26 + row * 42;
-    font('normal', 7.6, MUTED);
-    pdf.text(label.toUpperCase(), x, y, { charSpace: 0.4 });
-    font('semibold', 10.6, label === 'Payslip ID' ? accentDark : TEXT);
-    pdf.text(fit(value, colW - 24), x, y + 15);
+    const w = widths[i] * unit;
+    font('normal', 7.2, MUTED);
+    pdf.text(label.toUpperCase(), dx + 14, cardY + 22, { charSpace: 0.4 });
+    // shrink long values (down to 8pt) before trimming them
+    let size = 10.4;
+    font(label === 'Payslip ID' ? 'bold' : 'semibold', size, INK);
+    while (size > 8 && pdf.getTextWidth(String(value)) > w - 22) { size -= 0.4; pdf.setFontSize(size); }
+    pdf.text(fit(value, w - 22), dx + 14, cardY + 39);
+    if (i < details.length - 1) {
+      pdf.setDrawColor('#e0e0e0'); pdf.setLineWidth(0.6);
+      pdf.line(dx + w, cardY + 12, dx + w, cardY + 44);
+    }
+    dx += w;
   });
-  pdf.setDrawColor('#e3e8e5');
-  pdf.setLineWidth(0.6);
-  [1, 2].forEach((c) => pdf.line(L + c * colW, cardY + 14, L + c * colW, cardY + 82));
-  pdf.line(L + 16, cardY + 48, R - 16, cardY + 48);
 
-  // ---------- section heading ----------
-  const heading = (text, y) => {
-    pdf.setFillColor(accent);
-    pdf.rect(L, y - 10, 3, 13, 'F');
-    font('bold', 12.2);
-    pdf.text(text, L + 10, y);
+  const heading = (text, x, y) => {
+    pdf.setFillColor(INK);
+    pdf.rect(x, y - 10, 3, 13, 'F');
+    font('bold', 12);
+    pdf.text(text, x + 10, y);
   };
 
-  // ---------- attendance summary ----------
-  let y = 312;
-  heading('Attendance Summary', y);
-  y += 12;
+  // ---------- left: attendance summary ----------
+  const top = 196;
+  const leftW = 268;
+  heading('Attendance Summary', L, top);
   const att = [
-    ['Total Working Days', days(f.totalWD)],
+    ['Total No. of Working Days', days(f.totalWD)],
     ['Absent', days(f.absent)],
     ['Paid Leave', days(f.paidLeave)],
-    ['Net Working Days', days(f.netWD), true],
+    ['Total Net Working Days', days(f.netWD), true],
     ['Extra Days', days(f.extra)],
   ];
-  const aw = CW / att.length;
-  pdf.setFillColor(accentSoft);
-  pdf.rect(L, y, CW, 24, 'F');
+  const ay = top + 12;
+  const rowH = 27;
   att.forEach(([label, value, hi], i) => {
-    const cx = L + aw * i + aw / 2;
-    font('semibold', 7.9, hi ? accentDark : '#374151');
-    pdf.text(label, cx, y + 15.5, { align: 'center' });
-    font('bold', 14, hi ? accentDark : TEXT);
-    pdf.text(value, cx, y + 47, { align: 'center' });
+    const y = ay + i * rowH;
+    if (hi) { pdf.setFillColor(FILL); pdf.rect(L, y, leftW, rowH, 'F'); }
+    font(hi ? 'bold' : 'normal', 10, INK);
+    pdf.text(label, L + 12, y + 17.5);
+    font(hi ? 'bold' : 'semibold', 10.5, INK);
+    pdf.text(value, L + leftW - 14, y + 17.5, { align: 'right' });
   });
-  pdf.setDrawColor(LINE);
-  pdf.setLineWidth(0.7);
-  pdf.rect(L, y, CW, 60);
-  pdf.line(L, y + 24, R, y + 24);
-  for (let i = 1; i < att.length; i++) pdf.line(L + aw * i, y, L + aw * i, y + 60);
+  box(L, ay, leftW, rowH * att.length);
+  for (let i = 1; i < att.length; i++) pdf.line(L, ay + i * rowH, L + leftW, ay + i * rowH);
+  pdf.line(L + leftW - 62, ay, L + leftW - 62, ay + rowH * att.length);
 
-  // ---------- earnings & calculation ----------
-  y += 60 + 40;
-  heading('Earnings & Calculation', y);
-  font('semibold', 9.6, MUTED);
-  pdf.text(`Total Salary: ₹${money(f.gross)}`, R, y, { align: 'right' });
-  y += 12;
+  // ---------- right: earnings & calculation + net pay ----------
+  const rx = L + leftW + 24;
+  const rw = R - rx;
+  heading('Earnings & Calculation', rx, top);
+  font('semibold', 9.6, '#333333');
+  pdf.text(`Total Salary: ₹${money(f.gross)}`, R, top, { align: 'right' });
   const cols = [
-    { h: 'Description', w: 0.4, a: 'left' },
-    { h: 'Days', w: 0.15, a: 'center' },
-    { h: 'Per Day (₹)', w: 0.2, a: 'right' },
-    { h: 'Amount (₹)', w: 0.25, a: 'right' },
+    { h: 'Days / Extra / Overtime', w: 0.4, a: 'left' },
+    { h: 'Days', w: 0.14, a: 'center' },
+    { h: 'Per Day (₹)', w: 0.21, a: 'right' },
+    { h: 'Total (₹)', w: 0.25, a: 'right' },
   ];
   const rows = [
     ['Working Days', days(f.netWD), money(f.perDay), money(f.workTotal)],
-    ['Extra Days', days(f.extra), money(f.extra ? f.perDay : 0), money(f.extraTotal)],
+    ['Extra', days(f.extra), money(f.extra ? f.perDay : 0), money(f.extraTotal)],
   ];
+  const ty = top + 12;
   const tx = (ci) => {
-    const x0 = L + cols.slice(0, ci).reduce((s, c) => s + c.w * CW, 0);
-    const w = cols[ci].w * CW;
+    const x0 = rx + cols.slice(0, ci).reduce((sum, c) => sum + c.w * rw, 0);
+    const w = cols[ci].w * rw;
     return cols[ci].a === 'left' ? x0 + 12 : cols[ci].a === 'center' ? x0 + w / 2 : x0 + w - 12;
   };
-  pdf.setFillColor(accentSoft);
-  pdf.rect(L, y, CW, 24, 'F');
-  cols.forEach((c, ci) => {
-    font('semibold', 8.6, '#374151');
-    pdf.text(c.h, tx(ci), y + 15.5, { align: c.a });
-  });
+  pdf.setFillColor(FILL);
+  pdf.rect(rx, ty, rw, 25, 'F');
+  cols.forEach((c, ci) => { font('semibold', 8.8, INK); pdf.text(c.h, tx(ci), ty + 16, { align: c.a }); });
   rows.forEach((r, ri) => {
-    const ry = y + 24 + ri * 28;
-    r.forEach((cell, ci) => {
-      font(ci === 0 ? 'normal' : 'normal', 10, TEXT);
-      pdf.text(cell, tx(ci), ry + 18, { align: cols[ci].a });
-    });
+    const y = ty + 25 + ri * 28;
+    r.forEach((cell, ci) => { font('normal', 10, INK); pdf.text(cell, tx(ci), y + 18, { align: cols[ci].a }); });
   });
-  const tableH = 24 + rows.length * 28;
-  pdf.setDrawColor(LINE);
-  pdf.setLineWidth(0.7);
-  pdf.rect(L, y, CW, tableH);
-  pdf.line(L, y + 24, R, y + 24);
-  for (let ri = 1; ri < rows.length; ri++) pdf.line(L, y + 24 + ri * 28, R, y + 24 + ri * 28);
-  let cx = L;
-  cols.slice(0, -1).forEach((c) => { cx += c.w * CW; pdf.line(cx, y, cx, y + tableH); });
+  const tableH = 25 + rows.length * 28;
+  box(rx, ty, rw, tableH);
+  pdf.line(rx, ty + 25, R, ty + 25);
+  for (let ri = 1; ri < rows.length; ri++) pdf.line(rx, ty + 25 + ri * 28, R, ty + 25 + ri * 28);
+  let cx = rx;
+  cols.slice(0, -1).forEach((c) => { cx += c.w * rw; pdf.line(cx, ty, cx, ty + tableH); });
 
-  // ---------- total net pay ----------
-  y += tableH + 16;
-  pdf.setFillColor(accent);
-  pdf.roundedRect(L, y, CW, 48, 8, 8, 'F');
+  const ny = ty + tableH + 12;
+  pdf.setFillColor(INK);
+  pdf.roundedRect(rx, ny, rw, 46, 7, 7, 'F');
   font('bold', 12.5, '#ffffff');
-  pdf.text('TOTAL NET PAY', L + 18, y + 29.5, { charSpace: 0.8 });
+  pdf.text('TOTAL NET PAY', rx + 18, ny + 28.5, { charSpace: 0.8 });
   font('bold', 21, '#ffffff');
-  pdf.text(`₹${money(f.net)}`, R - 18, y + 31.5, { align: 'right' });
-  font('normal', 8.8, MUTED);
-  pdf.text(fit(amountInWords(f.net), CW), L + 2, y + 64);
+  pdf.text(`₹${money(f.net)}`, R - 18, ny + 30.5, { align: 'right' });
+  font('normal', 8.6, MUTED);
+  pdf.text(fit(amountInWords(f.net), rw), rx + 2, ny + 62);
 
-  // ---------- signature (left, like the offer letters) + note (right) ----------
-  const sy = 640;
+  // ---------- bottom: signature (left) + note (right) ----------
+  const sy = 418;
   font('bold', 9.2);
   pdf.text('Authorized Signature', L + 1.5, sy);
   if (sig) {
-    const b = fitBox(sig, L, sy + 8, 170, 58);
-    pdf.addImage(sig.data, 'PNG', b.x, sy + 8 + (58 - b.h), b.w, b.h, 'sig', 'FAST');
+    const b = fitBox(sig, L, sy + 6, 160, 54);
+    pdf.addImage(sig.data, 'PNG', b.x, sy + 6 + (54 - b.h), b.w, b.h, 'sig', 'FAST');
   }
   pdf.setDrawColor('#000000');
-  pdf.setLineWidth(1.9);
-  pdf.line(L + 1.5, sy + 72, L + 95.25, sy + 72);
-  font('bold', 12.3, '#000000');
-  pdf.text(p.authorized_by || settings.signer_name || 'Vinoth Kumar Babu', L + 1.5, sy + 88);
-  font('normal', 10.4, '#000000');
-  pdf.text((p.authorized_title || 'CEO & FOUNDER').toUpperCase(), L + 1.5, sy + 102);
+  pdf.setLineWidth(1.6);
+  pdf.line(L + 1.5, sy + 66, L + 95, sy + 66);
+  font('bold', 12, '#000000');
+  pdf.text(p.authorized_by || settings.signer_name || 'Vinoth Kumar Babu', L + 1.5, sy + 82);
+  font('normal', 10, '#000000');
+  pdf.text((p.authorized_title || 'CEO & FOUNDER').toUpperCase(), L + 1.5, sy + 96);
 
-  const nx = 318;
-  pdf.setFillColor(accentSoft);
-  pdf.roundedRect(nx, sy + 62, R - nx, 42, 6, 6, 'F');
-  font('normal', 8.4, '#2f3b35');
-  pdf.text(pdf.splitTextToSize('This is a system-generated payslip and does not require a company seal.', R - nx - 24), nx + 12, sy + 79);
+  pdf.setFillColor(FILL);
+  pdf.roundedRect(rx, sy + 66, rw, 30, 6, 6, 'F');
+  font('normal', 8.6, '#333333');
+  pdf.text('This is a system-generated payslip and does not require a company seal.', rx + 14, sy + 84.5);
 
   // ---------- draft mark ----------
   if (!isFinalPayslip(p)) {
-    opacity(0.07);
-    font('bold', 96, '#c81e1e');
-    pdf.text('DRAFT', PAGE_W / 2 - 150, 560, { angle: 22 });
+    opacity(0.05);
+    font('bold', 110, '#000000');
+    pdf.text('DRAFT', PAGE_W / 2 - 190, 420, { angle: 14 });
     opacity(1);
   }
 
   // ---------- green band + footer (Payslip ID, generated time) ----------
   pdf.setFillColor(accent);
-  pdf.roundedRect(0, 810, PAGE_W, 90, 52.5, 52.5, 'F');
-  font('semibold', 8.6, '#ffffff');
-  pdf.text(`Payslip ID: ${code}   •   Generated: ${formatStamp(new Date())}`, PAGE_W / 2, 829, { align: 'center' });
+  pdf.roundedRect(0, PAGE_H - 34, PAGE_W, 80, 52, 52, 'F');
+  font('semibold', 8.8, '#ffffff');
+  pdf.text(`Payslip ID: ${code}   •   Generated: ${formatStamp(new Date())}`, PAGE_W / 2, PAGE_H - 14, { align: 'center' });
 
   return pdf;
 };
