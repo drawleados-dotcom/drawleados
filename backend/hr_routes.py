@@ -3087,6 +3087,49 @@ async def edit_payslip(payslip_id: str, request: Request, updates: dict):
 
     return await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
 
+_PS_MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+
+
+def _payslip_code(employee_id: str, month: int, year: int, seq: int) -> str:
+    """DL092412-NOV-2026-01 — employee ID, month-year and the order the payslip was created in that month."""
+    return f"{(employee_id or 'DL').strip() or 'DL'}-{_PS_MONTHS[(int(month or 1) - 1) % 12]}-{year}-{int(seq):02d}"
+
+
+async def _number_payslips(month: int, year: int) -> None:
+    """Give every payslip of a month a running number (01, 02, ...) in creation order.
+    Numbers come from a per-month counter, so they are unique and never reused."""
+    from pymongo import ReturnDocument
+    pending = await db.payslips.find(
+        {"month": month, "year": year, "payslip_seq": {"$exists": False}},
+        {"_id": 0, "payslip_id": 1, "employee_id": 1, "created_at": 1},
+    ).sort("created_at", 1).to_list(5000)
+    for p in pending:
+        counter = await db.payslip_counters.find_one_and_update(
+            {"_id": f"{year}-{int(month):02d}"}, {"$inc": {"seq": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
+        )
+        seq = int(counter["seq"])
+        await db.payslips.update_one(
+            {"payslip_id": p["payslip_id"], "payslip_seq": {"$exists": False}},
+            {"$set": {"payslip_seq": seq, "payslip_code": _payslip_code(p.get("employee_id"), month, year, seq)}},
+        )
+
+
+@hr_router.post("/admin/payslip/{payslip_id}/code")
+async def ensure_payslip_code(payslip_id: str, request: Request):
+    """Returns the payslip with its Payslip ID (assigned on first use, in creation order for the month)."""
+    from server import get_current_user
+    user = await get_current_user(request)
+    if not has_hr_access(user):
+        raise HTTPException(status_code=403, detail="HR Admin access required")
+    payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+    if not payslip:
+        raise HTTPException(status_code=404, detail="Payslip not found")
+    if not payslip.get("payslip_code"):
+        await _number_payslips(payslip.get("month"), payslip.get("year"))
+        payslip = await db.payslips.find_one({"payslip_id": payslip_id}, {"_id": 0})
+    return payslip
+
+
 class PayslipDetailsPayload(BaseModel):
     employee_name: Optional[str] = None
     employee_id: Optional[str] = None
@@ -3140,6 +3183,8 @@ async def update_payslip_details(payslip_id: str, payload: PayslipDetailsPayload
         value = getattr(payload, key)
         if value is not None:
             updates[key] = value.strip()[:200]
+    if payslip.get("payslip_seq") and "employee_id" in updates:
+        updates["payslip_code"] = _payslip_code(updates["employee_id"], payslip.get("month"), payslip.get("year"), payslip["payslip_seq"])
     if "designation" in updates and "employee_designation" in payslip:
         updates["employee_designation"] = updates["designation"]
     if "base_salary" in payslip:
