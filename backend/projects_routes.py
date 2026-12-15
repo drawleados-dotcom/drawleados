@@ -227,21 +227,94 @@ def _validate_note_date(value: str) -> str:
         raise HTTPException(status_code=400, detail="note_date must be in YYYY-MM-DD format")
 
 
+async def _visible_projects_query(user, db) -> dict:
+    """Super Admin / Admin / Operations see ALL projects; everyone else only
+    the projects they're a member of or created."""
+    if await _is_operation_head_or_admin(user, db):
+        return {}
+    return {"$or": [{"members": user.user_id}, {"created_by": user.user_id}]}
+
+
+_EMPTY_TASK_COUNTS = {
+    "task_count": 0, "completed_task_count": 0, "pending_approval_task_count": 0, "approved_task_count": 0,
+    "todo_task_count": 0, "progress_task_count": 0, "approval_task_count": 0, "done_task_count": 0,
+}
+
+
+def _task_counts_pipeline(project_ids: list, date_from: str = "", date_to: str = "") -> list:
+    """Per-project task counts. todo / progress / approval / done use the same
+    rules as the cards on the project's own Tasks tab (ProjectsPanel.js): an
+    approved task is done whatever its status says, and a task in progress that
+    is waiting for approval counts in both. A task's day is its due date, or
+    its created date when it has none."""
+    status = {"$ifNull": ["$status", ""]}
+    approval = {"$ifNull": ["$approval_request.status", ""]}
+    done = {"$or": [{"$eq": [status, "completed"]}, {"$eq": [approval, "approved"]}]}
+
+    def count(cond):
+        return {"$sum": {"$cond": [cond, 1, 0]}}
+
+    def open_and(cond):
+        return count({"$and": [{"$ne": [status, "completed"]}, {"$ne": [approval, "approved"]}, cond]})
+
+    pipeline = [{"$match": {"project_id": {"$in": project_ids}}}]
+    if date_from or date_to:
+        has_due = {"$ne": [{"$ifNull": ["$due_date", ""]}, ""]}
+        day = {"$substrCP": [{"$ifNull": [{"$toString": {"$cond": [has_due, "$due_date", "$created_at"]}}, ""]}, 0, 10]}
+        bounds = {}
+        if date_from:
+            bounds["$gte"] = date_from
+        if date_to:
+            bounds["$lte"] = date_to
+        pipeline += [{"$addFields": {"_day": day}}, {"$match": {"_day": {**bounds, "$ne": ""}}}]
+    pipeline.append({"$group": {
+        "_id": "$project_id",
+        "task_count": {"$sum": 1},
+        "completed_task_count": count({"$eq": [status, "completed"]}),
+        "pending_approval_task_count": count({"$eq": [approval, "pending"]}),
+        "approved_task_count": count({"$eq": [approval, "approved"]}),
+        "todo_task_count": open_and({"$in": [status, ["", "pending"]]}),
+        "progress_task_count": open_and({"$eq": [status, "in_progress"]}),
+        "approval_task_count": open_and({"$eq": [approval, "pending"]}),
+        "done_task_count": count(done),
+    }})
+    return pipeline
+
+
+async def _project_task_counts(db, project_ids: list, date_from: str = "", date_to: str = "") -> dict:
+    """{project_id: counts} in a single aggregation."""
+    if not project_ids:
+        return {}
+    out = {}
+    async for row in db.our_tasks.aggregate(_task_counts_pipeline(project_ids, date_from, date_to)):
+        out[row.pop("_id")] = row
+    return out
+
+
+# Declared before GET /{project_id} so "task-counts" isn't read as a project id.
+@projects_router.get("/task-counts")
+async def project_task_counts(request: Request, date_from: str = "", date_to: str = ""):
+    """Task counts per project for a date range (either end may be open).
+    Projects with no task in the range are left out."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    for value in (date_from, date_to):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Dates must be in YYYY-MM-DD format")
+    query = await _visible_projects_query(user, db)
+    rows = await db.projects.find(query, {"_id": 0, "project_id": 1}).to_list(500)
+    return await _project_task_counts(db, [r["project_id"] for r in rows if r.get("project_id")], date_from, date_to)
+
+
 @projects_router.get("")
 async def list_projects(request: Request):
     from server import get_current_user, db
     user = await get_current_user(request)
 
-    is_admin_or_ops = await _is_operation_head_or_admin(user, db)
-
-    # Super Admin / Admin / Operations → see ALL projects
-    # Everyone else → only projects they're a member of or created
-    query: dict = {} if is_admin_or_ops else {
-        "$or": [
-            {"members": user.user_id},
-            {"created_by": user.user_id},
-        ]
-    }
+    query = await _visible_projects_query(user, db)
     projects = await db.projects.find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
 
     # Lazy-backfill `order` for legacy docs that predate manual reordering —
@@ -265,27 +338,9 @@ async def list_projects(request: Request):
 
     # Batched task counts — single aggregation instead of 2*N count_documents.
     project_ids = [p.get("project_id") for p in projects if p.get("project_id")]
-    counts_map: dict = {}
-    if project_ids:
-        pipeline = [
-            {"$match": {"project_id": {"$in": project_ids}}},
-            {"$group": {
-                "_id": "$project_id",
-                "total": {"$sum": 1},
-                "completed": {"$sum": {"$cond": [{"$eq": ["$status", "completed"]}, 1, 0]}},
-                "pending_approval": {"$sum": {"$cond": [{"$eq": ["$approval_request.status", "pending"]}, 1, 0]}},
-                "approved": {"$sum": {"$cond": [{"$eq": ["$approval_request.status", "approved"]}, 1, 0]}},
-            }},
-        ]
-        async for row in db.our_tasks.aggregate(pipeline):
-            counts_map[row["_id"]] = row
+    counts_map = await _project_task_counts(db, project_ids)
     for p in projects:
-        pid = p.get("project_id")
-        c = counts_map.get(pid, {})
-        p["task_count"] = c.get("total", 0)
-        p["completed_task_count"] = c.get("completed", 0)
-        p["pending_approval_task_count"] = c.get("pending_approval", 0)
-        p["approved_task_count"] = c.get("approved", 0)
+        p.update(counts_map.get(p.get("project_id")) or _EMPTY_TASK_COUNTS)
 
     # Pinned projects float to the top (by their own order rank), then
     # everything else follows in manual order — replaces the old

@@ -212,6 +212,13 @@ export default function ProjectsPanel({
   const [taskSingleDate, setTaskSingleDate] = useState('');
   const [taskDateFrom, setTaskDateFrom] = useState('');
   const [taskDateTo, setTaskDateTo] = useState('');
+  // Date filter on the project LIST — recounts each project's tasks for the
+  // chosen day(s) and hides projects that have none.
+  const [listDateFilter, setListDateFilter] = useState('all'); // all, today, tomorrow, yesterday, single, range
+  const [listSingleDate, setListSingleDate] = useState('');
+  const [listDateFrom, setListDateFrom] = useState('');
+  const [listDateTo, setListDateTo] = useState('');
+  const [listCounts, setListCounts] = useState({ key: '', map: null, error: false });
   // ERP hierarchy filters for the Tasks tab list — mirrors the ERP Users
   // tab's cascading filter bar, but filters the flat task list directly by
   // whichever erp_* ids each task carries (no tree to reveal here).
@@ -282,6 +289,34 @@ export default function ProjectsPanel({
     }
     if (showSpinner) { setLoading(false); setLoadError(true); }
   }, [headers]);
+
+  const [listFrom, listTo] = (() => {
+    const day = (offset) => {
+      const d = new Date();
+      d.setDate(d.getDate() + offset);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+    if (listDateFilter === 'today') return [day(0), day(0)];
+    if (listDateFilter === 'tomorrow') return [day(1), day(1)];
+    if (listDateFilter === 'yesterday') return [day(-1), day(-1)];
+    if (listDateFilter === 'single') return [listSingleDate, listSingleDate];
+    if (listDateFilter === 'range') return [listDateFrom, listDateTo];
+    return ['', ''];
+  })();
+  const listDateKey = listFrom || listTo ? `${listFrom}|${listTo}` : '';
+
+  // Re-runs whenever `projects` refreshes too, so filtered counts stay live.
+  useEffect(() => {
+    if (!listDateKey) return undefined;
+    let cancelled = false;
+    axios.get(`${API}/api/projects/task-counts`, { headers, params: { date_from: listFrom, date_to: listTo }, timeout: 12000 })
+      .then((res) => { if (!cancelled) setListCounts({ key: listDateKey, map: res.data || {}, error: false }); })
+      .catch(() => {
+        // A failed background refresh keeps the counts already on screen.
+        if (!cancelled) setListCounts(prev => (prev.key === listDateKey && prev.map ? prev : { key: listDateKey, map: null, error: true }));
+      });
+    return () => { cancelled = true; };
+  }, [listDateKey, listFrom, listTo, projects, headers]);
 
   const loadUsers = useCallback(async () => {
     try {
@@ -1161,24 +1196,58 @@ export default function ProjectsPanel({
       {/* Status sub-tabs — only meaningful once a specific department is
           selected, since status vocabularies are defined per department
           (Operations → Departments → {Dept} → Status tab). */}
-      {deptFilter !== 'all' && !showNotesHistory && (() => {
+      {!showNotesHistory && (() => {
         const deptProjects = projects.filter(p => (p.departments || []).includes(deptFilter));
-        const statuses = deptStatuses.find(d => d.dept_key === deptFilter)?.statuses || [];
-        if (statuses.length === 0) return null;
+        const statuses = deptFilter === 'all' ? [] : (deptStatuses.find(d => d.dept_key === deptFilter)?.statuses || []);
+        // The date filter belongs to the project list only — an open project
+        // has its own, and Meta's Performance View has its own layout.
+        const showDateFilter = !selectedProject && !(deptFilter === 'meta' && metaListView === 'performance');
+        if (statuses.length === 0 && !showDateFilter) return null;
+        const controlCls = `h-9 px-3 rounded-lg border ${borderColor} ${bgSecondary} ${textPrimary} text-sm`;
         return (
-          <div className="flex justify-end mb-4" data-testid="project-status-subtabs">
-            <select
-              value={statusFilter}
-              onChange={(e) => { setSelectedProject(null); setStatusFilter(e.target.value); }}
-              className={`h-9 px-3 rounded-lg border ${borderColor} ${bgSecondary} ${textPrimary} text-sm`}
-              data-testid="status-filter-select"
-            >
-              <option value="all">All Status ({deptProjects.length})</option>
-              {statuses.map(s => {
-                const count = deptProjects.filter(p => (p.status || 'active') === s).length;
-                return <option key={s} value={s}>{s} ({count})</option>;
-              })}
-            </select>
+          <div className="flex flex-wrap justify-end items-center gap-2 mb-4" data-testid="project-status-subtabs">
+            {showDateFilter && (
+              <>
+                {listDateFilter === 'single' && (
+                  <Input type="date" aria-label="Task date" value={listSingleDate} onChange={(e) => setListSingleDate(e.target.value)} className={`${controlCls} w-[150px]`} data-testid="project-list-single-date" />
+                )}
+                {listDateFilter === 'range' && (
+                  <>
+                    <Input type="date" aria-label="Tasks from" value={listDateFrom} max={listDateTo || undefined} onChange={(e) => setListDateFrom(e.target.value)} className={`${controlCls} w-[150px]`} data-testid="project-list-date-from" />
+                    <Input type="date" aria-label="Tasks to" value={listDateTo} min={listDateFrom || undefined} onChange={(e) => setListDateTo(e.target.value)} className={`${controlCls} w-[150px]`} data-testid="project-list-date-to" />
+                  </>
+                )}
+                <select
+                  value={listDateFilter}
+                  onChange={(e) => setListDateFilter(e.target.value)}
+                  className={controlCls}
+                  title="Filters by task due date (or created date when a task has no due date)"
+                  aria-label="Filter projects by task date"
+                  data-testid="project-list-date-filter"
+                >
+                  <option value="all">All Time</option>
+                  <option value="today">Today</option>
+                  <option value="tomorrow">Tomorrow</option>
+                  <option value="yesterday">Yesterday</option>
+                  <option value="single">Single Date</option>
+                  <option value="range">Date Range</option>
+                </select>
+              </>
+            )}
+            {statuses.length > 0 && (
+              <select
+                value={statusFilter}
+                onChange={(e) => { setSelectedProject(null); setStatusFilter(e.target.value); }}
+                className={controlCls}
+                data-testid="status-filter-select"
+              >
+                <option value="all">All Status ({deptProjects.length})</option>
+                {statuses.map(s => {
+                  const count = deptProjects.filter(p => (p.status || 'active') === s).length;
+                  return <option key={s} value={s}>{s} ({count})</option>;
+                })}
+              </select>
+            )}
           </div>
         );
       })()}
@@ -4084,6 +4153,18 @@ export default function ProjectsPanel({
   }
 
   // ---------- Project List View ----------
+  const listCountsReady = !listDateKey || (listCounts.key === listDateKey && !!listCounts.map);
+  const listCountsFailed = !!listDateKey && listCounts.key === listDateKey && listCounts.error;
+  const visibleProjects = !listCountsReady ? [] : projects
+    .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
+    .filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter)
+    .filter(p => !listDateKey || listCounts.map[p.project_id]);
+  const detailField = (label, children, className = '') => (
+    <div className={`min-w-0 ${className}`}>
+      <p className={`text-[11px] uppercase tracking-wide mb-1 ${textSecondary}`}>{label}</p>
+      <div className={`text-sm ${textPrimary}`}>{children}</div>
+    </div>
+  );
   return (
     <div className="space-y-4" data-testid="projects-panel">
       <div className="flex items-center justify-between">
@@ -4158,42 +4239,29 @@ export default function ProjectsPanel({
               borderColor={borderColor}
             />
           ) : (
-          <div className={`${bgCard} border ${borderColor} rounded-xl overflow-hidden`} data-testid="projects-list">
-            <table className="w-full text-sm table-fixed">
-              <thead className={`${bgSecondary} ${textSecondary} text-xs uppercase`}>
-                <tr>
-                  <th className="text-left px-2 py-3 w-[5%]" aria-label="Reorder / Pin" />
-                  <th className="text-left px-4 py-3 w-[17%]">Project</th>
-                  <th className="text-left px-4 py-3 w-[8%]">Departments</th>
-                  <th className="text-left px-4 py-3 w-[9%]">Client</th>
-                  <th className="text-left px-4 py-3 w-[14%]">Status</th>
-                  <th className="text-left px-4 py-3 w-[8%]">Type</th>
-                  <th className="text-left px-4 py-3 w-[7%]">Start Date</th>
-                  <th className="text-left px-4 py-3 w-[7%]">Due Date</th>
-                  <th className="text-left px-4 py-3 w-[6%]">Due Balance</th>
-                  {deptFilter === 'website' && <th className="text-left px-4 py-3 w-[5%]">Weblink</th>}
-                  {statusFilter === 'Hand Over' && <th className="text-left px-4 py-3 w-[7%]">Handover Date</th>}
-                  {statusFilter === 'Hand Over' && <th className="text-left px-4 py-3 w-[8%]">Remarks</th>}
-                  <th className="text-left px-4 py-3 w-[5%]">Tasks</th>
-                  <th className="text-left px-4 py-3 w-[8%]">Members</th>
-                  {role === 'super_admin' && <th className="text-right px-4 py-3 w-[5%]">Actions</th>}
-                </tr>
-              </thead>
-              {projects
-                  .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
-                  .filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter)
-                  .map(p => (
-                  <tbody
-                    key={p.project_id}
-                    className={`border-t ${borderColor} cursor-pointer hover:bg-[#6366f1]/5 transition-colors ${p.is_pinned ? 'bg-amber-500/5' : ''}`}
-                    onClick={() => openProject(p)}
-                    data-testid={`project-row-${p.project_id}`}
-                  >
-                  <tr>
-                    <td className="px-2 py-3" onClick={(e) => e.stopPropagation()} {...projectDragProps(p.project_id)}>
-                      <div className="flex items-center gap-1">
+          <div className="space-y-3" data-testid="projects-list">
+            {visibleProjects.map(p => {
+              const counts = listDateKey ? listCounts.map[p.project_id] : p;
+              const total = counts.task_count || 0;
+              const done = counts.done_task_count || 0;
+              const awaiting = counts.approval_task_count || 0;
+              const donePct = total ? (done / total) * 100 : 0;
+              const awaitingPct = total ? (awaiting / total) * 100 : 0;
+              const balance = dueBalanceInfo(p.due_date);
+              const clientName = p.client_name || clients.find(c => c.client_id === p.client_id)?.display_name;
+              return (
+                <div
+                  key={p.project_id}
+                  className={`border ${borderColor} rounded-xl p-4 cursor-pointer hover:border-[#6366f1]/60 transition-colors ${bgCard}`}
+                  onClick={() => openProject(p)}
+                  data-testid={`project-row-${p.project_id}`}
+                >
+                  <div className="flex flex-col lg:flex-row gap-4">
+                    {/* Left — project details */}
+                    <div className="flex gap-2 min-w-0 lg:w-[60%]">
+                      <div className="flex items-start gap-1 shrink-0" onClick={(e) => e.stopPropagation()} {...projectDragProps(p.project_id)}>
                         {canManageProjects && (
-                          <GripVertical className={`h-4 w-4 ${textSecondary} cursor-grab shrink-0`} />
+                          <GripVertical className={`h-4 w-4 mt-1.5 ${textSecondary} cursor-grab shrink-0`} />
                         )}
                         <button
                           type="button"
@@ -4206,160 +4274,113 @@ export default function ProjectsPanel({
                           {p.is_pinned ? <Pin className="h-4 w-4 fill-current" /> : <PinOff className="h-4 w-4" />}
                         </button>
                       </div>
-                    </td>
-                    <td className="px-4 py-3 max-w-[300px]">
-                      <p className={`font-medium ${textPrimary} break-words leading-snug`} title={p.name}>{p.name}</p>
-                      <p className={`text-xs ${textSecondary} truncate`}>{p.description || 'No description'}</p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {(p.departments || []).map(dv => {
-                          const d = DEPARTMENTS.find(x => x.value === dv);
-                          return d ? (
-                            <Badge key={dv} className="bg-[#6366f1]/20 text-[#6366f1] text-xs">{d.label}</Badge>
-                          ) : null;
-                        })}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className={`flex items-center gap-1 text-xs ${textSecondary}`}>
-                        {(p.client_name || p.client_id) && <Building2 className="h-3 w-3 flex-shrink-0" />}
-                        <span className="truncate max-w-[140px]" data-testid={`project-row-client-${p.project_id}`}>
-                          {p.client_name || (clients.find(c => c.client_id === p.client_id)?.display_name) || '—'}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      {canManageProjects ? (
-                        <select
-                          value={p.status || 'active'}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => updateProjectRowStatus(p, e.target.value)}
-                          className={`w-full px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
-                          data-testid={`project-row-status-select-${p.project_id}`}
-                        >
-                          {statusOptionsFor(p).map(s => (
-                            <option key={s} value={s}>{s}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <Badge className="bg-[#10b981]/20 text-[#10b981]">{p.status || 'active'}</Badge>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {p.project_type ? (
-                        <Badge className="bg-[#8b5cf6]/20 text-[#8b5cf6] text-xs capitalize">{p.project_type}</Badge>
-                      ) : (
-                        <span className={`text-xs ${textSecondary}`}>—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`flex items-center gap-1 text-xs ${textSecondary}`}>
-                        <Calendar className="h-3 w-3" />{fmtDate(p.start_date)}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`flex items-center gap-1 text-xs ${textSecondary}`}>
-                        <Calendar className="h-3 w-3" />{fmtDate(p.due_date)}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      {(() => {
-                        const info = dueBalanceInfo(p.due_date);
-                        return info ? (
-                          <span className="text-xs font-medium" style={{ color: info.color }}>{info.label}</span>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 flex-1 min-w-0">
+                        {detailField('Project', (
+                          <>
+                            <p className="font-semibold break-words leading-snug">{p.name}</p>
+                            <p className={`text-xs truncate ${textSecondary}`}>{p.description || 'No description'}</p>
+                          </>
+                        ))}
+                        {detailField('Departments', (
+                          <div className="flex flex-wrap gap-1">
+                            {(p.departments || []).map(dv => {
+                              const d = DEPARTMENTS.find(x => x.value === dv);
+                              return d ? <Badge key={dv} className="bg-[#6366f1]/20 text-[#6366f1] text-xs">{d.label}</Badge> : null;
+                            })}
+                            {!(p.departments || []).length && '—'}
+                          </div>
+                        ))}
+                        {detailField('Client', <p className="truncate" title={clientName} data-testid={`project-row-client-${p.project_id}`}>{clientName || '—'}</p>)}
+                        {detailField('Status', canManageProjects ? (
+                          <select
+                            value={p.status || 'active'}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => updateProjectRowStatus(p, e.target.value)}
+                            className={`w-full max-w-[200px] px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
+                            data-testid={`project-row-status-select-${p.project_id}`}
+                          >
+                            {statusOptionsFor(p).map(s => <option key={s} value={s}>{s}</option>)}
+                          </select>
                         ) : (
-                          <span className={`text-xs ${textSecondary}`}>—</span>
-                        );
-                      })()}
-                    </td>
-                    {deptFilter === 'website' && (
-                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        {p.website_link ? (
+                          <Badge className="bg-[#10b981]/20 text-[#10b981]">{p.status || 'active'}</Badge>
+                        ))}
+                        {detailField('Type', p.project_type ? <Badge className="bg-[#8b5cf6]/20 text-[#8b5cf6] text-xs capitalize">{p.project_type}</Badge> : '—')}
+                        {detailField('Start Date', fmtDate(p.start_date))}
+                        {detailField('Due Date', fmtDate(p.due_date))}
+                        {detailField('Due Balance', balance ? <span className="font-medium" style={{ color: balance.color }}>{balance.label}</span> : '—')}
+                        {deptFilter === 'website' && detailField('Weblink', p.website_link ? (
                           <a
                             href={normalizeUrl(p.website_link)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-xs text-[#6366f1] hover:underline"
+                            onClick={(e) => e.stopPropagation()}
+                            className="text-[#6366f1] hover:underline"
                             data-testid={`project-row-weblink-${p.project_id}`}
                           >
                             Visit
                           </a>
-                        ) : (
-                          <span className={`text-xs ${textSecondary}`}>—</span>
-                        )}
-                      </td>
-                    )}
-                    {statusFilter === 'Hand Over' && (
-                      <td className="px-4 py-3">
-                        <span className={`text-xs ${textSecondary}`}>{fmtDate(p.handover?.handover_date)}</span>
-                      </td>
-                    )}
-                    {statusFilter === 'Hand Over' && (
-                      <td className="px-4 py-3 max-w-[220px]">
-                        <span className={`text-xs ${textSecondary} truncate block`}>{p.handover?.remarks || '—'}</span>
-                      </td>
-                    )}
-                    <td className="px-4 py-3">
-                      <span className={`flex items-center gap-1 text-xs ${textSecondary}`}>
-                        <ListChecks className="h-3 w-3" />{p.task_count || 0}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`flex items-center gap-1 text-xs ${textSecondary}`}>
-                        <Users className="h-3 w-3" />{p.members?.length || 0}
-                      </span>
-                    </td>
-                    {role === 'super_admin' && (
-                      <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => { setDeleteTargetProject(p); setDeleteProjectPassword(''); setShowDeleteProjectModal(true); }}
-                          className="p-1 text-red-500 hover:text-red-400"
-                          title="Delete project"
-                          data-testid={`project-row-delete-${p.project_id}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                  {/* Progress spans the full row width, under the project's details */}
-                  <tr>
-                    <td
-                      colSpan={11 + (deptFilter === 'website' ? 1 : 0) + (statusFilter === 'Hand Over' ? 2 : 0) + (role === 'super_admin' ? 1 : 0)}
-                      className="px-4 pb-3"
-                      data-testid={`project-row-progress-${p.project_id}`}
-                    >
-                      {(() => {
-                        const total = p.task_count || 0;
-                        const approved = p.approved_task_count || 0;
-                        const pending = p.pending_approval_task_count || 0;
-                        const approvedPct = total ? (approved / total) * 100 : 0;
-                        const pendingPct = total ? (pending / total) * 100 : 0;
-                        return (
-                          <div className="flex flex-col gap-1">
-                            <div className={`flex items-center justify-between gap-3 text-[11px] ${textSecondary}`}>
-                              <span>{total === 0 ? 'No tasks' : `${approved}/${total} approved${pending ? ` · ${pending} pending` : ''}`}</span>
-                              {total > 0 && <span className={`font-medium ${textPrimary}`}>{Math.floor(approvedPct)}%</span>}
-                            </div>
-                            <div className={`w-full h-2 rounded-full overflow-hidden flex ${bgSecondary}`}>
-                              <div className="h-full bg-[#10b981]" style={{ width: `${approvedPct}%` }} />
-                              <div className="h-full bg-[#f59e0b]" style={{ width: `${pendingPct}%` }} />
-                            </div>
+                        ) : '—')}
+                        {statusFilter === 'Hand Over' && detailField('Handover Date', fmtDate(p.handover?.handover_date))}
+                        {statusFilter === 'Hand Over' && detailField('Remarks', <p className="truncate" title={p.handover?.remarks}>{p.handover?.remarks || '—'}</p>)}
+                      </div>
+                    </div>
+
+                    {/* Right — task details */}
+                    <div className={`flex-1 min-w-0 border-t lg:border-t-0 lg:border-l pt-4 lg:pt-0 lg:pl-4 ${borderColor}`} data-testid={`project-row-tasks-${p.project_id}`}>
+                      <div className={`flex items-center justify-between gap-3 mb-2 text-xs ${textSecondary}`}>
+                        <span className="text-[11px] uppercase tracking-wide">Task Details</span>
+                        <span className="flex items-center gap-3">
+                          <span className="flex items-center gap-1" title="Project members"><Users className="h-3 w-3" />{p.members?.length || 0}</span>
+                          {role === 'super_admin' && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); setDeleteTargetProject(p); setDeleteProjectPassword(''); setShowDeleteProjectModal(true); }}
+                              className="p-1 text-red-500 hover:text-red-400"
+                              title="Delete project"
+                              data-testid={`project-row-delete-${p.project_id}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                        {[
+                          ['Total Task', total, ''],
+                          ['Todo', counts.todo_task_count || 0, 'text-[#6366f1]'],
+                          ['Progress', counts.progress_task_count || 0, 'text-[#3b82f6]'],
+                          ['Approval', awaiting, 'text-[#f59e0b]'],
+                          ['Completed', done, 'text-[#10b981]'],
+                        ].map(([label, value, color]) => (
+                          <div key={label} className={`rounded-lg px-2 py-3 text-center min-w-0 ${bgSecondary}`}>
+                            <p className={`text-xl font-bold leading-tight ${color || textPrimary}`}>{value}</p>
+                            <p className={`text-[11px] mt-0.5 ${textSecondary}`}>{label}</p>
                           </div>
-                        );
-                      })()}
-                    </td>
-                  </tr>
-                  </tbody>
-                ))}
-            </table>
-            {projects
-              .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
-              .filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter)
-              .length === 0 && (
-              <div className={`p-8 text-center text-sm ${textSecondary}`}>No projects found</div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Bottom — full-width progress */}
+                  <div className="mt-4" data-testid={`project-row-progress-${p.project_id}`}>
+                    <div className={`flex items-center justify-between gap-3 mb-1 text-[11px] ${textSecondary}`}>
+                      <span>{total === 0 ? 'No tasks' : `${done}/${total} completed${awaiting ? ` · ${awaiting} waiting for approval` : ''}`}</span>
+                      {total > 0 && <span className={`font-medium ${textPrimary}`}>{Math.floor(donePct)}%</span>}
+                    </div>
+                    <div className={`w-full h-2 rounded-full overflow-hidden flex ${bgSecondary}`}>
+                      <div className="h-full bg-[#10b981]" style={{ width: `${donePct}%` }} />
+                      <div className="h-full bg-[#f59e0b]" style={{ width: `${awaitingPct}%` }} />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {visibleProjects.length === 0 && (
+              <div className={`p-8 text-center text-sm border rounded-xl ${borderColor} ${bgCard} ${textSecondary}`}>
+                {listCountsFailed ? "Couldn't load task counts for this date — pick the date again or refresh the page"
+                  : !listCountsReady ? 'Loading…'
+                    : listDateKey ? 'No projects have tasks on the selected date' : 'No projects found'}
+              </div>
             )}
           </div>
           )}
