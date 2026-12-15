@@ -90,6 +90,9 @@ const classifySalesStageGroup = (stage) => {
 // registrations (Marketing > BNI Outreach > Campaigns > Boss2026). Stays on
 // the lead whichever stage it moves to.
 // "5 - Harish": the app.drawlead.com host who registered a Boss2026 lead.
+// Main industry for filtering: "Manufacturing (Furniture manufacture)" -> "Manufacturing".
+const industryGroup = (lead) => (lead?.industry || '').split(' (')[0].trim();
+
 const registeredHostLabel = (lead) => (lead?.registered_host
   ? (lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host)
   : '');
@@ -189,6 +192,7 @@ const LeadsPageV2 = () => {
   const [filterLeadOwner, setFilterLeadOwner] = useState(null); // Filter by lead owner
   const [filterService, setFilterService] = useState(null); // Filter by service
   const [filterHost, setFilterHost] = useState(null); // Boss2026 leads: registered host label ("5 - Harish")
+  const [filterIndustry, setFilterIndustry] = useState(null); // main industry ("Construction")
   const [showRoundRobin, setShowRoundRobin] = useState(false);
   const [dateRange, setDateRange] = useState({ from: undefined, to: undefined }); // Default: All Time
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
@@ -1232,7 +1236,8 @@ const LeadsPageV2 = () => {
   // Every filter EXCEPT stage — this is what the stage summary cards count
   // against, so every card shows its true total regardless of which stage
   // (if any) is currently selected as the table filter.
-  const passesNonStageFilters = (lead) => {
+  const passesNonStageFilters = (lead, { skipIndustry = false } = {}) => {
+    if (!skipIndustry && filterIndustry && industryGroup(lead) !== filterIndustry) return false;
     if (filterLeadOwner && lead.lead_owner !== filterLeadOwner) return false;
     if (filterService && lead.service !== filterService) return false;
     if (filterHost && pipeline === 'pre_sales' && registeredHostLabel(lead) !== filterHost) return false;
@@ -1271,7 +1276,19 @@ const LeadsPageV2 = () => {
     );
   };
 
-  const baseFilteredLeads = leads.filter(passesNonStageFilters);
+  const baseFilteredLeads = leads.filter((l) => passesNonStageFilters(l));
+  // Industry dropdown: lead count per main industry within every other filter
+  // (owner, service, host, dates and the selected stage, e.g. Boss 2026).
+  const industryOptions = (() => {
+    const counts = new Map();
+    leads.forEach((l) => {
+      const g = industryGroup(l);
+      if (!g || !passesNonStageFilters(l, { skipIndustry: true })) return;
+      if (filterStage && l.stage_id !== filterStage) return;
+      counts.set(g, (counts.get(g) || 0) + 1);
+    });
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  })();
   const stageFilteredLeads = baseFilteredLeads.filter(lead => !filterStage || lead.stage_id === filterStage);
   const lostStageForFilter = stages.find(s => (s.name || '').toLowerCase().trim() === 'lost');
   const isViewingLostStage = pipeline === 'pre_sales' && lostStageForFilter && filterStage === lostStageForFilter.stage_id;
@@ -2012,6 +2029,24 @@ const LeadsPageV2 = () => {
               );
             })()}
 
+            {/* Industry Filter — main industry with its lead count, e.g. "Construction (90)" */}
+            {(industryOptions.length > 0 || filterIndustry) && (
+              <Select value={filterIndustry || ''} onValueChange={(v) => setFilterIndustry(v === 'all' ? null : v)}>
+                <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[210px] ${bgSecondary}`} data-testid="industry-filter">
+                  <SelectValue placeholder="All Industries" />
+                </SelectTrigger>
+                <SelectContent className="max-h-[360px]">
+                  <SelectItem value="all">All Industries ({industryOptions.reduce((n, [, c]) => n + c, 0)})</SelectItem>
+                  {filterIndustry && !industryOptions.some(([g]) => g === filterIndustry) && (
+                    <SelectItem value={filterIndustry}>{filterIndustry} (0)</SelectItem>
+                  )}
+                  {industryOptions.map(([g, c]) => (
+                    <SelectItem key={g} value={g}>{g} ({c})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+
             {pipeline === 'pre_sales' && isAdmin && (
               <Button variant="outline" className={`${bgSecondary} gap-2 whitespace-nowrap`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
                 <Users className="h-4 w-4" /> Round robin
@@ -2037,7 +2072,7 @@ const LeadsPageV2 = () => {
             )}
 
             {/* Active Filters */}
-            {(filterStage || filterLeadOwner || filterService || (filterHost && pipeline === 'pre_sales')) && (
+            {(filterStage || filterLeadOwner || filterService || filterIndustry || (filterHost && pipeline === 'pre_sales')) && (
               <div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
                 <span className={`text-sm ${textSecondary}`}>Filters:</span>
                 {filterStage && (
@@ -2065,6 +2100,16 @@ const LeadsPageV2 = () => {
                     onClick={() => setFilterService(null)}
                   >
                     {filterService}
+                    <X className="h-3 w-3" />
+                  </Badge>
+                )}
+                {filterIndustry && (
+                  <Badge
+                    className="flex items-center gap-1 cursor-pointer hover:opacity-80 bg-indigo-500"
+                    onClick={() => setFilterIndustry(null)}
+                    data-testid="industry-filter-chip"
+                  >
+                    {filterIndustry}
                     <X className="h-3 w-3" />
                   </Badge>
                 )}
