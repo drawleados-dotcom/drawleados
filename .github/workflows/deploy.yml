@@ -88,7 +88,7 @@ jobs:
         run: |
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  LogLevel ERROR\n' \
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  ConnectionAttempts 3\n  ServerAliveInterval 15\n  ServerAliveCountMax 4\n  LogLevel ERROR\n' \
             "$SSH_HOST" "$SSH_USER" "${SSH_PORT:-22}" > ~/.ssh/config
 
       # REACT_APP_BACKEND_URL is baked into the bundle at build time; production's
@@ -97,7 +97,7 @@ jobs:
       - name: Read production REACT_APP_BACKEND_URL
         id: url
         run: |
-          url=$(ssh vps 'bash -s' <<'EOS'
+          cat > /tmp/read-url.sh <<'EOS'
           set -e
           u=$(sed -n 's/^REACT_APP_BACKEND_URL=//p' /opt/drawlead/deploy/.env | head -n1 | tr -d '\r')
           u=${u#\"}; u=${u%\"}; u=${u#\'}; u=${u%\'}
@@ -108,7 +108,13 @@ jobs:
           fi
           printf '%s' "$u"
           EOS
-          )
+          # The VPS sometimes refuses/drops an SSH connection: retry those (exit 255) only.
+          for i in 1 2 3 4; do
+            rc=0; url=$(ssh vps 'bash -s' < /tmp/read-url.sh) || rc=$?
+            [ "$rc" -ne 255 ] && break
+            echo "SSH connection failed (attempt $i/4), retrying in $((i * 15))s" >&2; sleep $((i * 15))
+          done
+          [ "$rc" -eq 0 ] || exit "$rc"
           echo "REACT_APP_BACKEND_URL=$url"
           echo "value=$url" >> "$GITHUB_OUTPUT"
 
@@ -215,7 +221,7 @@ jobs:
         run: |
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  LogLevel ERROR\n' \
+          printf 'Host vps\n  HostName %s\n  User %s\n  Port %s\n  IdentityFile ~/.ssh/deploy_key\n  StrictHostKeyChecking accept-new\n  ConnectTimeout 20\n  ConnectionAttempts 3\n  ServerAliveInterval 15\n  ServerAliveCountMax 4\n  LogLevel ERROR\n' \
             "$SSH_HOST" "$SSH_USER" "${SSH_PORT:-22}" > ~/.ssh/config
 
       - name: Deploy on VPS
@@ -230,10 +236,20 @@ jobs:
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
         run: |
+          umask 077
           {
             for v in GIT_SHA BACKEND_IMAGE FRONTEND_IMAGE GHCR_USER GHCR_TOKEN \
                      RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL; do
               printf 'export %s=%q\n' "$v" "${!v}"
             done
             cat deploy/remote-deploy.sh
-          } | ssh vps 'bash -s'
+          } > "$RUNNER_TEMP/deploy-payload.sh"
+          # Retry only when the SSH connection itself fails (exit 255); the remote
+          # script is idempotent (reset repo, pull images, compose up, health wait).
+          for i in 1 2 3 4; do
+            rc=0; ssh vps 'bash -s' < "$RUNNER_TEMP/deploy-payload.sh" || rc=$?
+            [ "$rc" -ne 255 ] && break
+            echo "SSH connection failed (attempt $i/4), retrying in $((i * 15))s" >&2; sleep $((i * 15))
+          done
+          rm -f "$RUNNER_TEMP/deploy-payload.sh"
+          exit "$rc"
