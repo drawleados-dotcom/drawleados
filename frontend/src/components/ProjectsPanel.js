@@ -4204,7 +4204,7 @@ export default function ProjectsPanel({
     .filter(p => !listDateKey || listCounts.map[p.project_id]);
   const detailField = (label, children, className = '') => (
     <div className={`min-w-0 ${className}`}>
-      <p className={`text-[11px] uppercase tracking-wide mb-1 ${textSecondary}`}>{label}</p>
+      <p className={`text-[11px] uppercase tracking-wide leading-4 ${textSecondary}`}>{label}</p>
       <div className={`text-sm ${textPrimary}`}>{children}</div>
     </div>
   );
@@ -4282,7 +4282,7 @@ export default function ProjectsPanel({
               borderColor={borderColor}
             />
           ) : (
-          <div className="space-y-3" data-testid="projects-list">
+          <div className="space-y-2" data-testid="projects-list">
             {visibleProjects.map(p => {
               const counts = listDateKey ? listCounts.map[p.project_id] : p;
               const total = counts.task_count || 0;
@@ -4295,40 +4295,40 @@ export default function ProjectsPanel({
               return (
                 <div
                   key={p.project_id}
-                  className={`border ${borderColor} rounded-xl p-4 cursor-pointer hover:border-[#6366f1]/60 transition-colors ${bgCard}`}
+                  className={`border ${borderColor} rounded-xl px-4 py-2.5 cursor-pointer hover:border-[#6366f1]/60 transition-colors ${bgCard}`}
                   onClick={() => openProject(p)}
                   data-testid={`project-row-${p.project_id}`}
                 >
-                  <div className="flex flex-col lg:flex-row gap-4">
+                  <div className="flex flex-col lg:flex-row gap-3 lg:gap-4">
                     {/* Left — project details */}
                     <div className="flex gap-2 min-w-0 lg:w-[60%]">
                       <div className="flex items-start gap-1 shrink-0" onClick={(e) => e.stopPropagation()} {...projectDragProps(p.project_id)}>
                         {canManageProjects && (
-                          <GripVertical className={`h-4 w-4 mt-1.5 ${textSecondary} cursor-grab shrink-0`} />
+                          <GripVertical className={`h-4 w-4 mt-1 ${textSecondary} cursor-grab shrink-0`} />
                         )}
                         <button
                           type="button"
                           onClick={() => togglePinProject(p)}
                           disabled={!canManageProjects || (!p.is_pinned && pinnedProjectCount >= pinCap)}
                           title={p.is_pinned ? 'Unpin project' : (pinnedProjectCount >= pinCap ? `Maximum ${pinCap} projects can be pinned${deptFilter !== 'all' ? ' per department' : ''}` : 'Pin project')}
-                          className={`p-1.5 rounded ${p.is_pinned ? 'text-amber-500' : `${textSecondary} ${pinnedProjectCount >= pinCap ? 'opacity-40 cursor-not-allowed' : 'hover:text-amber-500'}`}`}
+                          className={`p-1 rounded ${p.is_pinned ? 'text-amber-500' : `${textSecondary} ${pinnedProjectCount >= pinCap ? 'opacity-40 cursor-not-allowed' : 'hover:text-amber-500'}`}`}
                           data-testid={`project-row-pin-${p.project_id}`}
                         >
                           {p.is_pinned ? <Pin className="h-4 w-4 fill-current" /> : <PinOff className="h-4 w-4" />}
                         </button>
                       </div>
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 flex-1 min-w-0">
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-1.5 flex-1 min-w-0">
                         {detailField('Project', (
                           <>
                             <p className="font-semibold break-words leading-snug">{p.name}</p>
-                            <p className={`text-xs truncate ${textSecondary}`}>{p.description || 'No description'}</p>
+                            {p.description && <p className={`text-xs truncate ${textSecondary}`} title={p.description}>{p.description}</p>}
                           </>
                         ))}
                         {detailField('Departments', (
                           <div className="flex flex-wrap gap-1">
                             {(p.departments || []).map(dv => {
                               const d = DEPARTMENTS.find(x => x.value === dv);
-                              return d ? <Badge key={dv} className="bg-[#6366f1]/20 text-[#6366f1] text-xs">{d.label}</Badge> : null;
+                              return d ? <Badge key={dv} className="bg-[#6366f1]/20 text-[#6366f1] text-xs py-0">{d.label}</Badge> : null;
                             })}
                             {!(p.departments || []).length && '—'}
                           </div>
@@ -4339,7 +4339,7 @@ export default function ProjectsPanel({
                             value={p.status || 'active'}
                             onClick={(e) => e.stopPropagation()}
                             onChange={(e) => updateProjectRowStatus(p, e.target.value)}
-                            className={`w-full max-w-[200px] px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
+                            className={`w-full max-w-[200px] px-2 py-0.5 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
                             data-testid={`project-row-status-select-${p.project_id}`}
                           >
                             {statusOptionsFor(p).map(s => <option key={s} value={s}>{s}</option>)}
@@ -4347,7 +4347,7 @@ export default function ProjectsPanel({
                         ) : (
                           <Badge className="bg-[#10b981]/20 text-[#10b981]">{p.status || 'active'}</Badge>
                         ))}
-                        {detailField('Type', p.project_type ? <Badge className="bg-[#8b5cf6]/20 text-[#8b5cf6] text-xs capitalize">{p.project_type}</Badge> : '—')}
+                        {detailField('Type', p.project_type ? <Badge className="bg-[#8b5cf6]/20 text-[#8b5cf6] text-xs py-0 capitalize">{p.project_type}</Badge> : '—')}
                         {detailField('Start Date', fmtDate(p.start_date))}
                         {detailField('Due Date', fmtDate(p.due_date))}
                         {detailField('Due Balance', balance ? <span className="font-medium" style={{ color: balance.color }}>{balance.label}</span> : '—')}
@@ -4369,8 +4369,8 @@ export default function ProjectsPanel({
                     </div>
 
                     {/* Right — task details */}
-                    <div className={`flex-1 min-w-0 border-t lg:border-t-0 lg:border-l pt-4 lg:pt-0 lg:pl-4 ${borderColor}`} data-testid={`project-row-tasks-${p.project_id}`}>
-                      <div className={`flex items-center justify-between gap-3 mb-2 text-xs ${textSecondary}`}>
+                    <div className={`flex-1 min-w-0 border-t lg:border-t-0 lg:border-l pt-2 lg:pt-0 lg:pl-4 ${borderColor}`} data-testid={`project-row-tasks-${p.project_id}`}>
+                      <div className={`flex items-center justify-between gap-3 mb-1 text-xs ${textSecondary}`}>
                         <span className="text-[11px] uppercase tracking-wide">Task Details</span>
                         <span className="flex items-center gap-3">
                           <span className="flex items-center gap-1" title="Project members"><Users className="h-3 w-3" />{p.members?.length || 0}</span>
@@ -4378,7 +4378,7 @@ export default function ProjectsPanel({
                             <button
                               type="button"
                               onClick={(e) => { e.stopPropagation(); setDeleteTargetProject(p); setDeleteProjectPassword(''); setShowDeleteProjectModal(true); }}
-                              className="p-1 text-red-500 hover:text-red-400"
+                              className="px-1 text-red-500 hover:text-red-400"
                               title="Delete project"
                               data-testid={`project-row-delete-${p.project_id}`}
                             >
@@ -4395,9 +4395,9 @@ export default function ProjectsPanel({
                           ['Approval', awaiting, 'text-[#f59e0b]'],
                           ['Completed', done, 'text-[#10b981]'],
                         ].map(([label, value, color]) => (
-                          <div key={label} className={`rounded-lg px-2 py-3 text-center min-w-0 ${bgSecondary}`}>
-                            <p className={`text-xl font-bold leading-tight ${color || textPrimary}`}>{value}</p>
-                            <p className={`text-[11px] mt-0.5 ${textSecondary}`}>{label}</p>
+                          <div key={label} className={`rounded-lg px-2 py-1.5 text-center min-w-0 ${bgSecondary}`}>
+                            <p className={`text-lg font-bold leading-tight ${color || textPrimary}`}>{value}</p>
+                            <p className={`text-[11px] leading-4 ${textSecondary}`}>{label}</p>
                           </div>
                         ))}
                       </div>
@@ -4405,12 +4405,12 @@ export default function ProjectsPanel({
                   </div>
 
                   {/* Bottom — full-width progress */}
-                  <div className="mt-4" data-testid={`project-row-progress-${p.project_id}`}>
-                    <div className={`flex items-center justify-between gap-3 mb-1 text-[11px] ${textSecondary}`}>
+                  <div className="mt-1.5" data-testid={`project-row-progress-${p.project_id}`}>
+                    <div className={`flex items-center justify-between gap-3 mb-0.5 text-[11px] leading-4 ${textSecondary}`}>
                       <span>{total === 0 ? 'No tasks' : `${done}/${total} completed${awaiting ? ` · ${awaiting} waiting for approval` : ''}`}</span>
                       {total > 0 && <span className={`font-medium ${textPrimary}`}>{Math.floor(donePct)}%</span>}
                     </div>
-                    <div className={`w-full h-2 rounded-full overflow-hidden flex ${bgSecondary}`}>
+                    <div className={`w-full h-1.5 rounded-full overflow-hidden flex ${bgSecondary}`}>
                       <div className="h-full bg-[#10b981]" style={{ width: `${donePct}%` }} />
                       <div className="h-full bg-[#f59e0b]" style={{ width: `${awaitingPct}%` }} />
                     </div>
