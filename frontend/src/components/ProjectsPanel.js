@@ -174,6 +174,7 @@ export default function ProjectsPanel({
   const [deptCategories, setDeptCategories] = useState([]); // [{dept_key, label, categories: [...]}]
   const [deptStatuses, setDeptStatuses] = useState([]); // [{dept_key, label, statuses: [...]}]
   const [statusFilter, setStatusFilter] = useState('all'); // Project List View status sub-tab (only meaningful when deptFilter !== 'all')
+  const [categoryFilter, setCategoryFilter] = useState('all'); // Project List View: all | client | internal
   const [taskStatusFilter, setTaskStatusFilter] = useState('all'); // all | todo | progress | approval | completed
   // Team management for selected project
   const [showTeamModal, setShowTeamModal] = useState(false);
@@ -501,13 +502,15 @@ export default function ProjectsPanel({
 
   const updateProjectField = async (field, value) => {
     if (!selectedProject) return;
+    // The server ignores nulls, so the dropdowns with an empty choice clear with ''.
+    const saved = value || (['project_type', 'project_category'].includes(field) ? '' : null);
     try {
       await axios.patch(
         `${API}/api/projects/${selectedProject.project_id}`,
-        { [field]: value || null },
+        { [field]: saved },
         { headers }
       );
-      setSelectedProject(prev => prev ? { ...prev, [field]: value || null } : prev);
+      setSelectedProject(prev => prev ? { ...prev, [field]: saved } : prev);
       loadProjects();
       toast.success('Project updated');
       return true;
@@ -1197,7 +1200,11 @@ export default function ProjectsPanel({
           selected, since status vocabularies are defined per department
           (Operations → Departments → {Dept} → Status tab). */}
       {!showNotesHistory && (() => {
-        const deptProjects = projects.filter(p => (p.departments || []).includes(deptFilter));
+        const inDept = projects.filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter));
+        const inCategory = (p, cat) => cat === 'all' || p.project_category === cat;
+        // Each control's counts respect the other one's current choice.
+        const deptProjects = inDept.filter(p => inCategory(p, categoryFilter));
+        const statusProjects = inDept.filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter);
         const statuses = deptFilter === 'all' ? [] : (deptStatuses.find(d => d.dept_key === deptFilter)?.statuses || []);
         // The date filter belongs to the project list only — an open project
         // has its own, and Meta's Performance View has its own layout.
@@ -1206,6 +1213,24 @@ export default function ProjectsPanel({
         const controlCls = `h-9 px-3 rounded-lg border ${borderColor} ${bgSecondary} ${textPrimary} text-sm`;
         return (
           <div className="flex flex-wrap justify-end items-center gap-2 mb-4" data-testid="project-status-subtabs">
+            {showDateFilter && (
+              <div className="flex flex-wrap gap-2 mr-auto" data-testid="project-category-tabs">
+                {[['all', 'All'], ['client', 'Client'], ['internal', 'Internal']].map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setCategoryFilter(value)}
+                    aria-pressed={categoryFilter === value}
+                    className={`px-3 py-1.5 rounded-full text-sm transition-all ${
+                      categoryFilter === value ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
+                    }`}
+                    data-testid={`project-category-${value}`}
+                  >
+                    {label} ({statusProjects.filter(p => inCategory(p, value)).length})
+                  </button>
+                ))}
+              </div>
+            )}
             {showDateFilter && (
               <>
                 {listDateFilter === 'single' && (
@@ -1733,6 +1758,23 @@ export default function ProjectsPanel({
                 </select>
               ) : selectedProject.project_type ? (
                 <Badge className="bg-[#8b5cf6]/20 text-[#8b5cf6] capitalize">{selectedProject.project_type}</Badge>
+              ) : null}
+              {canManageProjects ? (
+                <label className={`flex items-center gap-2 text-sm ${textSecondary}`}>
+                  Project Type:
+                  <select
+                    value={selectedProject.project_category || ''}
+                    onChange={(e) => updateProjectField('project_category', e.target.value)}
+                    className={`px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-sm`}
+                    data-testid="project-edit-category-select"
+                  >
+                    <option value="">All</option>
+                    <option value="client">Client</option>
+                    <option value="internal">Internal</option>
+                  </select>
+                </label>
+              ) : selectedProject.project_category ? (
+                <Badge className="bg-[#6366f1]/20 text-[#6366f1] capitalize">{selectedProject.project_category}</Badge>
               ) : null}
             </div>
 
@@ -4158,6 +4200,7 @@ export default function ProjectsPanel({
   const visibleProjects = !listCountsReady ? [] : projects
     .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
     .filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter)
+    .filter(p => categoryFilter === 'all' || p.project_category === categoryFilter)
     .filter(p => !listDateKey || listCounts.map[p.project_id]);
   const detailField = (label, children, className = '') => (
     <div className={`min-w-0 ${className}`}>

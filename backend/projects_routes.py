@@ -7,7 +7,7 @@ user's Operations > My Tasks list with a project badge.
 """
 from fastapi import APIRouter, HTTPException, Request, Query
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Literal
 from datetime import datetime, timezone, timedelta
 import uuid
 import secrets
@@ -39,6 +39,7 @@ class ProjectUpdate(BaseModel):
     departments: Optional[List[str]] = None
     status: Optional[str] = None
     project_type: Optional[str] = None   # onetime | monthly
+    project_category: Optional[Literal["", "client", "internal"]] = None  # "" = All (not sorted yet)
     documents: Optional[List[dict]] = None
     payment_schedule: Optional[dict] = None
     project_expense: Optional[dict] = None
