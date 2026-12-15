@@ -4163,11 +4163,11 @@ export default function ProjectsPanel({
               <thead className={`${bgSecondary} ${textSecondary} text-xs uppercase`}>
                 <tr>
                   <th className="text-left px-2 py-3 w-[5%]" aria-label="Reorder / Pin" />
-                  <th className="text-left px-4 py-3 w-[15%]">Project</th>
+                  <th className="text-left px-4 py-3 w-[17%]">Project</th>
                   <th className="text-left px-4 py-3 w-[8%]">Departments</th>
                   <th className="text-left px-4 py-3 w-[9%]">Client</th>
-                  <th className="text-left px-4 py-3 w-[9%]">Status</th>
-                  <th className="text-left px-4 py-3 w-[6%]">Type</th>
+                  <th className="text-left px-4 py-3 w-[14%]">Status</th>
+                  <th className="text-left px-4 py-3 w-[8%]">Type</th>
                   <th className="text-left px-4 py-3 w-[7%]">Start Date</th>
                   <th className="text-left px-4 py-3 w-[7%]">Due Date</th>
                   <th className="text-left px-4 py-3 w-[6%]">Due Balance</th>
@@ -4175,22 +4175,21 @@ export default function ProjectsPanel({
                   {statusFilter === 'Hand Over' && <th className="text-left px-4 py-3 w-[7%]">Handover Date</th>}
                   {statusFilter === 'Hand Over' && <th className="text-left px-4 py-3 w-[8%]">Remarks</th>}
                   <th className="text-left px-4 py-3 w-[5%]">Tasks</th>
-                  <th className="text-left px-4 py-3 w-[12%]">Progress</th>
-                  <th className="text-left px-4 py-3 w-[5%]">Members</th>
+                  <th className="text-left px-4 py-3 w-[8%]">Members</th>
                   {role === 'super_admin' && <th className="text-right px-4 py-3 w-[5%]">Actions</th>}
                 </tr>
               </thead>
-              <tbody>
-                {projects
+              {projects
                   .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
                   .filter(p => statusFilter === 'all' || (p.status || 'active') === statusFilter)
                   .map(p => (
-                  <tr
+                  <tbody
                     key={p.project_id}
                     className={`border-t ${borderColor} cursor-pointer hover:bg-[#6366f1]/5 transition-colors ${p.is_pinned ? 'bg-amber-500/5' : ''}`}
                     onClick={() => openProject(p)}
                     data-testid={`project-row-${p.project_id}`}
                   >
+                  <tr>
                     <td className="px-2 py-3" onClick={(e) => e.stopPropagation()} {...projectDragProps(p.project_id)}>
                       <div className="flex items-center gap-1">
                         {canManageProjects && (
@@ -4236,7 +4235,7 @@ export default function ProjectsPanel({
                           value={p.status || 'active'}
                           onClick={(e) => e.stopPropagation()}
                           onChange={(e) => updateProjectRowStatus(p, e.target.value)}
-                          className={`px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
+                          className={`w-full px-2 py-1 rounded border ${borderColor} ${bgSecondary} ${textPrimary} text-xs`}
                           data-testid={`project-row-status-select-${p.project_id}`}
                         >
                           {statusOptionsFor(p).map(s => (
@@ -4306,26 +4305,6 @@ export default function ProjectsPanel({
                         <ListChecks className="h-3 w-3" />{p.task_count || 0}
                       </span>
                     </td>
-                    <td className="px-4 py-3 overflow-hidden">
-                      {(() => {
-                        const total = p.task_count || 0;
-                        const approved = p.approved_task_count || 0;
-                        const pending = p.pending_approval_task_count || 0;
-                        const approvedPct = total ? (approved / total) * 100 : 0;
-                        const pendingPct = total ? (pending / total) * 100 : 0;
-                        return (
-                          <div className="flex flex-col gap-1">
-                            <div className={`w-full h-2 rounded-full overflow-hidden flex ${bgSecondary}`}>
-                              <div className="h-full bg-[#10b981]" style={{ width: `${approvedPct}%` }} />
-                              <div className="h-full bg-[#f59e0b]" style={{ width: `${pendingPct}%` }} />
-                            </div>
-                            <span className={`text-[11px] ${textSecondary}`}>
-                              {total === 0 ? 'No tasks' : `${approved}/${total} approved${pending ? ` · ${pending} pending` : ''}`}
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    </td>
                     <td className="px-4 py-3">
                       <span className={`flex items-center gap-1 text-xs ${textSecondary}`}>
                         <Users className="h-3 w-3" />{p.members?.length || 0}
@@ -4345,8 +4324,36 @@ export default function ProjectsPanel({
                       </td>
                     )}
                   </tr>
+                  {/* Progress spans the full row width, under the project's details */}
+                  <tr>
+                    <td
+                      colSpan={11 + (deptFilter === 'website' ? 1 : 0) + (statusFilter === 'Hand Over' ? 2 : 0) + (role === 'super_admin' ? 1 : 0)}
+                      className="px-4 pb-3"
+                      data-testid={`project-row-progress-${p.project_id}`}
+                    >
+                      {(() => {
+                        const total = p.task_count || 0;
+                        const approved = p.approved_task_count || 0;
+                        const pending = p.pending_approval_task_count || 0;
+                        const approvedPct = total ? (approved / total) * 100 : 0;
+                        const pendingPct = total ? (pending / total) * 100 : 0;
+                        return (
+                          <div className="flex flex-col gap-1">
+                            <div className={`flex items-center justify-between gap-3 text-[11px] ${textSecondary}`}>
+                              <span>{total === 0 ? 'No tasks' : `${approved}/${total} approved${pending ? ` · ${pending} pending` : ''}`}</span>
+                              {total > 0 && <span className={`font-medium ${textPrimary}`}>{Math.floor(approvedPct)}%</span>}
+                            </div>
+                            <div className={`w-full h-2 rounded-full overflow-hidden flex ${bgSecondary}`}>
+                              <div className="h-full bg-[#10b981]" style={{ width: `${approvedPct}%` }} />
+                              <div className="h-full bg-[#f59e0b]" style={{ width: `${pendingPct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </td>
+                  </tr>
+                  </tbody>
                 ))}
-              </tbody>
             </table>
             {projects
               .filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter))
