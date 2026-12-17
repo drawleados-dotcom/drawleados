@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import html2canvas from 'html2canvas';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { useTheme } from '../contexts/ThemeContext';
@@ -12,7 +13,7 @@ import {
   Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, X,
   Clock, Briefcase, Users, MapPin, ExternalLink, Link2, Check,
   AlertCircle, Home, Building, Palmtree, Stethoscope, Coffee,
-  CheckCircle2, XCircle, CalendarDays, Award
+  CheckCircle2, XCircle, CalendarDays, Award, Camera, Download, Loader2
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -51,6 +52,10 @@ export default function CalendarPage() {
   // Holiday management (HR Admin)
   const [showHolidayModal, setShowHolidayModal] = useState(false);
   const [holidayForm, setHolidayForm] = useState({ date: '', name: '', type: 'public' });
+
+  // Capture the month calendar as an image (copy / download)
+  const calendarRef = useRef(null);
+  const [capturing, setCapturing] = useState(false);
   
   const token = localStorage.getItem('session_token');
   const headers = { Authorization: `Bearer ${token}` };
@@ -267,6 +272,74 @@ export default function CalendarPage() {
     }
   };
 
+  // Render the month calendar card to a PNG canvas (same look as the UI)
+  const captureCalendar = async () => {
+    const el = calendarRef.current;
+    if (!el) throw new Error('Calendar not ready');
+    return html2canvas(el, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: isDark ? '#09090b' : '#ffffff',
+      onclone: (doc) => {
+        // Hide the copy/download controls in the captured image
+        doc.querySelectorAll('[data-capture-hide]').forEach((n) => {
+          n.style.visibility = 'hidden';
+        });
+      },
+    });
+  };
+
+  // Copy the month calendar image to the clipboard (paste anywhere),
+  // falling back to a download when the clipboard image API is unavailable.
+  const handleCopyCalendar = async () => {
+    setCapturing(true);
+    try {
+      const canvas = await captureCalendar();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Could not render image');
+
+      if (navigator.clipboard && window.ClipboardItem) {
+        try {
+          await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+          toast.success('Calendar copied — paste it anywhere');
+          return;
+        } catch (clipErr) {
+          // Clipboard blocked (permissions / non-secure context) — fall through to download
+        }
+      }
+      // Fallback: download the image
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `calendar-${monthNames[currentMonth - 1]}-${currentYear}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('Calendar image downloaded');
+    } catch (error) {
+      toast.error('Could not copy the calendar');
+    } finally {
+      setCapturing(false);
+    }
+  };
+
+  // Download the month calendar as a PNG image
+  const handleDownloadCalendar = async () => {
+    setCapturing(true);
+    try {
+      const canvas = await captureCalendar();
+      const url = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `calendar-${monthNames[currentMonth - 1]}-${currentYear}.png`;
+      a.click();
+      toast.success('Calendar image downloaded');
+    } catch (error) {
+      toast.error('Could not download the calendar');
+    } finally {
+      setCapturing(false);
+    }
+  };
+
   // Generate calendar days
   const generateCalendarDays = () => {
     const firstDay = new Date(currentYear, currentMonth - 1, 1);
@@ -458,9 +531,9 @@ export default function CalendarPage() {
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* Main Calendar */}
           <div className="lg:col-span-3">
-            <Card className={`${bgCard} border ${borderColor}`}>
+            <Card ref={calendarRef} className={`${bgCard} border ${borderColor}`}>
               <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <Button
                     variant="ghost"
                     onClick={() => {
@@ -477,19 +550,51 @@ export default function CalendarPage() {
                   <CardTitle className={textPrimary}>
                     {monthNames[currentMonth - 1]} {currentYear}
                   </CardTitle>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      if (currentMonth === 12) {
-                        setCurrentMonth(1);
-                        setCurrentYear(currentYear + 1);
-                      } else {
-                        setCurrentMonth(currentMonth + 1);
-                      }
-                    }}
-                  >
-                    <ChevronRight className="h-5 w-5" />
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    {/* Copy / download the month as an image — hidden in the captured image */}
+                    <div className="flex items-center gap-1" data-capture-hide>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={capturing}
+                        onClick={handleCopyCalendar}
+                        title="Copy calendar as image"
+                        className="gap-1.5 text-xs"
+                        data-testid="copy-calendar-btn"
+                      >
+                        {capturing ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Camera className="h-4 w-4" />
+                        )}
+                        <span className="hidden sm:inline">Copy</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={capturing}
+                        onClick={handleDownloadCalendar}
+                        title="Download calendar as image"
+                        className="h-8 w-8 p-0"
+                        data-testid="download-calendar-btn"
+                      >
+                        <Download className="h-4 w-4" />
+                      </Button>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        if (currentMonth === 12) {
+                          setCurrentMonth(1);
+                          setCurrentYear(currentYear + 1);
+                        } else {
+                          setCurrentMonth(currentMonth + 1);
+                        }
+                      }}
+                    >
+                      <ChevronRight className="h-5 w-5" />
+                    </Button>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent>
