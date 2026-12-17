@@ -238,6 +238,65 @@ def calculate_payslip(employee: Dict, attendance: Dict, other_deductions: float 
         "paid_days": present_days
     }
 
+def _compute_invoice_totals(items, gst_type, invoice_gst_rate):
+    """Per-item discount + per-item GST (same maths for create and update).
+    Returns (processed_items, totals). When no item carries a GST rate but the
+    invoice is GST-registered with an invoice-level rate, GST is applied to the
+    discounted subtotal as CGST/SGST instead."""
+    subtotal = total_gst = total_discount = 0.0
+    processed = []
+    for item in items:
+        item_subtotal = float(item["quantity"]) * float(item["rate"])
+        discount_percent = float(item.get("discount_percent") or 0.0)
+        discount_amount = (item_subtotal * discount_percent) / 100
+        after_discount = item_subtotal - discount_amount
+        gst_rate = float(item.get("gst_rate") or 0.0)
+        gst_amount = (after_discount * gst_rate) / 100
+        processed.append({
+            **item,
+            "discount_percent": discount_percent,
+            "discount_amount": round(discount_amount, 2),
+            "amount_before_tax": round(after_discount, 2),
+            "gst_rate": gst_rate,
+            "gst_amount": round(gst_amount, 2),
+            "amount": round(after_discount + gst_amount, 2),
+        })
+        subtotal += item_subtotal
+        total_discount += discount_amount
+        total_gst += gst_amount
+
+    taxable_base = subtotal - total_discount
+    items_have_gst = any((it.get("gst_rate") or 0) > 0 for it in items)
+    if gst_type == "gst" and not items_have_gst and (invoice_gst_rate or 0) > 0:
+        g = calculate_gst(taxable_base, invoice_gst_rate, False)
+        cgst, sgst, igst = g["cgst"], g["sgst"], g["igst"]
+        total = taxable_base + cgst + sgst + igst
+    else:
+        cgst = sgst = igst = 0.0
+        total = taxable_base + total_gst
+    return processed, {
+        "subtotal": round(subtotal, 2), "total_discount": round(total_discount, 2),
+        "cgst": cgst, "sgst": sgst, "igst": igst, "total_amount": round(total, 2),
+    }
+
+
+def _item_doc(invoice_id: str, item: dict) -> dict:
+    return {
+        "item_id": f"item_{uuid.uuid4().hex[:12]}",
+        "invoice_id": invoice_id,
+        "service_name": item["service_name"],
+        "description": item.get("description", "") or "",
+        "quantity": item["quantity"],
+        "rate": item["rate"],
+        "discount_percent": item["discount_percent"],
+        "discount_amount": item["discount_amount"],
+        "amount_before_tax": item["amount_before_tax"],
+        "gst_rate": item["gst_rate"],
+        "gst_amount": item["gst_amount"],
+        "amount": item["amount"],
+    }
+
+
 # ============== INVOICE ROUTES ==============
 
 @finance_router.post("/invoices")
@@ -266,58 +325,10 @@ async def create_invoice(invoice_data: InvoiceCreate, request: Request):
             )
         
         # Calculate totals with per-item GST and discounts
-        subtotal = 0.0
-        total_gst = 0.0
-        total_discount = 0.0
-        
-        processed_items = []
-        for item in invoice_data.items:
-            # Calculate item amount
-            item_subtotal = item["quantity"] * item["rate"]
-            
-            # Apply discount
-            discount_percent = item.get("discount_percent", 0.0)
-            discount_amount = (item_subtotal * discount_percent) / 100
-            amount_after_discount = item_subtotal - discount_amount
-            
-            # Apply GST
-            gst_rate = item.get("gst_rate", 0.0)
-            gst_amount = (amount_after_discount * gst_rate) / 100
-            final_amount = amount_after_discount + gst_amount
-            
-            processed_items.append({
-                **item,
-                "discount_percent": discount_percent,
-                "discount_amount": round(discount_amount, 2),
-                "amount_before_tax": round(amount_after_discount, 2),
-                "gst_rate": gst_rate,
-                "gst_amount": round(gst_amount, 2),
-                "amount": round(final_amount, 2)
-            })
-            
-            subtotal += item_subtotal
-            total_discount += discount_amount
-            total_gst += gst_amount
-        
-        # Calculate invoice-level GST if gst_type is 'gst'
-        # Always honor per-item discounts. When the invoice carries a flat
-        # invoice-level gst_rate AND items have no per-item gst_rate, fall back
-        # to invoice-level GST on the discounted subtotal. Otherwise, use the
-        # per-item totals already computed above.
-        taxable_base = subtotal - total_discount
-        items_have_gst = any((it.get("gst_rate") or 0) > 0 for it in invoice_data.items)
+        processed_items, totals = _compute_invoice_totals(invoice_data.items, invoice_data.gst_type, invoice_data.gst_rate)
+        subtotal, total_discount = totals["subtotal"], totals["total_discount"]
+        cgst, sgst, igst, total = totals["cgst"], totals["sgst"], totals["igst"], totals["total_amount"]
 
-        if invoice_data.gst_type == "gst" and not items_have_gst and (invoice_data.gst_rate or 0) > 0:
-            gst_calc = calculate_gst(taxable_base, invoice_data.gst_rate, False)
-            cgst = gst_calc["cgst"]
-            sgst = gst_calc["sgst"]
-            igst = gst_calc["igst"]
-            total = taxable_base + cgst + sgst + igst
-        else:
-            cgst = sgst = igst = 0.0
-            # Use item-level GST totals (per-item discount + per-item gst_rate)
-            total = taxable_base + total_gst
-        
         # Create invoice
         invoice_id = f"inv_{uuid.uuid4().hex[:12]}"
         invoice_doc = {
@@ -456,45 +467,16 @@ async def update_invoice(invoice_id: str, invoice_data: InvoiceUpdate, request: 
     
     update_data = invoice_data.model_dump(exclude_unset=True, exclude={"items"})
     
-    # Recalculate if items changed
+    # Recalculate if items changed — same per-item discount / GST maths as create,
+    # so each line keeps its Disc % and Tax % (the old path dropped them).
     if invoice_data.items:
-        subtotal = sum(item["quantity"] * item["rate"] for item in invoice_data.items)
-        
-        gst_type = invoice_data.gst_type or invoice["gst_type"]
-        gst_rate = invoice_data.gst_rate if invoice_data.gst_rate is not None else invoice["gst_rate"]
-        
-        if gst_type == "gst":
-            gst_calc = calculate_gst(subtotal, gst_rate, False)
-            update_data.update({
-                "subtotal": round(subtotal, 2),
-                "cgst": gst_calc["cgst"],
-                "sgst": gst_calc["sgst"],
-                "igst": gst_calc["igst"],
-                "total_amount": round(subtotal + gst_calc["cgst"] + gst_calc["sgst"] + gst_calc["igst"], 2)
-            })
-        else:
-            update_data.update({
-                "subtotal": round(subtotal, 2),
-                "cgst": 0.0,
-                "sgst": 0.0,
-                "igst": 0.0,
-                "total_amount": round(subtotal, 2)
-            })
-        
-        # Update items
+        gst_type = invoice_data.gst_type or invoice.get("gst_type")
+        gst_rate = invoice_data.gst_rate if invoice_data.gst_rate is not None else invoice.get("gst_rate")
+        processed_items, totals = _compute_invoice_totals(invoice_data.items, gst_type, gst_rate)
+        update_data.update(totals)
         await db.invoice_items.delete_many({"invoice_id": invoice_id})
-        for item in invoice_data.items:
-            item_id = f"item_{uuid.uuid4().hex[:12]}"
-            item_doc = {
-                "item_id": item_id,
-                "invoice_id": invoice_id,
-                "service_name": item["service_name"],
-                "description": item.get("description"),
-                "quantity": item["quantity"],
-                "rate": item["rate"],
-                "amount": round(item["quantity"] * item["rate"], 2)
-            }
-            await db.invoice_items.insert_one(item_doc)
+        for item in processed_items:
+            await db.invoice_items.insert_one(_item_doc(invoice_id, item))
     
     update_data["updated_at"] = datetime.now(timezone.utc)
     

@@ -77,16 +77,21 @@ const InvoicePreviewModal = ({ invoice, onClose }) => {
   const num = (v) => Number(v || 0);
   const money = (v) => `₹${formatCurrencyINR(v)}`;
   const items = invoice.items || [];
+  // Invoices edited before the per-item fix were saved without item GST (and
+  // with a pre-tax amount) but carry invoice-level GST: show that rate per row.
+  const invoiceLevelGst = (invoice.gst_type || 'gst').toLowerCase() === 'gst'
+    && num(invoice.cgst) + num(invoice.sgst) + num(invoice.igst) > 0;
   const rows = items.map((it) => {
     const qty = num(it.quantity);
     const rate = num(it.rate);
     const discPct = num(it.discount_percent ?? it.discount_percentage);
-    const gstPct = num(it.gst_rate ?? it.gst_percentage);
+    const legacy = it.gst_rate == null && it.gst_percentage == null && invoiceLevelGst;
+    const gstPct = legacy ? num(invoice.gst_rate) : num(it.gst_rate ?? it.gst_percentage);
     const base = qty * rate;
     const discAmt = it.discount_amount != null ? num(it.discount_amount) : (base * discPct) / 100;
     const taxable = base - discAmt;
-    const gstAmt = it.gst_amount != null ? num(it.gst_amount) : (taxable * gstPct) / 100;
-    const amount = it.amount != null ? num(it.amount) : taxable + gstAmt;
+    const gstAmt = !legacy && it.gst_amount != null ? num(it.gst_amount) : (taxable * gstPct) / 100;
+    const amount = !legacy && it.amount != null ? num(it.amount) : taxable + gstAmt;
     return { ...it, qty, rate, discPct, gstPct, discAmt, gstAmt, amount };
   });
   const itemSubtotal = rows.reduce((a, r) => a + r.qty * r.rate, 0);
