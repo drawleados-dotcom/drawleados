@@ -24,6 +24,7 @@ import { toast } from 'sonner';
 import axios from 'axios';
 import { BarChart, Bar, ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import PayrollManagementTab from '../components/hr/PayrollManagementTab';
+import ClaudeAccountsTab from '../components/hr/ClaudeAccountsTab';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -95,6 +96,7 @@ export default function HRAdminPage() {
   const { isDark } = useTheme();
   const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('employees');
+  const [othersSubTab, setOthersSubTab] = useState('claude');
   const token = localStorage.getItem('session_token');
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
   
@@ -1280,6 +1282,7 @@ export default function HRAdminPage() {
     { id: 'quotes', label: 'Quotes', icon: FileText, hrManagerAccess: false },
     { id: 'my-profile-config', label: 'My Profile Config', icon: Settings, hrManagerAccess: false },
     { id: 'org-structure', label: 'Org Structure', icon: Network, hrManagerAccess: true },
+    { id: 'others', label: 'Others', icon: Layers, hrManagerAccess: false },
   ];
 
   // Filter tabs based on role - HR Manager only sees specific tabs
@@ -1782,6 +1785,36 @@ export default function HRAdminPage() {
 
         {/* Org Structure Tab handled by separate route to keep this file lean — see /org-structure */}
         {/* Recruitment Tab handled by separate route to keep this file lean — see /recruitment */}
+
+        {/* Others Tab */}
+        {activeTab === 'others' && (
+          <div className="space-y-5" data-testid="others-tab">
+            <div className="flex gap-2">
+              {[{ id: 'claude', label: 'Claude' }].map(t => (
+                <Button
+                  key={t.id}
+                  size="sm"
+                  onClick={() => setOthersSubTab(t.id)}
+                  className={othersSubTab === t.id ? 'bg-[#6366f1] !text-white' : `${bgSecondary} ${textSecondary} ${hoverBg}`}
+                  data-testid={`others-sub-tab-${t.id}`}
+                >
+                  {t.label}
+                </Button>
+              ))}
+            </div>
+            {othersSubTab === 'claude' && (
+              <ClaudeAccountsTab
+                employees={employees}
+                headers={headers}
+                bgCard={bgCard}
+                bgSecondary={bgSecondary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                borderColor={borderColor}
+              />
+            )}
+          </div>
+        )}
 
         {/* Reviews Tab */}
         {activeTab === 'reviews' && (

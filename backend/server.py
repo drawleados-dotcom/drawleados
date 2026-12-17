@@ -67,6 +67,7 @@ from linkedin_connections_routes import linkedin_connections_router
 from sheets_routes import sheets_router
 from access import has_hr_access
 from org_tree_routes import org_tree_router, init_org_tree_db
+from claude_accounts_routes import claude_accounts_router, init_claude_accounts_db
 from db_admin_routes import db_admin_router, init_db_admin
 from clients_routes import clients_router, init_clients_db
 from client_master_routes import client_master_router
@@ -122,6 +123,7 @@ set_approvals_db(db)
 init_additional_tasks_db(db)
 init_meetings_db(db)
 init_org_tree_db(db)
+init_claude_accounts_db(db)
 init_db_admin(db)
 init_push_db(db)
 
@@ -3137,6 +3139,7 @@ api_router.include_router(bni_campaign_router)
 api_router.include_router(linkedin_connections_router)
 api_router.include_router(sheets_router)
 api_router.include_router(org_tree_router)
+api_router.include_router(claude_accounts_router)
 api_router.include_router(meta_reports_router)
 api_router.include_router(meta_payments_router)
 api_router.include_router(meta_import_router)
