@@ -290,6 +290,8 @@ export default function CalendarPage() {
       const dayOfWeek = new Date(currentYear, currentMonth - 1, i).getDay();
       const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
       const isSpecialWorking = specialWorkingDays.includes(dateStr);
+      // Sundays are a default weekly off (shown red, like a holiday) unless flagged a special working day
+      const isWeeklyOff = dayOfWeek === 0 && !isSpecialWorking;
       const holiday = holidays.find(h => h.date === dateStr);
       const attendance = calendarData[dateStr];
       const leave = leaves.find(l => {
@@ -311,6 +313,7 @@ export default function CalendarPage() {
         day: i,
         date: dateStr,
         isWeekend,
+        isWeeklyOff,
         isSpecialWorking,
         holiday,
         attendance,
@@ -329,8 +332,8 @@ export default function CalendarPage() {
     
     const baseStyle = 'w-full h-full min-h-[80px] p-1 rounded-lg border-2 transition-all cursor-pointer flex flex-col';
     
-    if (dayObj.holiday) {
-      return `${baseStyle} bg-[#ef4444]/10 border-[#ef4444]/50 hover:border-[#ef4444]`;
+    if (dayObj.holiday || dayObj.isWeeklyOff) {
+      return `${baseStyle} bg-[#ef4444] border-[#ef4444] hover:border-[#dc2626] hover:bg-[#dc2626]`;
     }
     if (dayObj.leave) {
       const leaveType = dayObj.leave.leave_type;
@@ -366,10 +369,12 @@ export default function CalendarPage() {
   // Monthly attendance summary — present / absent / holidays / worked-on-holiday / leave / total hours
   const monthStats = useMemo(() => {
     let present = 0, absent = 0, holidays = 0, workedOnHoliday = 0, leave = 0,
-      workedOnWeekOff = 0, totalHours = 0;
+      workedOnWeekOff = 0, totalHours = 0, totalDays = 0, weekOffDays = 0,
+      workingDays = 0;
 
     for (const d of days) {
       if (!d.day) continue;
+      totalDays++;
       const hours = d.attendance?.total_hours || 0;
       const didWork = !!d.attendance?.clock_in;
       totalHours += hours;
@@ -379,20 +384,31 @@ export default function CalendarPage() {
         if (didWork) workedOnHoliday++;
         continue;
       }
-      if (d.leave) {
-        leave++;
+      if (d.isWeekend && !d.isSpecialWorking) {
+        weekOffDays++;
+        if (didWork) workedOnWeekOff++;
         continue;
       }
-      if (d.isWeekend && !d.isSpecialWorking) {
-        if (didWork) workedOnWeekOff++;
+      // A plannable working day (weekday, not a holiday / week-off)
+      workingDays++;
+      if (d.leave) {
+        leave++;
         continue;
       }
       if (didWork) present++;
       else if (d.date <= today) absent++;
     }
 
-    return { present, absent, holidays, workedOnHoliday, leave, workedOnWeekOff, totalHours };
-  }, [days, today]);
+    // Extra leave = leave taken beyond the monthly allocation (casual + sick)
+    const allocation = (monthlyLeaveBalance?.monthly_allocation?.casual ?? 2)
+      + (monthlyLeaveBalance?.monthly_allocation?.sick ?? 2);
+    const extraLeave = Math.max(0, leave - allocation);
+
+    return {
+      present, absent, holidays, workedOnHoliday, leave, workedOnWeekOff,
+      totalHours, totalDays, weekOffDays, workingDays, extraLeave,
+    };
+  }, [days, today, monthlyLeaveBalance]);
 
   // Per-week total worked hours (for the "Total" column in the grid)
   const weekTotals = useMemo(
@@ -501,11 +517,11 @@ export default function CalendarPage() {
                             data-testid={`calendar-day-${dayObj.date}`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className={`text-sm font-medium ${dayObj.date === today ? 'bg-[#6366f1] text-white rounded-full w-6 h-6 flex items-center justify-center' : textPrimary}`}>
+                              <span className={`text-sm font-medium ${dayObj.date === today ? 'bg-[#6366f1] text-white rounded-full w-6 h-6 flex items-center justify-center' : (dayObj.holiday || dayObj.isWeeklyOff) ? 'text-white' : textPrimary}`}>
                                 {dayObj.day}
                               </span>
                               {dayObj.tasks && dayObj.tasks.length > 0 && (
-                                <Badge className="bg-[#6366f1]/20 text-[#6366f1] text-[10px] px-1.5 py-0">
+                                <Badge className={`text-[10px] px-1.5 py-0 ${(dayObj.holiday || dayObj.isWeeklyOff) ? 'bg-white/20 text-white' : 'bg-[#6366f1]/20 text-[#6366f1]'}`}>
                                   {dayObj.tasks.length} {dayObj.tasks.length === 1 ? 'task' : 'tasks'}
                                 </Badge>
                               )}
@@ -515,7 +531,15 @@ export default function CalendarPage() {
                             <div className="flex flex-col justify-end h-full gap-0.5 mt-1">
                               {dayObj.holiday && (
                                 <div className="flex items-center gap-1">
-                                  <span className="text-[10px] text-[#ef4444] truncate">{dayObj.holiday.name}</span>
+                                  <span className="text-[10px] text-white truncate">{dayObj.holiday.name}</span>
+                                  {dayObj.attendance?.clock_in && (
+                                    <Award className="h-3 w-3 text-[#8b5cf6] shrink-0" />
+                                  )}
+                                </div>
+                              )}
+                              {!dayObj.holiday && dayObj.isWeeklyOff && (
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] text-white truncate">Weekly Off</span>
                                   {dayObj.attendance?.clock_in && (
                                     <Award className="h-3 w-3 text-[#8b5cf6] shrink-0" />
                                   )}
@@ -606,6 +630,45 @@ export default function CalendarPage() {
 
           {/* Right Sidebar */}
           <div className="space-y-4">
+            {/* Month Summary */}
+            <Card className={`${bgCard} border ${borderColor}`}>
+              <CardHeader className="pb-2">
+                <CardTitle className={`text-sm ${textPrimary}`}>
+                  Month Summary
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CalendarDays className="h-4 w-4 text-[#6366f1]" />
+                    <span className={`text-sm ${textSecondary}`}>Total Month Days</span>
+                  </div>
+                  <span className={`font-bold ${textPrimary}`}>{monthStats.totalDays}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Briefcase className="h-4 w-4 text-[#22c55e]" />
+                    <span className={`text-sm ${textSecondary}`}>Total Working Days</span>
+                  </div>
+                  <span className="font-bold text-[#22c55e]">{monthStats.workingDays}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CalendarDays className="h-4 w-4 text-[#ef4444]" />
+                    <span className={`text-sm ${textSecondary}`}>Week-Offs &amp; Holidays</span>
+                  </div>
+                  <span className="font-bold text-[#ef4444]">{monthStats.weekOffDays + monthStats.holidays}</span>
+                </div>
+                <div className={`flex items-center justify-between pt-2 border-t ${borderColor}`}>
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 text-[#f59e0b]" />
+                    <span className={`text-sm ${textSecondary}`}>Total Extra Leave</span>
+                  </div>
+                  <span className="font-bold text-[#f59e0b]">{monthStats.extraLeave}</span>
+                </div>
+              </CardContent>
+            </Card>
+
             {/* Monthly Leave Balance */}
             <Card className={`${bgCard} border ${borderColor}`}>
               <CardHeader className="pb-2">
