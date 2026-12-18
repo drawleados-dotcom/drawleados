@@ -1829,6 +1829,26 @@ const LeadsPageV2 = () => {
               {filteredLeads.length} in range <X className="h-3 w-3" />
             </Badge>
           )}
+
+          {/* Industry Filter — sits next to the date filter; narrows the whole
+              page (stage summary cards, pill tabs and the list) to one main
+              industry, e.g. "Construction (50)". */}
+          {(industryOptions.length > 0 || filterIndustry) && (
+            <Select value={filterIndustry || ''} onValueChange={(v) => setFilterIndustry(v === 'all' ? null : v)}>
+              <SelectTrigger className={`md:ml-auto flex-1 min-w-[150px] md:flex-none md:w-[210px] ${bgSecondary}`} data-testid="industry-filter">
+                <SelectValue placeholder="All Industries" />
+              </SelectTrigger>
+              <SelectContent className="max-h-[360px]">
+                <SelectItem value="all">All Industries ({industryOptions.reduce((n, [, c]) => n + c, 0)})</SelectItem>
+                {filterIndustry && !industryOptions.some(([g]) => g === filterIndustry) && (
+                  <SelectItem value={filterIndustry}>{filterIndustry} (0)</SelectItem>
+                )}
+                {industryOptions.map(([g, c]) => (
+                  <SelectItem key={g} value={g}>{g} ({c})</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
 
         {/* Stage Summary Cards — one small clickable card per actual stage of
@@ -2029,23 +2049,7 @@ const LeadsPageV2 = () => {
               );
             })()}
 
-            {/* Industry Filter — main industry with its lead count, e.g. "Construction (90)" */}
-            {(industryOptions.length > 0 || filterIndustry) && (
-              <Select value={filterIndustry || ''} onValueChange={(v) => setFilterIndustry(v === 'all' ? null : v)}>
-                <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[210px] ${bgSecondary}`} data-testid="industry-filter">
-                  <SelectValue placeholder="All Industries" />
-                </SelectTrigger>
-                <SelectContent className="max-h-[360px]">
-                  <SelectItem value="all">All Industries ({industryOptions.reduce((n, [, c]) => n + c, 0)})</SelectItem>
-                  {filterIndustry && !industryOptions.some(([g]) => g === filterIndustry) && (
-                    <SelectItem value={filterIndustry}>{filterIndustry} (0)</SelectItem>
-                  )}
-                  {industryOptions.map(([g, c]) => (
-                    <SelectItem key={g} value={g}>{g} ({c})</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
+            {/* Industry Filter moved next to the Date Filter (top row). */}
 
             {pipeline === 'pre_sales' && isAdmin && (
               <Button variant="outline" className={`${bgSecondary} gap-2 whitespace-nowrap`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
@@ -2140,6 +2144,9 @@ const LeadsPageV2 = () => {
           ) : (
             <ListView
               leads={filteredLeads}
+              stageCountLeads={baseFilteredLeads}
+              stageFilter={filterStage}
+              onStageFilterChange={setFilterStage}
               stages={stages}
               customFields={customFields}
               onEdit={openEditLead}
@@ -4119,8 +4126,22 @@ const OverviewPanel = ({
 };
 
 // ============== LIST VIEW ==============
-const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange, onViewQuotation, onQuickStatus, onQuickRemark, formatDate, isDark, textPrimary, textSecondary, borderColor, bgSecondary, hideStageTabs }) => {
-  const [activeTab, setActiveTab] = useState('all');
+const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, stages, customFields, onEdit, onDelete, onStageChange, onViewQuotation, onQuickStatus, onQuickRemark, formatDate, isDark, textPrimary, textSecondary, borderColor, bgSecondary, hideStageTabs }) => {
+  const [internalTab, setInternalTab] = useState('all');
+  // The pill row can be driven by the parent's stage filter (so the top
+  // summary cards and these pills are one and the same selector). When the
+  // parent passes a controller we use it; otherwise we fall back to local
+  // state (e.g. the Overview tab, which has no parent stage filter).
+  const controlled = typeof onStageFilterChange === 'function';
+  const activeTab = controlled ? (stageFilter || 'all') : internalTab;
+  const setActiveTab = controlled
+    ? (tab) => onStageFilterChange(tab === 'all' ? null : tab)
+    : setInternalTab;
+  // Pill-tab counts are the per-stage breakdown of every non-stage filter
+  // (industry, owner, service, dates…) — NOT narrowed by the stage the top
+  // summary cards may have selected — so picking an industry shows how its
+  // leads split across all stages. Falls back to `leads` when not provided.
+  const countLeads = stageCountLeads || leads;
   const getStage = (stageId) => stages.find(s => s.stage_id === stageId);
 
   // Phone numbers are hidden by default; the header eye reveals every row,
@@ -4148,9 +4169,10 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
   };
   const maskPhone = (phone) => '•'.repeat(Math.min(Math.max(String(phone).replace(/\D/g, '').length, 8), 12));
 
-  // Get counts per stage
+  // Get counts per stage — from the non-stage-filtered set so every pill shows
+  // its true total for the current industry/owner/date filters.
   const stageCounts = stages.reduce((acc, stage) => {
-    acc[stage.stage_id] = leads.filter(l => l.stage_id === stage.stage_id).length;
+    acc[stage.stage_id] = countLeads.filter(l => l.stage_id === stage.stage_id).length;
     return acc;
   }, {});
 
@@ -4158,7 +4180,9 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
   // source/owner/service pickers, and hides this component's own stage tab
   // bar (which would otherwise combine every stage from both pipelines) —
   // so there's nothing left for this tab bar to further narrow down.
-  const filteredLeads = hideStageTabs
+  // When the pill row is controlled by the parent, the parent has already
+  // applied the stage filter to `leads`, so we don't re-filter here.
+  const filteredLeads = (hideStageTabs || controlled)
     ? leads
     : (activeTab === 'all' ? leads : leads.filter(l => l.stage_id === activeTab));
 
@@ -4210,7 +4234,7 @@ const ListView = ({ leads, stages, customFields, onEdit, onDelete, onStageChange
                 : `border-transparent ${textSecondary} hover:${textPrimary}`
             }`}
           >
-            <span className="font-medium text-sm">All ({leads.length})</span>
+            <span className="font-medium text-sm">All ({countLeads.length})</span>
           </button>
           {stages.map(stage => (
             <button
