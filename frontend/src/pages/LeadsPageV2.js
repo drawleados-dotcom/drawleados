@@ -58,6 +58,8 @@ import {
   History,
   PhoneMissed,
   Lock,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -92,6 +94,10 @@ const classifySalesStageGroup = (stage) => {
 // "5 - Harish": the app.drawlead.com host who registered a Boss2026 lead.
 // Main industry for filtering: "Manufacturing (Furniture manufacture)" -> "Manufacturing".
 const industryGroup = (lead) => (lead?.industry || '').split(' (')[0].trim();
+
+// Sources the user pinned to the top of the Source filter (per browser).
+// A pinned source is also auto-applied when the Leads page first loads.
+const PINNED_SOURCES_KEY = 'leads_pinned_sources';
 
 const registeredHostLabel = (lead) => (lead?.registered_host
   ? (lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host)
@@ -173,7 +179,16 @@ const LeadsPageV2 = () => {
   const [teamMembers, setTeamMembers] = useState([]);
 
   // UI state
-  const [pipeline, setPipeline] = useState('pre_sales'); // 'pre_sales' | 'sales' — Sales Department sub-tabs
+  // If the user has pinned a source, open straight into the All Leads tab
+  // (pipeline='all') so the auto-applied source filter spans every stage.
+  const hasPinnedSourceOnLoad = (() => {
+    try {
+      const raw = localStorage.getItem(PINNED_SOURCES_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) && arr.length > 0;
+    } catch { return false; }
+  })();
+  const [pipeline, setPipeline] = useState(hasPinnedSourceOnLoad ? 'all' : 'pre_sales'); // 'pre_sales' | 'sales' | 'all'
   // Overview is a separate top-level tab (shown instead of the Pre-sales/Sales
   // stage board), so it's tracked independently of `pipeline` rather than as a
   // third pipeline value — `pipeline` still only ever drives the leads/stages/
@@ -193,7 +208,31 @@ const LeadsPageV2 = () => {
   const [filterService, setFilterService] = useState(null); // Filter by service
   const [filterHost, setFilterHost] = useState(null); // Boss2026 leads: registered host label ("5 - Harish")
   const [filterIndustry, setFilterIndustry] = useState(null); // main industry ("Construction")
-  const [filterSource, setFilterSource] = useState(null); // lead source name, or the special '__boss2026__'
+  // Pinned sources (this browser) float to the top of the Source dropdown.
+  // The first pinned source is also auto-applied on load (see below).
+  const [pinnedSources, setPinnedSources] = useState(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_SOURCES_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  });
+  // On load, land on the first pinned source (if any) so the page opens
+  // pre-filtered; otherwise All Sources.
+  const [filterSource, setFilterSource] = useState(() => {
+    try {
+      const raw = localStorage.getItem(PINNED_SOURCES_KEY);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) && arr.length > 0 ? arr[0] : null;
+    } catch { return null; }
+  });
+  const togglePinnedSource = (value) => {
+    setPinnedSources((prev) => {
+      const next = prev.includes(value) ? prev.filter((s) => s !== value) : [value, ...prev];
+      try { localStorage.setItem(PINNED_SOURCES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  };
   const [showRoundRobin, setShowRoundRobin] = useState(false);
   const [dateRange, setDateRange] = useState({ from: undefined, to: undefined }); // Default: All Time
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
@@ -1857,25 +1896,8 @@ const LeadsPageV2 = () => {
             </Badge>
           )}
 
-          {/* Industry Filter — sits next to the date filter; narrows the whole
-              page (stage summary cards, pill tabs and the list) to one main
-              industry, e.g. "Construction (50)". */}
-          {(industryOptions.length > 0 || filterIndustry) && (
-            <Select value={filterIndustry || ''} onValueChange={(v) => setFilterIndustry(v === 'all' ? null : v)}>
-              <SelectTrigger className={`md:ml-auto flex-1 min-w-[150px] md:flex-none md:w-[210px] ${bgSecondary}`} data-testid="industry-filter">
-                <SelectValue placeholder="All Industries" />
-              </SelectTrigger>
-              <SelectContent className="max-h-[360px]">
-                <SelectItem value="all">All Industries ({industryOptions.reduce((n, [, c]) => n + c, 0)})</SelectItem>
-                {filterIndustry && !industryOptions.some(([g]) => g === filterIndustry) && (
-                  <SelectItem value={filterIndustry}>{filterIndustry} (0)</SelectItem>
-                )}
-                {industryOptions.map(([g, c]) => (
-                  <SelectItem key={g} value={g}>{g} ({c})</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
+          {/* Industry Filter moved into the main filter row (with Owners /
+              Services / Source / Status) — see below. */}
         </div>
 
         {/* Stage Summary Cards — one small clickable card per actual stage of
@@ -1923,15 +1945,46 @@ const LeadsPageV2 = () => {
           };
 
           if (pipeline === 'all') {
-            // All Leads: every stage from both pipelines, as a single flowing
-            // row of cards (plus the synthetic followup/RNR quick-action cards
-            // that insertQuickActionCards already added). No grouping — this is
-            // the "see everything" view.
+            // All Leads spans both pipelines, so there can be ~25+ stages —
+            // far too many for one shrinking row (labels collapse to "P."). So
+            // render them as readable chips in a wrapping grid: each keeps its
+            // full name on one line, a colour dot, and the count, and wraps to
+            // as many rows as needed.
+            const renderAllChip = (card) => {
+              const isActive = card.clickable !== false && filterStage === card.stage_id;
+              return (
+                <button
+                  type="button"
+                  key={card.stage_id}
+                  data-testid={`stage-summary-card-${card.stage_id}`}
+                  onClick={card.clickable === false ? undefined : () => setFilterStage(prev => prev === card.stage_id ? null : card.stage_id)}
+                  title={`${card.name} (${card.count})`}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-left transition-all ${bgSecondary} ${borderColor} ${
+                    card.clickable === false ? 'cursor-default' : 'hover:shadow-sm'
+                  }`}
+                  style={{
+                    borderLeft: `4px solid ${card.color}`,
+                    ...(isActive ? { boxShadow: `0 0 0 2px ${card.color}`, borderColor: card.color } : {}),
+                  }}
+                >
+                  <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: card.color }} />
+                  <span className={`flex-1 min-w-0 text-xs font-medium truncate ${textPrimary}`}>{card.name}</span>
+                  <span className="text-base font-bold tabular-nums flex-shrink-0" style={{ color: card.color }}>
+                    {card.count}
+                  </span>
+                </button>
+              );
+            };
             return (
               <div className="px-3 md:px-4 pt-3 md:pt-4" data-testid="stage-summary-row">
-                <p className={`text-[10px] uppercase tracking-wide font-semibold mb-1 ${textSecondary}`}>All Stages</p>
-                <div className="flex gap-2 overflow-x-auto md:flex-wrap md:overflow-visible no-scrollbar pb-1 md:pb-0">
-                  {stageCards.map(renderStageCard)}
+                <div className="flex items-center justify-between mb-1.5">
+                  <p className={`text-[11px] uppercase tracking-wide font-semibold ${textSecondary}`}>All Stages</p>
+                  <p className={`text-[11px] ${textSecondary}`}>
+                    {stageCards.filter(c => c.clickable !== false).length} stages · {baseFilteredLeads.length} leads
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
+                  {stageCards.map(renderAllChip)}
                 </div>
               </div>
             );
@@ -2073,28 +2126,65 @@ const LeadsPageV2 = () => {
                 synthetic "Boss 2026" option for BOSS/BNI event registrations
                 (is_boss2026). Each option carries its lead count within the
                 other active filters. */}
-            {(sourceOptions.regular.length > 0 || sourceOptions.boss > 0 || filterSource) && (
-              <Select value={filterSource || ''} onValueChange={(v) => setFilterSource(v === 'all' ? null : v)}>
-                <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[200px] ${bgSecondary}`} data-testid="source-filter">
-                  <SelectValue placeholder="All Sources" />
-                </SelectTrigger>
-                <SelectContent className="max-h-[360px]">
-                  <SelectItem value="all">All Sources</SelectItem>
-                  {sourceOptions.boss > 0 && (
-                    <SelectItem value="__boss2026__">Boss 2026 / BNI ({sourceOptions.boss})</SelectItem>
-                  )}
-                  {filterSource === '__boss2026__' && sourceOptions.boss === 0 && (
-                    <SelectItem value="__boss2026__">Boss 2026 / BNI (0)</SelectItem>
-                  )}
-                  {sourceOptions.regular.map(([name, c]) => (
-                    <SelectItem key={name} value={name}>{name} ({c})</SelectItem>
-                  ))}
-                  {filterSource && filterSource !== '__boss2026__' && !sourceOptions.regular.some(([n]) => n === filterSource) && (
-                    <SelectItem value={filterSource}>{filterSource} (0)</SelectItem>
-                  )}
-                </SelectContent>
-              </Select>
-            )}
+            {(sourceOptions.regular.length > 0 || sourceOptions.boss > 0 || filterSource) && (() => {
+              // Flat list of selectable sources (Boss 2026 first, then each
+              // configured source), then the currently-selected one if it's
+              // not otherwise present (count 0). Pinned entries float to the
+              // top, in pin order.
+              const entries = [];
+              if (sourceOptions.boss > 0 || filterSource === '__boss2026__') {
+                entries.push({ value: '__boss2026__', label: 'Boss 2026 / BNI', count: sourceOptions.boss });
+              }
+              sourceOptions.regular.forEach(([name, c]) => entries.push({ value: name, label: name, count: c }));
+              if (filterSource && filterSource !== '__boss2026__' && !entries.some(e => e.value === filterSource)) {
+                entries.push({ value: filterSource, label: filterSource, count: 0 });
+              }
+              const pinIndex = (v) => {
+                const i = pinnedSources.indexOf(v);
+                return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+              };
+              const ordered = entries
+                .map((e, i) => ({ e, i }))
+                .sort((a, b) => (pinIndex(a.e.value) - pinIndex(b.e.value)) || (a.i - b.i))
+                .map(({ e }) => e);
+              return (
+                <Select value={filterSource || ''} onValueChange={(v) => setFilterSource(v === 'all' ? null : v)}>
+                  <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[200px] ${bgSecondary}`} data-testid="source-filter">
+                    <SelectValue placeholder="All Sources" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-[360px]">
+                    <SelectItem value="all">All Sources</SelectItem>
+                    {ordered.map((e) => {
+                      const isPinned = pinnedSources.includes(e.value);
+                      return (
+                        // Relative wrapper so the pin button can sit as a
+                        // sibling of SelectItem (not inside its ItemText).
+                        <div key={e.value} className="relative">
+                          <SelectItem value={e.value} className="pr-14">
+                            <span className="inline-flex items-center gap-1.5">
+                              {isPinned && <Pin className="h-3 w-3 text-[#3b82f6] fill-[#3b82f6]" />}
+                              {e.label} ({e.count})
+                            </span>
+                          </SelectItem>
+                          {/* Pin / unpin — stop the pointer so clicking it
+                              doesn't also select the row or close the menu. */}
+                          <button
+                            type="button"
+                            onPointerDown={(ev) => { ev.preventDefault(); ev.stopPropagation(); }}
+                            onClick={(ev) => { ev.preventDefault(); ev.stopPropagation(); togglePinnedSource(e.value); }}
+                            title={isPinned ? 'Unpin source' : 'Pin source to top'}
+                            data-testid={`source-pin-${e.value}`}
+                            className={`absolute right-7 top-1/2 -translate-y-1/2 p-1 rounded hover:bg-black/10 z-10 ${isPinned ? 'text-[#3b82f6]' : textSecondary}`}
+                          >
+                            {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              );
+            })()}
 
             {/* Registered Host Filter — Boss2026 leads: the app.drawlead.com
                 host who registered the visitor at the BOSS event. */}
@@ -2118,7 +2208,25 @@ const LeadsPageV2 = () => {
               );
             })()}
 
-            {/* Industry Filter moved next to the Date Filter (top row). */}
+            {/* Industry Filter — in the main filter row with the others;
+                narrows the whole page (summary cards, pill tabs, list) to one
+                main industry, e.g. "Construction (50)". */}
+            {(industryOptions.length > 0 || filterIndustry) && (
+              <Select value={filterIndustry || ''} onValueChange={(v) => setFilterIndustry(v === 'all' ? null : v)}>
+                <SelectTrigger className={`flex-1 min-w-[150px] md:flex-none md:w-[200px] ${bgSecondary}`} data-testid="industry-filter">
+                  <SelectValue placeholder="All Industries" />
+                </SelectTrigger>
+                <SelectContent className="max-h-[360px]">
+                  <SelectItem value="all">All Industries ({industryOptions.reduce((n, [, c]) => n + c, 0)})</SelectItem>
+                  {filterIndustry && !industryOptions.some(([g]) => g === filterIndustry) && (
+                    <SelectItem value={filterIndustry}>{filterIndustry} (0)</SelectItem>
+                  )}
+                  {industryOptions.map(([g, c]) => (
+                    <SelectItem key={g} value={g}>{g} ({c})</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
 
             {/* Status Filter — pick a stage from a dropdown instead of the
                 summary cards; each option shows its count within the other
