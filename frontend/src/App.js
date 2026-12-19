@@ -11,6 +11,7 @@ import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import AuthCallback from './pages/AuthCallback';
 import Dashboard from './pages/Dashboard';
 import LeadsPageV2 from './pages/LeadsPageV2';
+import SalesMasterPage from './pages/SalesMasterPage';
 import FinancePage from './pages/FinancePage';
 import FinanceModule from './pages/FinanceModule';
 import ServicesPage from './pages/ServicesPage';
@@ -111,6 +112,14 @@ function AppRouter() {
         element={
           <ProtectedRoute module="leads">
             <LeadsPageV2 />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/sales-master"
+        element={
+          <ProtectedRoute module="leads">
+            <SalesMasterPage />
           </ProtectedRoute>
         }
       />

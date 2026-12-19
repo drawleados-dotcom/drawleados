@@ -33,6 +33,7 @@ import {
   Bot,
   Linkedin,
   Send,
+  TrendingUp,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -129,6 +130,8 @@ const Sidebar = () => {
         hr: ['hr', 'my_profile'],
         hr_admin: ['hr_admin', 'hr_manager'],
         my_profile: ['my_profile', 'hr'],
+        // Sales Master rides on 'leads' access.
+        sales_master: ['sales_master', 'leads'],
       };
       const allowed = new Set(moduleAccess.map(m => String(m).toLowerCase()));
       const aliases = aliasMap[module] || [module];
@@ -349,6 +352,20 @@ const Sidebar = () => {
           >
             <Users className="h-5 w-5" strokeWidth={2} />
             {!isCollapsed && 'Sales Department'}
+          </Link>
+        )}
+
+        {/* 1.5 Sales Master — LAPS performance tracker */}
+        {hasAccess('sales_master') && (
+          <Link
+            to="/sales-master"
+            data-testid="nav-sales-master"
+            style={orderStyle('sales_master')}
+            className={`${navItemBase} ${isCollapsed ? 'justify-center px-2' : ''} ${location.pathname === '/sales-master' ? navItemActive : navItemInactive}`}
+            title={isCollapsed ? 'Sales Master' : ''}
+          >
+            <TrendingUp className="h-5 w-5" strokeWidth={2} />
+            {!isCollapsed && 'Sales Master'}
           </Link>
         )}
 

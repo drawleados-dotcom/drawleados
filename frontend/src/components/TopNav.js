@@ -50,6 +50,9 @@ export default function TopNav() {
         hr: ['hr', 'my_profile'],
         hr_admin: ['hr_admin', 'hr_manager'],
         my_profile: ['my_profile', 'hr'],
+        // Sales Master rides on 'leads' access — anyone who can see Sales
+        // (the leads pipeline) also sees the Sales Master tracker.
+        sales_master: ['sales_master', 'leads'],
       };
       const allowed = new Set(moduleAccess.map((m) => String(m).toLowerCase()));
       const aliases = aliasMap[module] || [module];
@@ -62,6 +65,7 @@ export default function TopNav() {
   const items = [
     { key: 'dashboard',     path: '/dashboard',       label: 'Dashboard',       icon: LayoutDashboard },
     { key: 'leads',         path: '/leads',           label: 'Sales',           icon: Megaphone },
+    { key: 'sales_master',  path: '/sales-master',    label: 'Sales Master',    icon: TrendingUp },
     { key: 'finance',       path: '/finance',         label: 'Finance',         icon: DollarSign },
     { key: 'our_tasks',     path: '/our-tasks',       label: 'Operations',      icon: ClipboardList },
     { key: 'hr_admin',      path: '/hr-admin',        label: 'HR Admin',        icon: Users },

@@ -1286,6 +1286,104 @@ async def get_overview(request: Request, date_from: Optional[str] = None, date_t
     }
 
 
+@leads_v2_router.get("/overview-series")
+async def get_overview_series(request: Request, date_from: Optional[str] = None, date_to: Optional[str] = None):
+    """Per-day LAPS breakdown (Lead -> Appointment -> Proposal -> Sales) for the
+    Sales Master tracker. Returns one row per calendar day in [date_from,
+    date_to] (IST), each with lead / appointment / proposal / sales counts and
+    the sales value, plus the grand totals — all in a single call so the grid
+    can be filled without a request per day.
+
+    A lead is bucketed by the day it "came in": its date_of_lead (the
+    user-editable IST 'YYYY-MM-DD' that defaults to today but is backdatable on
+    import), falling back to created_at's IST date. The same funnel signals as
+    /overview decide each step: appointment_at set, a shared proposal
+    (quotation_id or the Proposal Sent stage), and a sale (Invoice Raise
+    stage)."""
+    await get_current_user_from_request(request)
+
+    if not date_from or not date_to:
+        return {"days": [], "totals": {"leads": 0, "appointment": 0, "proposal_shared": 0, "sales": 0, "sales_value": 0}}
+
+    start_date = _parse_iso(date_from).astimezone(IST).date()
+    end_date = _parse_iso(date_to).astimezone(IST).date()
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+    # Guard against an unbounded range (max ~400 days).
+    if (end_date - start_date).days > 400:
+        end_date = start_date + timedelta(days=400)
+
+    from_str = start_date.strftime("%Y-%m-%d")
+    to_str = end_date.strftime("%Y-%m-%d")
+    created_lo = datetime(start_date.year, start_date.month, start_date.day, tzinfo=IST)
+    created_hi = datetime(end_date.year, end_date.month, end_date.day, 23, 59, 59, tzinfo=IST)
+
+    query = {
+        "is_deleted": {"$ne": True},
+        "$or": [
+            {"created_at": {"$gte": created_lo, "$lte": created_hi}},
+            {"date_of_lead": {"$gte": from_str, "$lte": to_str}},
+        ],
+    }
+    leads = await db.leads_v2.find(
+        query,
+        {"_id": 0, "appointment_at": 1, "quotation_id": 1, "stage_id": 1, "estimation": 1,
+         "date_of_lead": 1, "created_at": 1},
+    ).to_list(200000)
+
+    invoice_stage = await db.lead_stages.find_one(
+        {"is_deleted": {"$ne": True}, "pipeline": "sales", "name": {"$regex": "invoice.?rais", "$options": "i"}},
+        {"_id": 0},
+    )
+    invoice_stage_id = invoice_stage["stage_id"] if invoice_stage else None
+    proposal_sent_stage = await db.lead_stages.find_one(
+        {"is_deleted": {"$ne": True}, "pipeline": "sales", "name": {"$regex": "proposal.?sent", "$options": "i"}},
+        {"_id": 0},
+    )
+    proposal_sent_stage_id = proposal_sent_stage["stage_id"] if proposal_sent_stage else None
+
+    # Pre-seed every day in the range so gaps show as zero rows, in order.
+    buckets = {}
+    cur = start_date
+    while cur <= end_date:
+        key = cur.strftime("%Y-%m-%d")
+        buckets[key] = {"date": key, "leads": 0, "appointment": 0, "proposal_shared": 0, "sales": 0, "sales_value": 0.0}
+        cur += timedelta(days=1)
+
+    def lead_day(l):
+        d = (l.get("date_of_lead") or "").strip()
+        if d:
+            return d[:10]
+        ca = l.get("created_at")
+        if isinstance(ca, datetime):
+            return ca.astimezone(IST).strftime("%Y-%m-%d")
+        return None
+
+    for l in leads:
+        key = lead_day(l)
+        b = buckets.get(key)
+        if b is None:
+            continue
+        b["leads"] += 1
+        if l.get("appointment_at"):
+            b["appointment"] += 1
+        if l.get("quotation_id") or (proposal_sent_stage_id and l.get("stage_id") == proposal_sent_stage_id):
+            b["proposal_shared"] += 1
+        if invoice_stage_id and l.get("stage_id") == invoice_stage_id:
+            b["sales"] += 1
+            b["sales_value"] += float(l.get("estimation") or 0)
+
+    days = [buckets[k] for k in sorted(buckets.keys())]
+    totals = {
+        "leads": sum(d["leads"] for d in days),
+        "appointment": sum(d["appointment"] for d in days),
+        "proposal_shared": sum(d["proposal_shared"] for d in days),
+        "sales": sum(d["sales"] for d in days),
+        "sales_value": sum(d["sales_value"] for d in days),
+    }
+    return {"days": days, "totals": totals}
+
+
 # ============== SERVICES ROUTES ==============
 
 @leads_v2_router.get("/services")
