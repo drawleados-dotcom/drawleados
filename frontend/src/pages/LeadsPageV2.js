@@ -4315,6 +4315,16 @@ const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, st
   const countLeads = stageCountLeads || leads;
   const getStage = (stageId) => stages.find(s => s.stage_id === stageId);
 
+  // Toggle: show every stage pill, or only the "active" ones that currently
+  // hold at least one lead (count > 0). Defaults to active-only so the row
+  // isn't cluttered with empty stages. The currently-selected stage always
+  // stays visible even when it has 0 leads, so the filter never hides itself.
+  const [showAllStages, setShowAllStages] = useState(false);
+  const visibleStages = showAllStages
+    ? stages
+    : stages.filter(s => (stageCounts[s.stage_id] || 0) > 0 || activeTab === s.stage_id);
+  const hiddenStageCount = stages.length - visibleStages.length;
+
   // Phone numbers are hidden by default; the header eye reveals every row,
   // a row's own eye reveals just that one.
   const [showAllPhones, setShowAllPhones] = useState(false);
@@ -4407,7 +4417,7 @@ const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, st
           >
             <span className="font-medium text-sm">All ({countLeads.length})</span>
           </button>
-          {stages.map(stage => (
+          {visibleStages.map(stage => (
             <button
               key={stage.stage_id}
               onClick={() => setActiveTab(stage.stage_id)}
@@ -4422,6 +4432,19 @@ const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, st
               <span className="text-sm">{stage.name} ({stageCounts[stage.stage_id] || 0})</span>
             </button>
           ))}
+          {(showAllStages || hiddenStageCount > 0) && (
+            <button
+              type="button"
+              onClick={() => setShowAllStages(v => !v)}
+              title={showAllStages ? 'Show only stages that have leads' : 'Show every stage'}
+              className={`flex items-center gap-1.5 pb-2 border-b-2 border-transparent transition-all whitespace-nowrap flex-shrink-0 ml-auto ${textSecondary} hover:${textPrimary}`}
+            >
+              {showAllStages ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span className="text-sm">
+                {showAllStages ? 'Active stages only' : `All stages${hiddenStageCount > 0 ? ` (+${hiddenStageCount})` : ''}`}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

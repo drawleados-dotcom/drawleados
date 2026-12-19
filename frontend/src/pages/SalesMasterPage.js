@@ -14,6 +14,8 @@ import Layout from '../components/Layout';
 import { useTheme } from '../contexts/ThemeContext';
 import { Card } from '../components/ui/card';
 import { Button } from '../components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
+import { Calendar as CalendarPicker } from '../components/ui/calendar';
 import {
   Users, Calendar as CalendarIcon, FileText, Handshake,
   ChevronLeft, ChevronRight, Camera, Download, Loader2, TrendingUp,
@@ -55,8 +57,10 @@ export default function SalesMasterPage() {
   const token = localStorage.getItem('session_token');
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
-  const [view, setView] = useState('week'); // 'day' | 'week' | 'month'
+  const [view, setView] = useState('week'); // 'day' | 'week' | 'month' | 'custom'
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
+  const [customRange, setCustomRange] = useState({ from: undefined, to: undefined });
+  const [showDatePopover, setShowDatePopover] = useState(false);
   const [series, setSeries] = useState({ days: [], totals: null });
   const [loading, setLoading] = useState(true);
 
@@ -69,6 +73,11 @@ export default function SalesMasterPage() {
 
   // The [from, to] window for the current view.
   const range = useMemo(() => {
+    if (view === 'custom') {
+      const from = customRange.from ? startOfDay(customRange.from) : startOfDay(anchor);
+      const to = customRange.to ? endOfDay(customRange.to) : endOfDay(customRange.from || anchor);
+      return { from, to };
+    }
     if (view === 'day') return { from: startOfDay(anchor), to: endOfDay(anchor) };
     if (view === 'month') {
       const from = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
@@ -79,7 +88,7 @@ export default function SalesMasterPage() {
     const to = new Date(from);
     to.setDate(from.getDate() + 6);
     return { from: startOfDay(from), to: endOfDay(to) };
-  }, [view, anchor]);
+  }, [view, anchor, customRange]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -180,6 +189,13 @@ export default function SalesMasterPage() {
 
   // Header label for the current range.
   const rangeLabel = useMemo(() => {
+    const fmt = (d) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    if (view === 'custom') {
+      if (!customRange.from) return 'Pick a date range';
+      return customRange.to && +customRange.to !== +customRange.from
+        ? `${fmt(customRange.from)} – ${fmt(customRange.to)}`
+        : fmt(customRange.from);
+    }
     if (view === 'day') {
       return anchor.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric' });
     }
@@ -189,7 +205,7 @@ export default function SalesMasterPage() {
     const l = from.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
     const r = to.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     return sameMonth ? `${from.getDate()} – ${r}` : `${l} – ${r}`;
-  }, [view, anchor, weekDays]);
+  }, [view, anchor, weekDays, customRange]);
 
   // ---- image capture (copy / download), same approach as the Calendar page ----
   const sheetRef = useRef(null);
@@ -244,11 +260,13 @@ export default function SalesMasterPage() {
   const bgCard = isDark ? 'bg-[#18181b] border-[#27272a]' : 'bg-white border-gray-200';
   const bgSecondary = isDark ? 'bg-[#27272a]' : 'bg-gray-100';
 
-  // Green palette (matches the template sheet).
-  const GREEN = '#2f7d32';
-  const GREEN_DARK = '#1f5c22';
-  const GREEN_SOFT = isDark ? 'rgba(47,125,50,0.18)' : '#eaf4ea';
-  const GREEN_SOFT2 = isDark ? 'rgba(47,125,50,0.28)' : '#dcecdc';
+  // Accent palette — matches the rest of the product (indigo / neutral).
+  // (Kept the GREEN_* names to limit churn; values are now indigo.)
+  const GREEN = '#6366f1';          // primary accent
+  const GREEN_DARK = isDark ? '#a5b4fc' : '#4f46e5'; // readable accent text per theme
+  const GREEN_SOFT = isDark ? 'rgba(99,102,241,0.16)' : '#eef2ff';
+  const GREEN_SOFT2 = isDark ? 'rgba(99,102,241,0.26)' : '#e0e7ff';
+  const tileBg = isDark ? '#18181b' : '#ffffff'; // card/tile surface per theme
 
   const VIEWS = [
     { key: 'day', label: 'Day' },
@@ -275,36 +293,70 @@ export default function SalesMasterPage() {
             <p className={textSecondary}>LAPS Performance Tracker · Lead → Appointment → Proposal → Sales</p>
           </div>
 
-          {tab === 'overview' && (
-            <div className="flex flex-wrap items-center gap-2" data-capture-hide>
-              {/* View toggle (Overview only) */}
-              <div className={`inline-flex rounded-lg p-0.5 ${bgSecondary}`}>
-                {VIEWS.map((v) => (
+          <div className="flex flex-wrap items-center gap-2" data-capture-hide>
+            {/* View toggle (Day / Week / Month) + Custom — on every tab */}
+            <div className={`inline-flex rounded-lg p-0.5 ${bgSecondary}`}>
+              {VIEWS.map((v) => (
+                <button
+                  key={v.key}
+                  onClick={() => setView(v.key)}
+                  data-testid={`sales-master-view-${v.key}`}
+                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                    view === v.key ? 'text-white' : textSecondary
+                  }`}
+                  style={view === v.key ? { backgroundColor: GREEN } : {}}
+                >
+                  {v.label}
+                </button>
+              ))}
+              <Popover open={showDatePopover} onOpenChange={setShowDatePopover}>
+                <PopoverTrigger asChild>
                   <button
-                    key={v.key}
-                    onClick={() => setView(v.key)}
-                    data-testid={`sales-master-view-${v.key}`}
+                    data-testid="sales-master-view-custom"
                     className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                      view === v.key ? 'text-white' : textSecondary
+                      view === 'custom' ? 'text-white' : textSecondary
                     }`}
-                    style={view === v.key ? { backgroundColor: GREEN } : {}}
+                    style={view === 'custom' ? { backgroundColor: GREEN } : {}}
                   >
-                    {v.label}
+                    Custom
                   </button>
-                ))}
-              </div>
-              {/* Copy / download */}
-              <Button variant="outline" size="sm" disabled={capturing} onClick={handleCopy}
-                className="gap-1.5" data-testid="sales-master-copy">
-                {capturing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-                <span className="hidden sm:inline">Copy</span>
-              </Button>
-              <Button variant="outline" size="sm" disabled={capturing} onClick={handleDownload}
-                className="h-8 w-8 p-0" title="Download image" data-testid="sales-master-download">
-                <Download className="h-4 w-4" />
-              </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-auto p-0" align="end">
+                  <CalendarPicker
+                    mode="range"
+                    numberOfMonths={1}
+                    selected={customRange}
+                    onSelect={(r) => { setCustomRange(r || { from: undefined, to: undefined }); setView('custom'); }}
+                    initialFocus
+                  />
+                  <div className="flex items-center justify-end gap-1 p-2 border-t">
+                    <Button size="sm" variant="ghost"
+                      onClick={() => { setCustomRange({ from: undefined, to: undefined }); setView('week'); setShowDatePopover(false); }}>
+                      Clear
+                    </Button>
+                    <Button size="sm" style={{ backgroundColor: GREEN }} className="text-white"
+                      onClick={() => setShowDatePopover(false)}>
+                      Apply
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
-          )}
+            {/* Copy / download — Overview only */}
+            {tab === 'overview' && (
+              <>
+                <Button variant="outline" size="sm" disabled={capturing} onClick={handleCopy}
+                  className="gap-1.5" data-testid="sales-master-copy">
+                  {capturing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+                  <span className="hidden sm:inline">Copy</span>
+                </Button>
+                <Button variant="outline" size="sm" disabled={capturing} onClick={handleDownload}
+                  className="h-8 w-8 p-0" title="Download image" data-testid="sales-master-download">
+                  <Download className="h-4 w-4" />
+                </Button>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Sub-tabs: Overview (LAPS grid) + record lists */}
@@ -336,16 +388,19 @@ export default function SalesMasterPage() {
           ))}
         </div>
 
-        {/* Range navigator */}
+        {/* Range navigator — prev/next step the Day/Week/Month window; hidden
+            for a Custom range (which is set in the picker). */}
         <div className="flex items-center justify-between gap-2 mb-4" data-capture-hide>
-          <Button variant="ghost" size="sm" onClick={() => stepAnchor(-1)} data-testid="sales-master-prev">
+          <Button variant="ghost" size="sm" onClick={() => stepAnchor(-1)} disabled={view === 'custom'}
+            className={view === 'custom' ? 'opacity-0 pointer-events-none' : ''} data-testid="sales-master-prev">
             <ChevronLeft className="h-5 w-5" />
           </Button>
           <div className="flex items-center gap-2">
             <span className={`text-base font-semibold ${textPrimary}`}>{rangeLabel}</span>
-            <Button variant="outline" size="sm" onClick={goToday} className="text-xs">Today</Button>
+            <Button variant="outline" size="sm" onClick={() => { setView('week'); goToday(); }} className="text-xs">Today</Button>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => stepAnchor(1)} data-testid="sales-master-next">
+          <Button variant="ghost" size="sm" onClick={() => stepAnchor(1)} disabled={view === 'custom'}
+            className={view === 'custom' ? 'opacity-0 pointer-events-none' : ''} data-testid="sales-master-next">
             <ChevronRight className="h-5 w-5" />
           </Button>
         </div>
@@ -371,7 +426,7 @@ export default function SalesMasterPage() {
                 <p className={`text-[11px] font-medium ${textSecondary}`}>Lead → Appointment → Proposal → Sales</p>
               </div>
             </div>
-            <div className="px-4 py-2 rounded-lg font-bold text-sm" style={{ background: '#fff', color: GREEN_DARK, border: `2px solid ${GREEN}` }}>
+            <div className="px-4 py-2 rounded-lg font-bold text-sm" style={{ background: tileBg, color: GREEN_DARK, border: `2px solid ${GREEN}` }}>
               {loading ? 'Loading…' : rangeLabel}
             </div>
           </div>
@@ -381,13 +436,17 @@ export default function SalesMasterPage() {
           ) : view === 'week' ? (
             <WeekGrid
               weekDays={weekDays} cell={cell} totals={totals}
-              GREEN={GREEN} GREEN_DARK={GREEN_DARK} GREEN_SOFT={GREEN_SOFT} GREEN_SOFT2={GREEN_SOFT2}
+              GREEN={GREEN} GREEN_DARK={GREEN_DARK} GREEN_SOFT={GREEN_SOFT} GREEN_SOFT2={GREEN_SOFT2} tileBg={tileBg}
             />
           ) : view === 'month' ? (
             <MonthGrid
               anchor={anchor} byDate={byDate}
               GREEN={GREEN} GREEN_DARK={GREEN_DARK} GREEN_SOFT={GREEN_SOFT}
             />
+          ) : view === 'custom' ? (
+            <div className={`text-center py-10 text-sm ${textSecondary}`}>
+              Totals for {rangeLabel} are shown below.
+            </div>
           ) : (
             <DayCard
               anchor={anchor} cell={cell} byDate={byDate}
@@ -404,8 +463,8 @@ export default function SalesMasterPage() {
               { label: 'Total Proposals', value: totals.proposal_shared, Icon: FileText },
               { label: 'Total Sales', value: totals.sales, sub: money(totals.sales_value), Icon: Handshake },
             ].map((t) => (
-              <div key={t.label} className="rounded-lg bg-white border px-3 py-2 flex items-center gap-2"
-                style={{ borderColor: GREEN }}>
+              <div key={t.label} className="rounded-lg border px-3 py-2 flex items-center gap-2"
+                style={{ borderColor: GREEN, background: tileBg }}>
                 <t.Icon className="h-5 w-5 shrink-0" style={{ color: GREEN }} />
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold truncate" style={{ color: GREEN_DARK }}>{t.label}</p>
@@ -438,14 +497,17 @@ export default function SalesMasterPage() {
 }
 
 /* ---------------- Week (Mon–Sun) grid — the template layout ---------------- */
-function WeekGrid({ weekDays, cell, totals, GREEN, GREEN_DARK, GREEN_SOFT, GREEN_SOFT2 }) {
+function WeekGrid({ weekDays, cell, totals, GREEN, GREEN_DARK, GREEN_SOFT, GREEN_SOFT2, tileBg }) {
   const metricTotal = (key) => totals[key] || 0;
+  // Solid indigo for the header band so white text is always legible,
+  // regardless of light/dark theme.
+  const HEADER = '#4f46e5';
   return (
     <div className="overflow-x-auto p-3 md:p-4">
       <table className="w-full border-separate" style={{ borderSpacing: '4px' }}>
         <thead>
           <tr>
-            <th className="text-left px-3 py-2 rounded-lg text-white font-bold text-sm" style={{ background: GREEN_DARK, minWidth: 120 }}>
+            <th className="text-left px-3 py-2 rounded-lg text-white font-bold text-sm" style={{ background: HEADER, minWidth: 120 }}>
               Metric
             </th>
             {weekDays.map((d) => (
@@ -454,7 +516,7 @@ function WeekGrid({ weekDays, cell, totals, GREEN, GREEN_DARK, GREEN_SOFT, GREEN
                 <div className="opacity-90 font-semibold">{DOW_SHORT[d.getDay()]}</div>
               </th>
             ))}
-            <th className="px-2 py-2 rounded-lg text-white font-bold text-sm text-center" style={{ background: GREEN_DARK }}>
+            <th className="px-2 py-2 rounded-lg text-white font-bold text-sm text-center" style={{ background: HEADER }}>
               Total
             </th>
           </tr>
@@ -469,7 +531,7 @@ function WeekGrid({ weekDays, cell, totals, GREEN, GREEN_DARK, GREEN_SOFT, GREEN
               </td>
               {weekDays.map((d) => (
                 <td key={ymd(d)} className="text-center font-bold text-base rounded-lg border-2 py-2"
-                  style={{ borderColor: GREEN, color: GREEN_DARK, background: '#fff' }}>
+                  style={{ borderColor: GREEN, color: GREEN_DARK, background: tileBg }}>
                   {cell(ymd(d), m.key)}
                 </td>
               ))}
