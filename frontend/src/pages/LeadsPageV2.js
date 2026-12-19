@@ -193,6 +193,7 @@ const LeadsPageV2 = () => {
   const [filterService, setFilterService] = useState(null); // Filter by service
   const [filterHost, setFilterHost] = useState(null); // Boss2026 leads: registered host label ("5 - Harish")
   const [filterIndustry, setFilterIndustry] = useState(null); // main industry ("Construction")
+  const [filterSource, setFilterSource] = useState(null); // lead source name, or the special '__boss2026__'
   const [showRoundRobin, setShowRoundRobin] = useState(false);
   const [dateRange, setDateRange] = useState({ from: undefined, to: undefined }); // Default: All Time
   const [quickRangeKey, setQuickRangeKey] = useState(null); // 'today' | 'yesterday' | 'week' | 'month' | null — highlights the quick-filter pill matching the active dateRange
@@ -1236,8 +1237,17 @@ const LeadsPageV2 = () => {
   // Every filter EXCEPT stage — this is what the stage summary cards count
   // against, so every card shows its true total regardless of which stage
   // (if any) is currently selected as the table filter.
-  const passesNonStageFilters = (lead, { skipIndustry = false } = {}) => {
+  const passesNonStageFilters = (lead, { skipIndustry = false, skipSource = false } = {}) => {
     if (!skipIndustry && filterIndustry && industryGroup(lead) !== filterIndustry) return false;
+    if (!skipSource && filterSource) {
+      // '__boss2026__' is a synthetic source matching the BOSS/BNI event
+      // registrations (flagged is_boss2026), not a lead_sources row.
+      if (filterSource === '__boss2026__') {
+        if (!lead.is_boss2026) return false;
+      } else if ((lead.source || '') !== filterSource) {
+        return false;
+      }
+    }
     if (filterLeadOwner && lead.lead_owner !== filterLeadOwner) return false;
     if (filterService && lead.service !== filterService) return false;
     if (filterHost && pipeline === 'pre_sales' && registeredHostLabel(lead) !== filterHost) return false;
@@ -1288,6 +1298,22 @@ const LeadsPageV2 = () => {
       counts.set(g, (counts.get(g) || 0) + 1);
     });
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  })();
+  // Source dropdown: lead count per source within every other filter (so a
+  // source's count reflects the active industry/owner/date/stage). Boss 2026
+  // (is_boss2026) is surfaced as its own synthetic source at the top.
+  const sourceOptions = (() => {
+    const counts = new Map();
+    let bossCount = 0;
+    leads.forEach((l) => {
+      if (!passesNonStageFilters(l, { skipSource: true })) return;
+      if (filterStage && l.stage_id !== filterStage) return;
+      if (l.is_boss2026) bossCount += 1;
+      const s = (l.source || '').trim();
+      if (s) counts.set(s, (counts.get(s) || 0) + 1);
+    });
+    const regular = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return { boss: bossCount, regular };
   })();
   const stageFilteredLeads = baseFilteredLeads.filter(lead => !filterStage || lead.stage_id === filterStage);
   const lostStageForFilter = stages.find(s => (s.name || '').toLowerCase().trim() === 'lost');
@@ -1612,6 +1638,7 @@ const LeadsPageV2 = () => {
         <div className={`px-3 md:px-4 pt-3 flex items-center gap-2 overflow-x-auto no-scrollbar`} data-testid="pipeline-tabs">
           {[
             { key: 'overview', label: 'Overview' },
+            { key: 'all', label: 'All Leads' },
             { key: 'pre_sales', label: 'Pre-sales' },
             { key: 'sales', label: 'Sales' },
             { key: 'sales_kit', label: 'Sales Kit' },
@@ -1895,6 +1922,21 @@ const LeadsPageV2 = () => {
             );
           };
 
+          if (pipeline === 'all') {
+            // All Leads: every stage from both pipelines, as a single flowing
+            // row of cards (plus the synthetic followup/RNR quick-action cards
+            // that insertQuickActionCards already added). No grouping — this is
+            // the "see everything" view.
+            return (
+              <div className="px-3 md:px-4 pt-3 md:pt-4" data-testid="stage-summary-row">
+                <p className={`text-[10px] uppercase tracking-wide font-semibold mb-1 ${textSecondary}`}>All Stages</p>
+                <div className="flex gap-2 overflow-x-auto md:flex-wrap md:overflow-visible no-scrollbar pb-1 md:pb-0">
+                  {stageCards.map(renderStageCard)}
+                </div>
+              </div>
+            );
+          }
+
           if (pipeline !== 'pre_sales') {
             // Sales: three full-width groups with dividers — Appointment
             // (Appointment, Apnt. Followup/RNR, Discovery Call), Proposal
@@ -2027,6 +2069,33 @@ const LeadsPageV2 = () => {
               </SelectContent>
             </Select>
 
+            {/* Source Filter — the lead's source (Website, etc.) plus a
+                synthetic "Boss 2026" option for BOSS/BNI event registrations
+                (is_boss2026). Each option carries its lead count within the
+                other active filters. */}
+            {(sourceOptions.regular.length > 0 || sourceOptions.boss > 0 || filterSource) && (
+              <Select value={filterSource || ''} onValueChange={(v) => setFilterSource(v === 'all' ? null : v)}>
+                <SelectTrigger className={`flex-1 min-w-[140px] md:flex-none md:w-[200px] ${bgSecondary}`} data-testid="source-filter">
+                  <SelectValue placeholder="All Sources" />
+                </SelectTrigger>
+                <SelectContent className="max-h-[360px]">
+                  <SelectItem value="all">All Sources</SelectItem>
+                  {sourceOptions.boss > 0 && (
+                    <SelectItem value="__boss2026__">Boss 2026 / BNI ({sourceOptions.boss})</SelectItem>
+                  )}
+                  {filterSource === '__boss2026__' && sourceOptions.boss === 0 && (
+                    <SelectItem value="__boss2026__">Boss 2026 / BNI (0)</SelectItem>
+                  )}
+                  {sourceOptions.regular.map(([name, c]) => (
+                    <SelectItem key={name} value={name}>{name} ({c})</SelectItem>
+                  ))}
+                  {filterSource && filterSource !== '__boss2026__' && !sourceOptions.regular.some(([n]) => n === filterSource) && (
+                    <SelectItem value={filterSource}>{filterSource} (0)</SelectItem>
+                  )}
+                </SelectContent>
+              </Select>
+            )}
+
             {/* Registered Host Filter — Boss2026 leads: the app.drawlead.com
                 host who registered the visitor at the BOSS event. */}
             {pipeline === 'pre_sales' && (() => {
@@ -2050,6 +2119,29 @@ const LeadsPageV2 = () => {
             })()}
 
             {/* Industry Filter moved next to the Date Filter (top row). */}
+
+            {/* Status Filter — pick a stage from a dropdown instead of the
+                summary cards; each option shows its count within the other
+                active filters, e.g. "Followup (9)". Mirrors the clickable
+                cards (same filterStage), so the two stay in sync. */}
+            {stageCards.filter(c => c.clickable !== false).length > 0 && (
+              <Select value={filterStage || ''} onValueChange={(v) => setFilterStage(v === 'all' ? null : v)}>
+                <SelectTrigger className={`flex-1 min-w-[150px] md:flex-none md:w-[210px] ${bgSecondary}`} data-testid="status-filter">
+                  <SelectValue placeholder={`All Status (${baseFilteredLeads.length})`} />
+                </SelectTrigger>
+                <SelectContent className="max-h-[360px]">
+                  <SelectItem value="all">All Status ({baseFilteredLeads.length})</SelectItem>
+                  {stageCards.filter(c => c.clickable !== false).map(c => (
+                    <SelectItem key={c.stage_id} value={c.stage_id}>
+                      <span className="inline-flex items-center gap-2">
+                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: c.color }} />
+                        {c.name} ({c.count})
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
 
             {pipeline === 'pre_sales' && isAdmin && (
               <Button variant="outline" className={`${bgSecondary} gap-2 whitespace-nowrap`} onClick={() => setShowRoundRobin(true)} data-testid="boss2026-round-robin-btn">
@@ -2076,7 +2168,7 @@ const LeadsPageV2 = () => {
             )}
 
             {/* Active Filters */}
-            {(filterStage || filterLeadOwner || filterService || filterIndustry || (filterHost && pipeline === 'pre_sales')) && (
+            {(filterStage || filterLeadOwner || filterService || filterIndustry || filterSource || (filterHost && pipeline === 'pre_sales')) && (
               <div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
                 <span className={`text-sm ${textSecondary}`}>Filters:</span>
                 {filterStage && (
@@ -2114,6 +2206,16 @@ const LeadsPageV2 = () => {
                     data-testid="industry-filter-chip"
                   >
                     {filterIndustry}
+                    <X className="h-3 w-3" />
+                  </Badge>
+                )}
+                {filterSource && (
+                  <Badge
+                    className="flex items-center gap-1 cursor-pointer hover:opacity-80 bg-emerald-600"
+                    onClick={() => setFilterSource(null)}
+                    data-testid="source-filter-chip"
+                  >
+                    {filterSource === '__boss2026__' ? 'Boss 2026 / BNI' : filterSource}
                     <X className="h-3 w-3" />
                   </Badge>
                 )}
