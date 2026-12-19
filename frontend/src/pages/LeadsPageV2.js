@@ -1945,49 +1945,10 @@ const LeadsPageV2 = () => {
           };
 
           if (pipeline === 'all') {
-            // All Leads spans both pipelines, so there can be ~25+ stages —
-            // far too many for one shrinking row (labels collapse to "P."). So
-            // render them as readable chips in a wrapping grid: each keeps its
-            // full name on one line, a colour dot, and the count, and wraps to
-            // as many rows as needed.
-            const renderAllChip = (card) => {
-              const isActive = card.clickable !== false && filterStage === card.stage_id;
-              return (
-                <button
-                  type="button"
-                  key={card.stage_id}
-                  data-testid={`stage-summary-card-${card.stage_id}`}
-                  onClick={card.clickable === false ? undefined : () => setFilterStage(prev => prev === card.stage_id ? null : card.stage_id)}
-                  title={`${card.name} (${card.count})`}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-left transition-all ${bgSecondary} ${borderColor} ${
-                    card.clickable === false ? 'cursor-default' : 'hover:shadow-sm'
-                  }`}
-                  style={{
-                    borderLeft: `4px solid ${card.color}`,
-                    ...(isActive ? { boxShadow: `0 0 0 2px ${card.color}`, borderColor: card.color } : {}),
-                  }}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: card.color }} />
-                  <span className={`flex-1 min-w-0 text-xs font-medium truncate ${textPrimary}`}>{card.name}</span>
-                  <span className="text-base font-bold tabular-nums flex-shrink-0" style={{ color: card.color }}>
-                    {card.count}
-                  </span>
-                </button>
-              );
-            };
-            return (
-              <div className="px-3 md:px-4 pt-3 md:pt-4" data-testid="stage-summary-row">
-                <div className="flex items-center justify-between mb-1.5">
-                  <p className={`text-[11px] uppercase tracking-wide font-semibold ${textSecondary}`}>All Stages</p>
-                  <p className={`text-[11px] ${textSecondary}`}>
-                    {stageCards.filter(c => c.clickable !== false).length} stages · {baseFilteredLeads.length} leads
-                  </p>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2">
-                  {stageCards.map(renderAllChip)}
-                </div>
-              </div>
-            );
+            // All Leads: no summary-card grid — stage filtering here is done
+            // via the Status dropdown and the pill row below, so the big
+            // 27-card block is omitted.
+            return null;
           }
 
           if (pipeline !== 'pre_sales') {
