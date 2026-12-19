@@ -2,7 +2,11 @@
  * Sales Master — a LAPS performance tracker (Lead -> Appointment -> Proposal
  * -> Sales) with Day / Week (Mon–Sun) / Month views. Numbers are auto-filled
  * from the CRM via /api/leads-v2/overview-series (one call per visible range),
- * styled after the green "Performance Tracker" sheet. Read-only.
+ * styled after the green "Performance Tracker" sheet.
+ *
+ * Sub-tabs: Overview (the LAPS grid) and record lists for Appointments /
+ * Proposals / Sales — each listing the actual leads behind the LAPS counts
+ * for the selected range, with status and a full-detail popup.
  */
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import html2canvas from 'html2canvas';
@@ -13,6 +17,7 @@ import { Button } from '../components/ui/button';
 import {
   Users, Calendar as CalendarIcon, FileText, Handshake,
   ChevronLeft, ChevronRight, Camera, Download, Loader2, TrendingUp,
+  Phone, Briefcase, User, X, IndianRupee, LayoutGrid, Mail, MapPin,
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -55,6 +60,13 @@ export default function SalesMasterPage() {
   const [series, setSeries] = useState({ days: [], totals: null });
   const [loading, setLoading] = useState(true);
 
+  // Sub-tab: the LAPS grid ('overview') or a record list.
+  const [tab, setTab] = useState('overview'); // 'overview' | 'appointment' | 'proposal' | 'sales'
+  const [rows, setRows] = useState([]);        // lead rows (both pipelines) in range
+  const [stages, setStages] = useState([]);    // combined stages, for status badges
+  const [rowsLoading, setRowsLoading] = useState(false);
+  const [detailLead, setDetailLead] = useState(null); // lead shown in the popup
+
   // The [from, to] window for the current view.
   const range = useMemo(() => {
     if (view === 'day') return { from: startOfDay(anchor), to: endOfDay(anchor) };
@@ -85,6 +97,56 @@ export default function SalesMasterPage() {
   }, [headers, range]);
 
   useEffect(() => { load(); }, [load]);
+
+  // Combined stages (both pipelines) — for status badges. Loaded once.
+  useEffect(() => {
+    let alive = true;
+    axios.get(`${API}/api/leads-v2/stages`, { headers, params: { pipeline: 'all' } })
+      .then((res) => { if (alive) setStages(res.data || []); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [headers]);
+
+  // Lead rows in the current range (both pipelines) — only fetched when a
+  // record tab is open, and refreshed when the range changes.
+  const loadRows = useCallback(async () => {
+    setRowsLoading(true);
+    try {
+      const res = await axios.get(`${API}/api/leads-v2/leads`, {
+        headers, params: { pipeline: 'all', date_from: range.from.toISOString(), date_to: range.to.toISOString() },
+      });
+      setRows(res.data || []);
+    } catch (e) {
+      toast.error('Could not load records');
+      setRows([]);
+    } finally {
+      setRowsLoading(false);
+    }
+  }, [headers, range]);
+
+  useEffect(() => {
+    if (tab !== 'overview') loadRows();
+  }, [tab, loadRows]);
+
+  // Stage helpers for status badges.
+  const stageById = useMemo(() => {
+    const m = new Map();
+    stages.forEach((s) => m.set(s.stage_id, s));
+    return m;
+  }, [stages]);
+  const invoiceStageId = useMemo(
+    () => stages.find((s) => /invoice.?rais/i.test(s.name || ''))?.stage_id || null, [stages]);
+  const proposalSentStageId = useMemo(
+    () => stages.find((s) => /proposal.?sent/i.test(s.name || ''))?.stage_id || null, [stages]);
+
+  // The record list for the active record tab, by the same funnel signals as
+  // the LAPS counts, newest first.
+  const records = useMemo(() => {
+    if (tab === 'appointment') return rows.filter((l) => l.appointment_at);
+    if (tab === 'proposal') return rows.filter((l) => l.quotation_id || (proposalSentStageId && l.stage_id === proposalSentStageId));
+    if (tab === 'sales') return rows.filter((l) => invoiceStageId && l.stage_id === invoiceStageId);
+    return [];
+  }, [tab, rows, proposalSentStageId, invoiceStageId]);
 
   // Quick lookup: "YYYY-MM-DD" -> that day's counts.
   const byDate = useMemo(() => {
@@ -213,34 +275,65 @@ export default function SalesMasterPage() {
             <p className={textSecondary}>LAPS Performance Tracker · Lead → Appointment → Proposal → Sales</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2" data-capture-hide>
-            {/* View toggle */}
-            <div className={`inline-flex rounded-lg p-0.5 ${bgSecondary}`}>
-              {VIEWS.map((v) => (
-                <button
-                  key={v.key}
-                  onClick={() => setView(v.key)}
-                  data-testid={`sales-master-view-${v.key}`}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                    view === v.key ? 'text-white' : textSecondary
-                  }`}
-                  style={view === v.key ? { backgroundColor: GREEN } : {}}
-                >
-                  {v.label}
-                </button>
-              ))}
+          {tab === 'overview' && (
+            <div className="flex flex-wrap items-center gap-2" data-capture-hide>
+              {/* View toggle (Overview only) */}
+              <div className={`inline-flex rounded-lg p-0.5 ${bgSecondary}`}>
+                {VIEWS.map((v) => (
+                  <button
+                    key={v.key}
+                    onClick={() => setView(v.key)}
+                    data-testid={`sales-master-view-${v.key}`}
+                    className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                      view === v.key ? 'text-white' : textSecondary
+                    }`}
+                    style={view === v.key ? { backgroundColor: GREEN } : {}}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+              {/* Copy / download */}
+              <Button variant="outline" size="sm" disabled={capturing} onClick={handleCopy}
+                className="gap-1.5" data-testid="sales-master-copy">
+                {capturing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+                <span className="hidden sm:inline">Copy</span>
+              </Button>
+              <Button variant="outline" size="sm" disabled={capturing} onClick={handleDownload}
+                className="h-8 w-8 p-0" title="Download image" data-testid="sales-master-download">
+                <Download className="h-4 w-4" />
+              </Button>
             </div>
-            {/* Copy / download */}
-            <Button variant="outline" size="sm" disabled={capturing} onClick={handleCopy}
-              className="gap-1.5" data-testid="sales-master-copy">
-              {capturing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
-              <span className="hidden sm:inline">Copy</span>
-            </Button>
-            <Button variant="outline" size="sm" disabled={capturing} onClick={handleDownload}
-              className="h-8 w-8 p-0" title="Download image" data-testid="sales-master-download">
-              <Download className="h-4 w-4" />
-            </Button>
-          </div>
+          )}
+        </div>
+
+        {/* Sub-tabs: Overview (LAPS grid) + record lists */}
+        <div className="flex items-center gap-2 mb-4 overflow-x-auto no-scrollbar" data-testid="sales-master-tabs">
+          {[
+            { key: 'overview', label: 'Overview', Icon: LayoutGrid },
+            { key: 'appointment', label: 'Appointments', Icon: CalendarIcon, n: totals.appointment },
+            { key: 'proposal', label: 'Proposals', Icon: FileText, n: totals.proposal_shared },
+            { key: 'sales', label: 'Sales', Icon: Handshake, n: totals.sales },
+          ].map((t) => (
+            <button
+              key={t.key}
+              onClick={() => setTab(t.key)}
+              data-testid={`sales-master-tab-${t.key}`}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap transition-colors border ${
+                tab === t.key ? 'text-white border-transparent' : `${bgSecondary} ${textSecondary} border-transparent`
+              }`}
+              style={tab === t.key ? { backgroundColor: GREEN } : {}}
+            >
+              <t.Icon className="h-4 w-4" />
+              {t.label}
+              {t.key !== 'overview' && (
+                <span className={`text-[11px] font-bold px-1.5 rounded-full ${tab === t.key ? 'bg-white/25' : ''}`}
+                  style={tab === t.key ? {} : { background: GREEN_SOFT, color: GREEN_DARK }}>
+                  {t.n ?? 0}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
 
         {/* Range navigator */}
@@ -257,7 +350,16 @@ export default function SalesMasterPage() {
           </Button>
         </div>
 
-        {/* The tracker sheet */}
+        {tab !== 'overview' ? (
+          <RecordList
+            tab={tab} records={records} loading={rowsLoading}
+            stageById={stageById} onOpen={setDetailLead} money={money}
+            textPrimary={textPrimary} textSecondary={textSecondary}
+            bgCard={bgCard} isDark={isDark}
+            GREEN={GREEN} GREEN_DARK={GREEN_DARK} GREEN_SOFT={GREEN_SOFT}
+          />
+        ) : (
+        /* The tracker sheet */
         <Card ref={sheetRef} className={`${bgCard} border overflow-hidden`}>
           {/* Sheet header band */}
           <div className="px-4 md:px-6 py-4 flex items-center justify-between flex-wrap gap-2"
@@ -315,11 +417,21 @@ export default function SalesMasterPage() {
             ))}
           </div>
         </Card>
+        )}
 
         <p className={`text-xs ${textSecondary} mt-3`}>
           Figures are pulled live from your leads. A lead counts on the day it came in (its lead date),
           and flows into Appointment, Proposal and Sales as it progresses.
         </p>
+
+        {/* Full-detail popup for a clicked record */}
+        {detailLead && (
+          <LeadDetailModal
+            lead={detailLead} stageById={stageById} onClose={() => setDetailLead(null)}
+            money={money} isDark={isDark} textPrimary={textPrimary} textSecondary={textSecondary}
+            bgCard={bgCard} bgSecondary={bgSecondary} GREEN={GREEN}
+          />
+        )}
       </div>
     </Layout>
   );
@@ -448,6 +560,163 @@ function DayCard({ anchor, cell, byDate, GREEN, GREEN_DARK, GREEN_SOFT, money })
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/* ---------------- Record list (Appointments / Proposals / Sales) ---------- */
+const TAB_TITLES = { appointment: 'Appointments', proposal: 'Proposals', sales: 'Sales' };
+const initialsOf = (name) => {
+  if (!name) return '?';
+  const p = String(name).trim().split(/\s+/);
+  return (p.length >= 2 ? p[0][0] + p[1][0] : name.slice(0, 2)).toUpperCase();
+};
+const fmtDate = (v) => {
+  if (!v) return '—';
+  const d = new Date(v);
+  if (isNaN(d)) return '—';
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+// The date most relevant to each tab's record.
+const recordDate = (tab, lead) => {
+  if (tab === 'appointment') return lead.appointment_at;
+  return lead.updated_at || lead.date_of_lead || lead.created_at;
+};
+
+function StatusBadge({ lead, stageById }) {
+  const st = stageById.get(lead.stage_id);
+  const color = st?.color || '#71717a';
+  const name = st?.name || 'Unknown';
+  return (
+    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium"
+      style={{ background: `${color}1a`, color }}>
+      <span className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />
+      {name}
+    </span>
+  );
+}
+
+function RecordList({ tab, records, loading, stageById, onOpen, money,
+  textPrimary, textSecondary, bgCard, isDark, GREEN, GREEN_DARK, GREEN_SOFT }) {
+  const title = TAB_TITLES[tab] || 'Records';
+  const dateHead = tab === 'appointment' ? 'Appointment' : tab === 'sales' ? 'Sale Date' : 'Date';
+  const rowHover = isDark ? 'hover:bg-[#27272a]' : 'hover:bg-gray-50';
+
+  return (
+    <Card className={`${bgCard} border overflow-hidden`}>
+      <div className="px-4 py-3 flex items-center justify-between" style={{ background: GREEN_SOFT }}>
+        <p className="text-sm font-bold" style={{ color: GREEN_DARK }}>{title}</p>
+        <p className="text-xs font-semibold" style={{ color: GREEN_DARK }}>{records.length} in range</p>
+      </div>
+
+      {loading ? (
+        <div className={`text-center py-16 ${textSecondary}`}>Loading records…</div>
+      ) : records.length === 0 ? (
+        <div className={`text-center py-16 ${textSecondary}`}>No {title.toLowerCase()} in this range</div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className={`text-left ${textSecondary} border-b`}>
+                <th className="px-4 py-2 font-medium">Lead</th>
+                <th className="px-4 py-2 font-medium">Phone</th>
+                <th className="px-4 py-2 font-medium">{dateHead}</th>
+                <th className="px-4 py-2 font-medium">Owner</th>
+                <th className="px-4 py-2 font-medium">Service</th>
+                <th className="px-4 py-2 font-medium text-right">Value</th>
+                <th className="px-4 py-2 font-medium">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {records.map((l) => (
+                <tr
+                  key={l.lead_id}
+                  onClick={() => onOpen(l)}
+                  className={`border-b cursor-pointer ${rowHover}`}
+                  data-testid={`sales-master-record-${l.lead_id}`}
+                >
+                  <td className="px-4 py-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-7 w-7 rounded-full flex items-center justify-center text-[11px] font-bold text-white shrink-0"
+                        style={{ background: GREEN }}>{initialsOf(l.name)}</span>
+                      <div className="min-w-0">
+                        <p className={`font-medium truncate ${textPrimary}`}>{l.name || 'Unnamed'}</p>
+                        {l.industry && <p className={`text-[11px] truncate ${textSecondary}`}>{l.industry}</p>}
+                      </div>
+                      {l.is_boss2026 && (
+                        <span className="text-[9px] font-bold px-1 rounded bg-pink-100 text-pink-600 shrink-0">Boss2026</span>
+                      )}
+                    </div>
+                  </td>
+                  <td className={`px-4 py-2 ${textSecondary}`}>{l.phone || '—'}</td>
+                  <td className={`px-4 py-2 ${textSecondary}`}>{fmtDate(recordDate(tab, l))}</td>
+                  <td className={`px-4 py-2 ${textSecondary} truncate max-w-[140px]`}>{l.lead_owner_name || '—'}</td>
+                  <td className={`px-4 py-2 ${textSecondary} truncate max-w-[140px]`}>{l.service || '—'}</td>
+                  <td className={`px-4 py-2 text-right font-semibold ${textPrimary}`}>
+                    {Number(l.estimation) ? money(l.estimation) : '—'}
+                  </td>
+                  <td className="px-4 py-2"><StatusBadge lead={l} stageById={stageById} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+/* ---------------- Full-detail popup for a record ---------------- */
+function LeadDetailModal({ lead, stageById, onClose, money, isDark, textPrimary, textSecondary, bgCard, bgSecondary, GREEN }) {
+  const field = (label, value, Icon) => (
+    <div className="flex items-start gap-2">
+      {Icon && <Icon className="h-4 w-4 mt-0.5 shrink-0" style={{ color: GREEN }} />}
+      <div className="min-w-0">
+        <p className={`text-[11px] uppercase tracking-wide ${textSecondary}`}>{label}</p>
+        <p className={`text-sm font-medium break-words ${textPrimary}`}>{value || '—'}</p>
+      </div>
+    </div>
+  );
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+      onClick={onClose} data-testid="sales-master-detail-popup">
+      <Card className={`${bgCard} border w-full max-w-lg max-h-[85vh] overflow-y-auto`} onClick={(e) => e.stopPropagation()}>
+        <div className="px-5 py-4 flex items-center justify-between border-b" style={{ background: isDark ? undefined : '#f8faf8' }}>
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="h-10 w-10 rounded-full flex items-center justify-center text-sm font-bold text-white shrink-0"
+              style={{ background: GREEN }}>{initialsOf(lead.name)}</span>
+            <div className="min-w-0">
+              <p className={`text-lg font-bold truncate ${textPrimary}`}>{lead.name || 'Unnamed'}</p>
+              <div className="mt-0.5"><StatusBadge lead={lead} stageById={stageById} /></div>
+            </div>
+          </div>
+          <button onClick={onClose} className={`p-1 rounded hover:${bgSecondary}`} data-testid="sales-master-detail-close">
+            <X className={`h-5 w-5 ${textSecondary}`} />
+          </button>
+        </div>
+
+        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {field('Phone', lead.phone, Phone)}
+          {field('Email', lead.email, Mail)}
+          {field('Lead Owner', lead.lead_owner_name, User)}
+          {field('Service', lead.service, Briefcase)}
+          {field('Industry', lead.industry, LayoutGrid)}
+          {field('Location', lead.location, MapPin)}
+          {field('Source', lead.source, TrendingUp)}
+          {field('Appointment', lead.appointment_at ? fmtDate(lead.appointment_at) : null, CalendarIcon)}
+          {field('Follow-up', lead.followup_at ? fmtDate(lead.followup_at) : null, CalendarIcon)}
+          {field('Value', Number(lead.estimation) ? money(lead.estimation) : null, IndianRupee)}
+          {field('Lead Date', fmtDate(lead.date_of_lead || lead.created_at), CalendarIcon)}
+          {lead.is_boss2026 && field('Registered Host', lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host, Users)}
+        </div>
+
+        {lead.remarks && (
+          <div className="px-5 pb-5">
+            <p className={`text-[11px] uppercase tracking-wide ${textSecondary} mb-1`}>Remarks</p>
+            <p className={`text-sm whitespace-pre-wrap ${textPrimary}`}>{lead.remarks}</p>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }
