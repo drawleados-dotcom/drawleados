@@ -647,7 +647,7 @@ async def update_lead(lead_id: str, update_data: Dict[str, Any], request: Reques
                 assignee_name=new_owner.get("name", "Owner"),
                 lead_name=updated_lead.get("name", "Unknown"),
                 company=updated_lead.get("location", ""),
-                assigned_by=current_user.name,
+                assigned_by=current_user.get("name", "Someone"),
                 lead_id=lead_id
             ))
     
@@ -1037,12 +1037,16 @@ async def update_lead_stage(lead_id: str, stage_data: Dict[str, Any], request: R
         recipient_emails.extend([a["email"] for a in admins if a.get("email")])
         
         if recipient_emails:
+            # current_user is a dict here (see get_current_user_from_request) —
+            # use .get(), not attribute access. The deal value prefers the
+            # captured project amount, falling back to the lead's estimation.
+            _deal_val = update_doc.get("deal_project_amount") or lead.get("estimation") or 0
             asyncio.create_task(notify_lead_closed(
                 recipient_emails=list(set(recipient_emails)),
                 lead_name=lead.get("name", "Unknown"),
                 company=lead.get("location", ""),
-                closed_by=current_user.name,
-                deal_value=f"₹{lead.get('estimation_amount', 0):,}" if lead.get('estimation_amount') else "Not specified",
+                closed_by=current_user.get("name", "Someone"),
+                deal_value=f"₹{float(_deal_val):,.0f}" if _deal_val else "Not specified",
                 lead_id=lead_id
             ))
     
@@ -1088,22 +1092,22 @@ async def add_lead_remark(lead_id: str, remark_data: Dict[str, str], request: Re
     remark = {
         "remark_id": f"rem_{uuid.uuid4().hex[:12]}",
         "lead_id": lead_id,
-        "user_id": current_user.user_id,
-        "user_name": current_user.name,
+        "user_id": current_user.get("user_id"),
+        "user_name": current_user.get("name"),
         "content": remark_data.get("content", ""),
         "created_at": datetime.now(timezone.utc)
     }
-    
+
     await db.lead_remarks.insert_one(remark)
-    
+
     # Notify lead owner
-    if lead.get("lead_owner_id") and lead.get("lead_owner_id") != current_user.user_id:
+    if lead.get("lead_owner_id") and lead.get("lead_owner_id") != current_user.get("user_id"):
         owner_email = await get_user_email_by_id(db, lead["lead_owner_id"])
         if owner_email:
             asyncio.create_task(notify_lead_remark(
                 recipient_emails=[owner_email],
                 lead_name=lead.get("name", "Unknown"),
-                remark_by=current_user.name,
+                remark_by=current_user.get("name", "Someone"),
                 remark=remark_data.get("content", "")[:200],  # Truncate for email
                 lead_id=lead_id
             ))
