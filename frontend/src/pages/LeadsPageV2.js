@@ -160,6 +160,16 @@ const LeadsPageV2 = () => {
   const [lostReasonSaving, setLostReasonSaving] = useState(false);
   const [lostReasons, setLostReasons] = useState([]);
   const [filterLostReasonType, setFilterLostReasonType] = useState(null);
+  // Deal Closed popup — Sales' Move to Stage -> Deal Closed (terminal green
+  // stage). Captures the payment details that drive the LAPS / Sales Master
+  // view: 1st payment date, total project amount, advance collected, the
+  // payment/collection date (what the sales filter buckets on), payer name
+  // and a free note. `dealClosedModal` holds the target stage while filling in.
+  const [dealClosedModal, setDealClosedModal] = useState(null);
+  const todayYmd = () => new Date().toISOString().slice(0, 10);
+  const emptyDealForm = () => ({ first_payment_date: todayYmd(), project_amount: '', advance_amount: '', payment_date: todayYmd(), payer_name: '', record: '' });
+  const [dealForm, setDealForm] = useState(emptyDealForm());
+  const [dealSaving, setDealSaving] = useState(false);
   const [customFields, setCustomFields] = useState([]);
   const [stats, setStats] = useState({ total: 0, by_stage: {} });
   const [sheetsConfig, setSheetsConfig] = useState(null);
@@ -2986,6 +2996,8 @@ const LeadsPageV2 = () => {
                     // attach to Appointment.
                     const needsProposalSent = stageNameLower === 'proposal sent';
                     const needsInvoiceReq = stageNameLower === 'invoice req';
+                    // Deal Closed asks for the payment details first (popup).
+                    const needsDealClosed = stageNameLower === 'deal closed';
 
                     const openStageDatePopup = (kind, existingISO) => {
                       const ex = existingISO ? new Date(existingISO) : null;
@@ -3067,6 +3079,20 @@ const LeadsPageV2 = () => {
                               setLostReasonOther('');
                               setLostSummary('');
                               setLostReasonModal({ stage });
+                              return;
+                            }
+                            // Deal Closed — open the payment-capture popup,
+                            // pre-filling from any values already saved on the lead.
+                            if (needsDealClosed) {
+                              setDealForm({
+                                first_payment_date: editingLead?.deal_first_payment_date || todayYmd(),
+                                project_amount: editingLead?.deal_project_amount != null ? String(editingLead.deal_project_amount) : (editingLead?.estimation != null ? String(editingLead.estimation) : ''),
+                                advance_amount: editingLead?.deal_advance_amount != null ? String(editingLead.deal_advance_amount) : '',
+                                payment_date: editingLead?.deal_payment_date || todayYmd(),
+                                payer_name: editingLead?.deal_payer_name || editingLead?.name || '',
+                                record: editingLead?.deal_record || '',
+                              });
+                              setDealClosedModal({ stage });
                               return;
                             }
                             // Open mini date/time popup for Appointment, Followup & RNR stages.
@@ -3171,12 +3197,14 @@ const LeadsPageV2 = () => {
                       findSalesStage('proposal sent'),
                       findSalesStage('quotation'),
                     ].filter(Boolean);
-                    // Capped to exactly these 4 (no other/leftover stages
-                    // trailing on) — per explicit request.
+                    // Capped to exactly these (no other/leftover stages
+                    // trailing on) — per explicit request. Deal Closed is the
+                    // terminal green "won" button, shown last.
                     const salesInvoiceStages = [
                       findSalesStage('invoice req'),
                       findSalesStage('invoice raise'),
                       findSalesStage('lost'),
+                      findSalesStage('deal closed'),
                     ].filter(Boolean);
 
                     const salesStageCol = (label, items) => (
@@ -4071,6 +4099,131 @@ const LeadsPageV2 = () => {
                     className="bg-[#ef4444] hover:bg-[#dc2626] text-white"
                   >
                     {lostReasonSaving ? 'Saving…' : 'Confirm & Move to Lost'}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+
+        {/* Deal Closed popup — Sales' Move to Stage -> Deal Closed. Captures the
+            payment details that flow into the LAPS tracker and Sales Master. */}
+        <Dialog open={!!dealClosedModal} onOpenChange={(o) => !o && !dealSaving && setDealClosedModal(null)}>
+          <DialogContent className={`${bgCard} ${textPrimary} max-w-md`} data-testid="deal-closed-modal">
+            {dealClosedModal && (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <IndianRupee className="h-4 w-4 text-[#22c55e]" />
+                    Close this deal
+                  </DialogTitle>
+                </DialogHeader>
+                <div className="grid grid-cols-2 gap-3 py-2">
+                  <div>
+                    <Label className={textPrimary}>Total project amount (₹)</Label>
+                    <Input
+                      type="number" min="0"
+                      value={dealForm.project_amount}
+                      onChange={(e) => setDealForm(f => ({ ...f, project_amount: e.target.value }))}
+                      placeholder="e.g. 200000"
+                      className={bgSecondary}
+                      data-testid="deal-project-amount"
+                    />
+                  </div>
+                  <div>
+                    <Label className={textPrimary}>Advance amount (₹)</Label>
+                    <Input
+                      type="number" min="0"
+                      value={dealForm.advance_amount}
+                      onChange={(e) => setDealForm(f => ({ ...f, advance_amount: e.target.value }))}
+                      placeholder="e.g. 50000"
+                      className={bgSecondary}
+                      data-testid="deal-advance-amount"
+                    />
+                  </div>
+                  <div>
+                    <Label className={textPrimary}>1st payment date</Label>
+                    <Input
+                      type="date"
+                      value={dealForm.first_payment_date}
+                      onChange={(e) => setDealForm(f => ({ ...f, first_payment_date: e.target.value }))}
+                      className={bgSecondary}
+                      data-testid="deal-first-payment-date"
+                    />
+                  </div>
+                  <div>
+                    <Label className={textPrimary}>Payment / collection date</Label>
+                    <Input
+                      type="date"
+                      value={dealForm.payment_date}
+                      onChange={(e) => setDealForm(f => ({ ...f, payment_date: e.target.value }))}
+                      className={bgSecondary}
+                      data-testid="deal-payment-date"
+                    />
+                    <p className={`text-[10px] mt-1 ${textSecondary}`}>Deal counts on this date in LAPS / Sales Master.</p>
+                  </div>
+                  <div className="col-span-2">
+                    <Label className={textPrimary}>Name (payer)</Label>
+                    <Input
+                      value={dealForm.payer_name}
+                      onChange={(e) => setDealForm(f => ({ ...f, payer_name: e.target.value }))}
+                      placeholder="Who is paying"
+                      className={bgSecondary}
+                      data-testid="deal-payer-name"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <Label className={textPrimary}>Record (optional)</Label>
+                    <Textarea
+                      value={dealForm.record}
+                      onChange={(e) => setDealForm(f => ({ ...f, record: e.target.value }))}
+                      rows={2}
+                      placeholder="Payment terms, mode, notes…"
+                      className={bgSecondary}
+                      data-testid="deal-record"
+                    />
+                  </div>
+                </div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setDealClosedModal(null)} disabled={dealSaving}>Cancel</Button>
+                  <Button
+                    data-testid="deal-closed-save"
+                    disabled={dealSaving || !dealForm.project_amount || !dealForm.payment_date}
+                    onClick={async () => {
+                      setDealSaving(true);
+                      try {
+                        const stage = dealClosedModal.stage;
+                        const res = await axios.put(
+                          `${API}/api/leads-v2/leads/${editingLead.lead_id}/stage`,
+                          {
+                            stage_id: stage.stage_id,
+                            deal_closed: {
+                              project_amount: dealForm.project_amount,
+                              advance_amount: dealForm.advance_amount || 0,
+                              first_payment_date: dealForm.first_payment_date,
+                              payment_date: dealForm.payment_date,
+                              payer_name: dealForm.payer_name.trim(),
+                              record: dealForm.record.trim(),
+                            },
+                          },
+                          { headers },
+                        );
+                        setLeadForm({ ...leadForm, stage_id: res.data.stage_id });
+                        setEditingLead(res.data);
+                        toast.success('Deal closed 🎉');
+                        setDealClosedModal(null);
+                        loadLeads();
+                        loadStats();
+                        if (showOverview) loadOverview();
+                      } catch (e) {
+                        toast.error(e?.response?.data?.detail || 'Failed to close deal');
+                      } finally {
+                        setDealSaving(false);
+                      }
+                    }}
+                    className="bg-[#22c55e] hover:bg-[#16a34a] text-white"
+                  >
+                    {dealSaving ? 'Saving…' : 'Confirm Deal Closed'}
                   </Button>
                 </DialogFooter>
               </>

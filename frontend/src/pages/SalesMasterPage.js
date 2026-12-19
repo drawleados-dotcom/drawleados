@@ -147,15 +147,19 @@ export default function SalesMasterPage() {
     () => stages.find((s) => /invoice.?rais/i.test(s.name || ''))?.stage_id || null, [stages]);
   const proposalSentStageId = useMemo(
     () => stages.find((s) => /proposal.?sent/i.test(s.name || ''))?.stage_id || null, [stages]);
+  // Deal Closed is the terminal "won" signal — the primary sale, alongside
+  // legacy Invoice Raise closes.
+  const dealClosedStageId = useMemo(
+    () => stages.find((s) => /^deal closed$/i.test((s.name || '').trim()))?.stage_id || null, [stages]);
 
   // The record list for the active record tab, by the same funnel signals as
   // the LAPS counts, newest first.
   const records = useMemo(() => {
     if (tab === 'appointment') return rows.filter((l) => l.appointment_at);
     if (tab === 'proposal') return rows.filter((l) => l.quotation_id || (proposalSentStageId && l.stage_id === proposalSentStageId));
-    if (tab === 'sales') return rows.filter((l) => invoiceStageId && l.stage_id === invoiceStageId);
+    if (tab === 'sales') return rows.filter((l) => (dealClosedStageId && l.stage_id === dealClosedStageId) || (invoiceStageId && l.stage_id === invoiceStageId));
     return [];
-  }, [tab, rows, proposalSentStageId, invoiceStageId]);
+  }, [tab, rows, proposalSentStageId, invoiceStageId, dealClosedStageId]);
 
   // Quick lookup: "YYYY-MM-DD" -> that day's counts.
   const byDate = useMemo(() => {
@@ -184,7 +188,7 @@ export default function SalesMasterPage() {
     });
   }, [anchor]);
 
-  const totals = series.totals || { leads: 0, appointment: 0, proposal_shared: 0, sales: 0, sales_value: 0 };
+  const totals = series.totals || { leads: 0, appointment: 0, proposal_shared: 0, sales: 0, sales_value: 0, advance_value: 0 };
   const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
 
   // Header label for the current range.
@@ -461,7 +465,7 @@ export default function SalesMasterPage() {
               { label: 'Total Leads', value: totals.leads, Icon: Users },
               { label: 'Total Appointments', value: totals.appointment, Icon: CalendarIcon },
               { label: 'Total Proposals', value: totals.proposal_shared, Icon: FileText },
-              { label: 'Total Sales', value: totals.sales, sub: money(totals.sales_value), Icon: Handshake },
+              { label: 'Total Sales', value: totals.sales, sub: money(totals.sales_value), sub2: `Collected ${money(totals.advance_value)}`, Icon: Handshake },
             ].map((t) => (
               <div key={t.label} className="rounded-lg border px-3 py-2 flex items-center gap-2"
                 style={{ borderColor: GREEN, background: tileBg }}>
@@ -471,6 +475,7 @@ export default function SalesMasterPage() {
                   <p className="text-xl font-extrabold leading-tight" style={{ color: GREEN_DARK }}>
                     {t.value}{t.sub && <span className="text-[11px] font-semibold ml-1">{t.sub}</span>}
                   </p>
+                  {t.sub2 && <p className="text-[10px] font-medium truncate" style={{ color: GREEN }}>{t.sub2}</p>}
                 </div>
               </div>
             ))}
@@ -642,8 +647,13 @@ const fmtDate = (v) => {
 // The date most relevant to each tab's record.
 const recordDate = (tab, lead) => {
   if (tab === 'appointment') return lead.appointment_at;
+  // Sales land on their payment/collection date (what the LAPS filter buckets on).
+  if (tab === 'sales') return lead.deal_payment_date || lead.updated_at || lead.date_of_lead || lead.created_at;
   return lead.updated_at || lead.date_of_lead || lead.created_at;
 };
+// Deal value for a sale: captured project amount, falling back to estimation
+// for legacy Invoice Raise closes.
+const dealValueOf = (lead) => Number(lead.deal_project_amount) || Number(lead.estimation) || 0;
 
 function StatusBadge({ lead, stageById }) {
   const st = stageById.get(lead.stage_id);
@@ -715,7 +725,20 @@ function RecordList({ tab, records, loading, stageById, onOpen, money,
                   <td className={`px-4 py-2 ${textSecondary} truncate max-w-[140px]`}>{l.lead_owner_name || '—'}</td>
                   <td className={`px-4 py-2 ${textSecondary} truncate max-w-[140px]`}>{l.service || '—'}</td>
                   <td className={`px-4 py-2 text-right font-semibold ${textPrimary}`}>
-                    {Number(l.estimation) ? money(l.estimation) : '—'}
+                    {tab === 'sales' ? (
+                      dealValueOf(l) ? (
+                        <>
+                          {money(dealValueOf(l))}
+                          {Number(l.deal_advance_amount) > 0 && (
+                            <span className="block text-[10px] font-medium" style={{ color: GREEN_DARK }}>
+                              Adv {money(l.deal_advance_amount)}
+                            </span>
+                          )}
+                        </>
+                      ) : '—'
+                    ) : (
+                      Number(l.estimation) ? money(l.estimation) : '—'
+                    )}
                   </td>
                   <td className="px-4 py-2"><StatusBadge lead={l} stageById={stageById} /></td>
                 </tr>
@@ -771,6 +794,30 @@ function LeadDetailModal({ lead, stageById, onClose, money, isDark, textPrimary,
           {field('Lead Date', fmtDate(lead.date_of_lead || lead.created_at), CalendarIcon)}
           {lead.is_boss2026 && field('Registered Host', lead.registered_host_no ? `${lead.registered_host_no} - ${lead.registered_host}` : lead.registered_host, Users)}
         </div>
+
+        {/* Deal Closed payment details — shown once a deal has been closed. */}
+        {(Number(lead.deal_project_amount) > 0 || lead.deal_payment_date) && (
+          <div className="px-5 pb-4">
+            <div className="rounded-lg border p-4" style={{ borderColor: GREEN, background: `${GREEN}14` }}>
+              <p className="text-xs font-bold mb-3 flex items-center gap-1.5" style={{ color: GREEN }}>
+                <IndianRupee className="h-3.5 w-3.5" /> Deal Closed
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {field('Project Amount', Number(lead.deal_project_amount) ? money(lead.deal_project_amount) : null, IndianRupee)}
+                {field('Advance Collected', Number(lead.deal_advance_amount) ? money(lead.deal_advance_amount) : null, IndianRupee)}
+                {field('Payment Date', lead.deal_payment_date ? fmtDate(lead.deal_payment_date) : null, CalendarIcon)}
+                {field('1st Payment Date', lead.deal_first_payment_date ? fmtDate(lead.deal_first_payment_date) : null, CalendarIcon)}
+                {field('Payer', lead.deal_payer_name, User)}
+              </div>
+              {lead.deal_record && (
+                <div className="mt-3">
+                  <p className={`text-[11px] uppercase tracking-wide ${textSecondary} mb-1`}>Record</p>
+                  <p className={`text-sm whitespace-pre-wrap ${textPrimary}`}>{lead.deal_record}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {lead.remarks && (
           <div className="px-5 pb-5">

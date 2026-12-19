@@ -190,6 +190,10 @@ PIPELINE_STAGE_BACKFILL = {
         {"name": "Invoice Req", "color": "#a855f7", "is_fixed": False},
         {"name": "Lost", "color": "#ef4444", "is_fixed": True},
         {"name": "Invoice Raise", "color": "#a855f7", "is_fixed": True},
+        # Deal Closed is the terminal "won" stage: a green final button that
+        # opens the payment-capture popup and is the real sale signal for LAPS
+        # and the Sales Master view (bucketed by its payment/collection date).
+        {"name": "Deal Closed", "color": "#22c55e", "is_fixed": True},
     ],
 }
 
@@ -261,6 +265,7 @@ async def get_stages(request: Request, pipeline: str = "pre_sales"):
                 {"stage_id": f"stage_{uuid.uuid4().hex[:8]}", "name": "Quotation", "color": "#f59e0b", "order": 1},
                 {"stage_id": f"stage_{uuid.uuid4().hex[:8]}", "name": "Lost", "color": "#ef4444", "order": 2, "is_fixed": True},
                 {"stage_id": f"stage_{uuid.uuid4().hex[:8]}", "name": "Invoice Raise", "color": "#a855f7", "order": 3, "is_fixed": True},
+                {"stage_id": f"stage_{uuid.uuid4().hex[:8]}", "name": "Deal Closed", "color": "#22c55e", "order": 4, "is_fixed": True},
             ]
         else:
             default_stages = [
@@ -849,6 +854,28 @@ async def update_lead_stage(lead_id: str, stage_data: Dict[str, Any], request: R
         update_doc["lost_summary"] = stage_data.get("lost_summary") or ""
         update_doc["lost_at"] = datetime.now(timezone.utc)
 
+    # Deal Closed — captured by the payment popup shown when moving a lead to
+    # the terminal green "Deal Closed" stage. These drive the LAPS tracker and
+    # the Sales Master Sales tab: the deal is counted on deal_payment_date (the
+    # collection date), its value is deal_project_amount, and deal_advance_amount
+    # is the cash collected so far. Sent as a nested `deal_closed` object.
+    deal = stage_data.get("deal_closed")
+    if isinstance(deal, dict):
+        def _num(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return 0.0
+        update_doc["deal_project_amount"] = _num(deal.get("project_amount"))
+        update_doc["deal_advance_amount"] = _num(deal.get("advance_amount"))
+        # Dates are user-entered IST 'YYYY-MM-DD' strings (kept as-is, like
+        # date_of_lead). deal_payment_date is the one the LAPS/Sales filter buckets on.
+        update_doc["deal_payment_date"] = (deal.get("payment_date") or "").strip()
+        update_doc["deal_first_payment_date"] = (deal.get("first_payment_date") or "").strip()
+        update_doc["deal_payer_name"] = (deal.get("payer_name") or "").strip()
+        update_doc["deal_record"] = (deal.get("record") or "").strip()
+        update_doc["deal_closed_at"] = datetime.now(timezone.utc)
+
     # RNR (Ring No Response): each click logs an entry — when it was clicked
     # and the retry date/time the caller entered in the popup — so the RNR
     # button's count badge and the lead's timeline both reflect every attempt,
@@ -1244,7 +1271,8 @@ async def get_overview(request: Request, date_from: Optional[str] = None, date_t
         query["$or"] = [{"created_at": created_filter}, {"date_of_lead": date_of_lead_filter}]
 
     leads = await db.leads_v2.find(
-        query, {"_id": 0, "appointment_at": 1, "quotation_id": 1, "stage_id": 1, "estimation": 1}
+        query, {"_id": 0, "appointment_at": 1, "quotation_id": 1, "stage_id": 1, "estimation": 1,
+                "deal_project_amount": 1, "deal_advance_amount": 1}
     ).to_list(200000)
 
     invoice_stage = await db.lead_stages.find_one(
@@ -1252,6 +1280,15 @@ async def get_overview(request: Request, date_from: Optional[str] = None, date_t
         {"_id": 0},
     )
     invoice_stage_id = invoice_stage["stage_id"] if invoice_stage else None
+
+    # Deal Closed is the terminal "won" signal. A deal counts as a sale once the
+    # lead sits on it; Invoice Raise is kept as a sale signal too for leads that
+    # closed under the old flow (before Deal Closed existed).
+    deal_closed_stage = await db.lead_stages.find_one(
+        {"is_deleted": {"$ne": True}, "pipeline": "sales", "name": {"$regex": "^deal closed$", "$options": "i"}},
+        {"_id": 0},
+    )
+    deal_closed_stage_id = deal_closed_stage["stage_id"] if deal_closed_stage else None
 
     # "Proposal Sent" is its own stage, one step before "Quotation" — a lead
     # sitting there hasn't triggered the quotation_id auto-set (that only
@@ -1269,7 +1306,18 @@ async def get_overview(request: Request, date_from: Optional[str] = None, date_t
         l for l in leads
         if l.get("quotation_id") or (proposal_sent_stage_id and l.get("stage_id") == proposal_sent_stage_id)
     ]
-    sales_leads = [l for l in leads if invoice_stage_id and l.get("stage_id") == invoice_stage_id]
+    def _is_sale(l):
+        sid = l.get("stage_id")
+        return bool((deal_closed_stage_id and sid == deal_closed_stage_id)
+                    or (invoice_stage_id and sid == invoice_stage_id))
+
+    def _deal_value(l):
+        # Prefer the deal's captured project amount; fall back to estimation for
+        # legacy Invoice Raise sales that never went through the Deal Closed popup.
+        v = float(l.get("deal_project_amount") or 0)
+        return v if v else float(l.get("estimation") or 0)
+
+    sales_leads = [l for l in leads if _is_sale(l)]
 
     def pct(part: int, whole: int) -> float:
         return round((part / whole) * 100, 2) if whole else 0
@@ -1280,7 +1328,8 @@ async def get_overview(request: Request, date_from: Optional[str] = None, date_t
         "proposal_shared": {"count": len(proposal_leads), "pct": pct(len(proposal_leads), len(appointment_leads))},
         "sales": {
             "count": len(sales_leads),
-            "value": sum(float(l.get("estimation") or 0) for l in sales_leads),
+            "value": sum(_deal_value(l) for l in sales_leads),
+            "advance_value": sum(float(l.get("deal_advance_amount") or 0) for l in sales_leads),
             "pct": pct(len(sales_leads), len(proposal_leads)),
         },
     }
@@ -1325,6 +1374,9 @@ async def get_overview_series(request: Request, date_from: Optional[str] = None,
             {"date_of_lead": {"$gte": from_str, "$lte": to_str}},
         ],
     }
+    # Deal Closed can bucket its sale on a payment date OUTSIDE the leads' own
+    # date range, so sales leads are fetched separately below without the
+    # date_of_lead/created_at window — they're placed by deal_payment_date.
     leads = await db.leads_v2.find(
         query,
         {"_id": 0, "appointment_at": 1, "quotation_id": 1, "stage_id": 1, "estimation": 1,
@@ -1341,13 +1393,30 @@ async def get_overview_series(request: Request, date_from: Optional[str] = None,
         {"_id": 0},
     )
     proposal_sent_stage_id = proposal_sent_stage["stage_id"] if proposal_sent_stage else None
+    deal_closed_stage = await db.lead_stages.find_one(
+        {"is_deleted": {"$ne": True}, "pipeline": "sales", "name": {"$regex": "^deal closed$", "$options": "i"}},
+        {"_id": 0},
+    )
+    deal_closed_stage_id = deal_closed_stage["stage_id"] if deal_closed_stage else None
+
+    # Sales are bucketed by their payment/collection date, which may fall
+    # outside the lead-intake window above, so fetch won deals independently.
+    sale_stage_ids = [sid for sid in (deal_closed_stage_id, invoice_stage_id) if sid]
+    sale_leads = []
+    if sale_stage_ids:
+        sale_leads = await db.leads_v2.find(
+            {"is_deleted": {"$ne": True}, "stage_id": {"$in": sale_stage_ids}},
+            {"_id": 0, "stage_id": 1, "estimation": 1, "date_of_lead": 1, "created_at": 1,
+             "deal_project_amount": 1, "deal_advance_amount": 1, "deal_payment_date": 1},
+        ).to_list(200000)
 
     # Pre-seed every day in the range so gaps show as zero rows, in order.
     buckets = {}
     cur = start_date
     while cur <= end_date:
         key = cur.strftime("%Y-%m-%d")
-        buckets[key] = {"date": key, "leads": 0, "appointment": 0, "proposal_shared": 0, "sales": 0, "sales_value": 0.0}
+        buckets[key] = {"date": key, "leads": 0, "appointment": 0, "proposal_shared": 0,
+                        "sales": 0, "sales_value": 0.0, "advance_value": 0.0}
         cur += timedelta(days=1)
 
     def lead_day(l):
@@ -1369,9 +1438,19 @@ async def get_overview_series(request: Request, date_from: Optional[str] = None,
             b["appointment"] += 1
         if l.get("quotation_id") or (proposal_sent_stage_id and l.get("stage_id") == proposal_sent_stage_id):
             b["proposal_shared"] += 1
-        if invoice_stage_id and l.get("stage_id") == invoice_stage_id:
-            b["sales"] += 1
-            b["sales_value"] += float(l.get("estimation") or 0)
+
+    # Sales land on their payment/collection date. A Deal Closed lead uses
+    # deal_payment_date; legacy Invoice Raise (or a Deal Closed with no payment
+    # date) falls back to its lead day so it still counts somewhere in range.
+    for l in sale_leads:
+        pay = (l.get("deal_payment_date") or "").strip()[:10] or lead_day(l)
+        b = buckets.get(pay)
+        if b is None:
+            continue
+        b["sales"] += 1
+        val = float(l.get("deal_project_amount") or 0) or float(l.get("estimation") or 0)
+        b["sales_value"] += val
+        b["advance_value"] += float(l.get("deal_advance_amount") or 0)
 
     days = [buckets[k] for k in sorted(buckets.keys())]
     totals = {
@@ -1380,6 +1459,7 @@ async def get_overview_series(request: Request, date_from: Optional[str] = None,
         "proposal_shared": sum(d["proposal_shared"] for d in days),
         "sales": sum(d["sales"] for d in days),
         "sales_value": sum(d["sales_value"] for d in days),
+        "advance_value": sum(d["advance_value"] for d in days),
     }
     return {"days": days, "totals": totals}
 
