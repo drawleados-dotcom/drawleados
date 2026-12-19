@@ -4317,13 +4317,9 @@ const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, st
 
   // Toggle: show every stage pill, or only the "active" ones that currently
   // hold at least one lead (count > 0). Defaults to active-only so the row
-  // isn't cluttered with empty stages. The currently-selected stage always
-  // stays visible even when it has 0 leads, so the filter never hides itself.
+  // isn't cluttered with empty stages. `visibleStages`/`hiddenStageCount`
+  // are derived below, once `stageCounts` exists.
   const [showAllStages, setShowAllStages] = useState(false);
-  const visibleStages = showAllStages
-    ? stages
-    : stages.filter(s => (stageCounts[s.stage_id] || 0) > 0 || activeTab === s.stage_id);
-  const hiddenStageCount = stages.length - visibleStages.length;
 
   // Phone numbers are hidden by default; the header eye reveals every row,
   // a row's own eye reveals just that one.
@@ -4356,6 +4352,12 @@ const ListView = ({ leads, stageCountLeads, stageFilter, onStageFilterChange, st
     acc[stage.stage_id] = countLeads.filter(l => l.stage_id === stage.stage_id).length;
     return acc;
   }, {});
+
+  // Active-only view: keep the selected stage visible even at 0 leads.
+  const visibleStages = showAllStages
+    ? stages
+    : stages.filter(s => (stageCounts[s.stage_id] || 0) > 0 || activeTab === s.stage_id);
+  const hiddenStageCount = stages.length - visibleStages.length;
 
   // Overview passes in `leads` already filtered by its own funnel-step/stage/
   // source/owner/service pickers, and hides this component's own stage tab
