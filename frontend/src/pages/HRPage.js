@@ -223,6 +223,7 @@ export default function HRPage() {
     if (activeTab === 'attendance') {
       loadTodayAttendance();
       loadAttendanceHistory();
+      loadPermissionRequests();
     } else if (activeTab === 'calendar') {
       loadCalendarData();
     } else if (activeTab === 'profile') {
@@ -439,6 +440,7 @@ export default function HRPage() {
             todayAttendance={todayAttendance}
             attendanceHistory={attendanceHistory}
             attendanceSummary={attendanceSummary}
+            permissionRequests={permissionRequests}
             workHoursToday={workHoursToday}
             onClockIn={handleClockIn}
             onClockOut={handleClockOut}
@@ -610,7 +612,7 @@ export default function HRPage() {
   );
 }
 
-function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, workHoursToday, onClockIn, onClockOut, formatTime, formatDate, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, permissionRequests = [], workHoursToday, onClockIn, onClockOut, formatTime, formatDate, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [showLunchModal, setShowLunchModal] = useState(false);
@@ -826,6 +828,13 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
   const absentByDate = Object.fromEntries(absentDays.map(a => [a.date, a]));
   const recordDateKey = (r) => (typeof r.date === 'string' ? r.date.slice(0, 10) : new Date(r.date).toISOString().slice(0, 10));
   const recordedDates = new Set(filteredHistory.map(recordDateKey));
+  // Permission requests (not rejected) keyed by date, shown in the history table
+  const permissionsByDate = {};
+  (permissionRequests || []).forEach(p => {
+    if (!p.date || p.status === 'rejected') return;
+    const k = String(p.date).slice(0, 10);
+    (permissionsByDate[k] = permissionsByDate[k] || []).push(p);
+  });
   const historyRows = [
     ...filteredHistory,
     ...absentDays.filter(a => !recordedDates.has(a.date)).map(a => ({ date: a.date, leave_type: a.leave_type, isAbsentRow: true })),
@@ -1125,6 +1134,7 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                   // Balance Hour = total login - standard work hours (default 8h)
                   const standardWorkHours = Number(settings?.standard_work_hours) || 8;
                   const balanceHrs = totalLoginHrs != null ? (totalLoginHrs - standardWorkHours) : null;
+                  const dayPermissions = permissionsByDate[recordDateKey(record)] || [];
                   
                   // Determine reason text based on approval status
                   let reasonText = record.notes || record.reason || '';
@@ -1185,9 +1195,23 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                            record.approval_status === 'pending_early_logout' ? 'Early Logout' :
                            record.approval_status || 'N/A'}
                         </Badge>
+                        {dayPermissions.map(p => (
+                          <Badge
+                            key={p.permission_id}
+                            className={`ml-1 mt-1 ${p.status === 'approved' ? 'bg-[#8b5cf6]/20 text-[#a78bfa]' : 'bg-yellow-500/20 text-yellow-400'}`}
+                            data-testid={`history-permission-${recordDateKey(record)}`}
+                          >
+                            Permission{p.status === 'pending' ? ' (Pending)' : ''}
+                          </Badge>
+                        ))}
                       </td>
-                      <td className={`p-3 ${reasonColor} text-sm max-w-[200px] truncate`} title={reasonText}>
-                        {reasonText || '-'}
+                      <td className={`p-3 ${reasonColor} text-sm max-w-[220px]`} title={reasonText}>
+                        <div className="truncate">{reasonText || (dayPermissions.length ? '' : '-')}</div>
+                        {dayPermissions.map(p => (
+                          <div key={p.permission_id} className="text-xs text-[#a78bfa] truncate" title={`${p.from_time || ''} - ${p.to_time || ''} ${p.reason || ''}`}>
+                            {p.from_time || 'N/A'} - {p.to_time || 'N/A'} ({p.hours || 1} hrs){p.reason ? ` · ${p.reason}` : ''}
+                          </div>
+                        ))}
                       </td>
                     </tr>
                   );
@@ -3646,6 +3670,12 @@ function PermissionTab({ permissionRequests, onRefresh, formatDate, bgCard, bgSe
     }
   };
 
+  // Clicking a stat card filters the list below to that status (click again to show all)
+  const [statusFilter, setStatusFilter] = useState('all');
+  const toggleStatusFilter = (status) => setStatusFilter(prev => (prev === status ? 'all' : status));
+  const visibleRequests = statusFilter === 'all' ? filteredRequests : filteredRequests.filter(r => r.status === statusFilter);
+  const statusLabel = { all: 'All', pending: 'Pending', approved: 'Approved', rejected: 'Rejected' };
+
   const pendingCount = filteredRequests.filter(r => r.status === 'pending').length;
   const approvedCount = filteredRequests.filter(r => r.status === 'approved').length;
   const rejectedCount = filteredRequests.filter(r => r.status === 'rejected').length;
@@ -3687,43 +3717,53 @@ function PermissionTab({ permissionRequests, onRefresh, formatDate, bgCard, bgSe
         </Button>
       </div>
 
-      {/* Stats Cards - includes Total Hours Taken */}
+      {/* Stats Cards - clickable filters (Total Hours Taken shows the approved ones) */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <Card className={`${bgCard} border ${borderColor}`}>
-          <CardContent className="p-4 text-center">
-            <p className="text-3xl font-bold text-[#f59e0b]">{pendingCount}</p>
-            <p className={`text-sm ${textSecondary}`}>Pending</p>
-          </CardContent>
-        </Card>
-        <Card className={`${bgCard} border ${borderColor}`}>
-          <CardContent className="p-4 text-center">
-            <p className="text-3xl font-bold text-[#10b981]">{approvedCount}</p>
-            <p className={`text-sm ${textSecondary}`}>Approved</p>
-          </CardContent>
-        </Card>
-        <Card className={`${bgCard} border ${borderColor}`}>
-          <CardContent className="p-4 text-center">
-            <p className="text-3xl font-bold text-[#ef4444]">{rejectedCount}</p>
-            <p className={`text-sm ${textSecondary}`}>Rejected</p>
-          </CardContent>
-        </Card>
-        <Card className={`${bgCard} border-2 border-[#8b5cf6]`}>
-          <CardContent className="p-4 text-center">
-            <p className="text-3xl font-bold text-[#8b5cf6]">{totalHoursTaken.toFixed(1)}</p>
-            <p className={`text-sm ${textSecondary}`}>Total Hours Taken</p>
-          </CardContent>
-        </Card>
+        {[
+          { key: 'pending', value: pendingCount, label: 'Pending', color: 'text-[#f59e0b]', ring: 'border-[#f59e0b]' },
+          { key: 'approved', value: approvedCount, label: 'Approved', color: 'text-[#10b981]', ring: 'border-[#10b981]' },
+          { key: 'rejected', value: rejectedCount, label: 'Rejected', color: 'text-[#ef4444]', ring: 'border-[#ef4444]' },
+          { key: 'hours', filter: 'approved', value: totalHoursTaken.toFixed(1), label: 'Total Hours Taken', color: 'text-[#8b5cf6]', ring: 'border-[#8b5cf6]' },
+        ].map(c => {
+          const filterKey = c.filter || c.key;
+          const active = statusFilter === filterKey;
+          return (
+            <Card
+              key={c.key}
+              role="button"
+              tabIndex={0}
+              onClick={() => toggleStatusFilter(filterKey)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleStatusFilter(filterKey); } }}
+              className={`${bgCard} cursor-pointer transition-all hover:scale-[1.02] ${active ? `border-2 ${c.ring}` : `border ${c.key === 'hours' ? 'border-[#8b5cf6]/50' : borderColor}`}`}
+              data-testid={`permission-stat-${c.key}`}
+            >
+              <CardContent className="p-4 text-center">
+                <p className={`text-3xl font-bold ${c.color}`}>{c.value}</p>
+                <p className={`text-sm ${textSecondary}`}>{c.label}</p>
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
 
       {/* Requests List */}
       <Card className={`${bgCard} border ${borderColor}`}>
         <CardHeader>
-          <CardTitle className={textPrimary}>My Permission Requests - {months[selectedMonth - 1]} {selectedYear}</CardTitle>
+          <CardTitle className={`${textPrimary} flex items-center justify-between flex-wrap gap-2`}>
+            <span>
+              {statusFilter === 'all' ? 'My' : statusLabel[statusFilter]} Permission Requests - {months[selectedMonth - 1]} {selectedYear}
+            </span>
+            {statusFilter !== 'all' && (
+              <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')} className={`${borderColor} ${textSecondary}`} data-testid="permission-filter-clear">
+                Show All
+              </Button>
+            )}
+          </CardTitle>
         </CardHeader>
         <CardContent>
-          {filteredRequests.length > 0 ? (
+          {visibleRequests.length > 0 ? (
             <div className="space-y-3">
-              {filteredRequests.map((req) => (
+              {visibleRequests.map((req) => (
                 <div key={req.permission_id} className={`p-4 ${bgSecondary} rounded-lg`}>
                   <div className="flex justify-between items-start">
                     <div>
@@ -3747,10 +3787,14 @@ function PermissionTab({ permissionRequests, onRefresh, formatDate, bgCard, bgSe
           ) : (
             <div className="text-center py-8">
               <Clock className="h-12 w-12 text-[#3f3f46] mx-auto mb-3" />
-              <p className={textSecondary}>No permission requests found for {months[selectedMonth - 1]} {selectedYear}</p>
-              <Button onClick={() => setShowModal(true)} className="mt-4 bg-[#8b5cf6] hover:bg-[#7c3aed] text-white">
-                Request Your First Permission
-              </Button>
+              <p className={textSecondary}>
+                No {statusFilter === 'all' ? '' : `${statusLabel[statusFilter].toLowerCase()} `}permission requests found for {months[selectedMonth - 1]} {selectedYear}
+              </p>
+              {statusFilter === 'all' && (
+                <Button onClick={() => setShowModal(true)} className="mt-4 bg-[#8b5cf6] hover:bg-[#7c3aed] text-white">
+                  Request Your First Permission
+                </Button>
+              )}
             </div>
           )}
         </CardContent>
