@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { addDays, addMonths, addYears, differenceInCalendarDays, format, parseISO } from 'date-fns';
-import { CalendarDays, CheckCircle, AlertTriangle, XCircle, Edit, Loader2, Plus, RefreshCw, Search, Trash2, Users } from 'lucide-react';
+import { CalendarDays, CheckCircle, AlertTriangle, XCircle, Edit, Loader2, Plus, RefreshCw, Search, Trash2, Users, History, Ban } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -23,6 +23,8 @@ const money = (n, currency) => new Intl.NumberFormat(currency === 'USD' ? 'en-US
 const cycleEnd = (start, cycle) => iso(addDays(cycle === 'yearly' ? addYears(parseISO(start), 1) : addMonths(parseISO(start), 1), -1));
 
 const statusOf = (acc) => {
+  // Switched off in Edit: not in use, whatever its dates (accounts from before the switch count as active).
+  if (acc.is_active === false) return { key: 'inactive', label: 'Not active', color: '#71717a', left: 0 };
   const today = new Date();
   const left = differenceInCalendarDays(parseISO(acc.end_date), today);
   if (left < 0) return { key: 'expired', label: 'Expired', color: '#ef4444', left };
@@ -31,6 +33,7 @@ const statusOf = (acc) => {
   return { key: 'active', label: 'Active', color: '#10b981', left };
 };
 const daysLabel = ({ key, left }) => {
+  if (key === 'inactive') return 'Switched off';
   if (key === 'upcoming') return 'Not started';
   if (left < 0) return `${-left} day${left === -1 ? '' : 's'} ago`;
   return left === 0 ? 'Ends today' : `${left} day${left === 1 ? '' : 's'} left`;
@@ -40,8 +43,147 @@ const inFilter = (key, filter) => filter === 'all' || key === filter || (filter 
 
 const emptyForm = () => {
   const start = iso(new Date());
-  return { email: '', name: '', plan: 'Pro', start_date: start, end_date: cycleEnd(start, 'monthly'), billing_cycle: 'monthly', amount: '', currency: 'INR', used_by: '', notes: '' };
+  return { email: '', name: '', plan: 'Pro', start_date: start, end_date: cycleEnd(start, 'monthly'), billing_cycle: 'monthly', amount: '', currency: 'INR', used_by: '', notes: '', is_active: true };
 };
+
+const SOURCE_LABEL = { created: 'Account added', renewed: 'Renewed', manual: 'Added manually' };
+
+// Month-by-month payment record of one account. Create and Renew add an
+// entry automatically; earlier months can be added by hand here.
+function PaymentHistoryDialog({ account, headers, onClose, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
+  const [rows, setRows] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState(null);
+  const field = `${bgSecondary} ${borderColor} ${textPrimary}`;
+
+  const load = useCallback(async () => {
+    try {
+      setRows((await axios.get(`${URL}/${account.account_id}/payments`, { headers })).data);
+    } catch (err) {
+      toast.error(errorText(err, 'Could not load the payment history'));
+      setRows([]);
+    }
+  }, [account.account_id, headers]);
+  useEffect(() => { load(); }, [load]);
+
+  const startAdding = () => {
+    // Suggest the cycle just before the earliest one on record.
+    const earliest = rows?.length ? rows[rows.length - 1].period_start : account.start_date;
+    const end = iso(addDays(parseISO(earliest), -1));
+    const start = iso(addDays(account.billing_cycle === 'yearly' ? addYears(parseISO(end), -1) : addMonths(parseISO(end), -1), 1));
+    setDraft({ period_start: start, period_end: end, amount: account.amount ? String(account.amount) : '', currency: account.currency || 'INR', paid_on: start, note: '' });
+    setAdding(true);
+  };
+  const addPayment = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await axios.post(`${URL}/${account.account_id}/payments`, { ...draft, amount: Number(draft.amount) || 0, paid_on: draft.paid_on || null }, { headers });
+      toast.success('Payment added');
+      setAdding(false);
+      load();
+    } catch (err) {
+      toast.error(errorText(err, 'Could not add the payment'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const removePayment = async (p) => {
+    if (!window.confirm(`Remove the ${nice(p.period_start)} – ${nice(p.period_end)} entry from the history?`)) return;
+    try {
+      await axios.delete(`${URL}/payments/${p.payment_id}`, { headers });
+      load();
+    } catch (err) {
+      toast.error(errorText(err, 'Could not remove the entry'));
+    }
+  };
+
+  const totals = {};
+  (rows || []).forEach((p) => { totals[p.currency] = (totals[p.currency] || 0) + (p.amount || 0); });
+  const totalText = Object.entries(totals).filter(([, n]) => n).map(([c, n]) => money(n, c)).join(' + ');
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+      <DialogContent className={`max-w-3xl max-h-[90vh] overflow-y-auto ${bgCard} ${borderColor} ${textPrimary}`} data-testid="claude-history">
+        <DialogHeader>
+          <DialogTitle>Payment history — {account.name}</DialogTitle>
+          <DialogDescription className={textSecondary}>
+            {account.email} · {rows ? `${rows.length} period${rows.length === 1 ? '' : 's'}` : 'Loading…'}{totalText && <> · Total paid <span className={`font-medium ${textPrimary}`}>{totalText}</span></>}
+          </DialogDescription>
+        </DialogHeader>
+
+        {rows === null ? (
+          <p className={`py-8 text-center text-sm ${textSecondary}`}><Loader2 className="inline h-4 w-4 animate-spin" /></p>
+        ) : (
+          <div className={`rounded-lg border overflow-x-auto ${borderColor}`}>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className={`text-left text-xs uppercase border-b ${borderColor} ${textSecondary}`}>
+                  {['Period', 'Plan', 'Amount', 'Paid on', 'Recorded as', ''].map((h) => <th key={h} className="px-3 py-2 font-medium whitespace-nowrap">{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((p) => {
+                  const current = p.period_start <= iso(new Date()) && iso(new Date()) <= p.period_end;
+                  return (
+                    <tr key={p.payment_id} className={`border-b last:border-b-0 ${borderColor}`}>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {nice(p.period_start)} – {nice(p.period_end)}
+                        {current && <Badge className="ml-2 bg-[#10b981]/20 text-[#10b981]">Current</Badge>}
+                      </td>
+                      <td className="px-3 py-2 whitespace-nowrap">{p.plan} <span className={`text-xs ${textSecondary}`}>· {p.billing_cycle === 'yearly' ? 'yearly' : 'monthly'}</span></td>
+                      <td className="px-3 py-2 whitespace-nowrap">{p.amount ? money(p.amount, p.currency) : '—'}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{p.paid_on ? nice(p.paid_on) : '—'}</td>
+                      <td className={`px-3 py-2 text-xs ${textSecondary}`}>
+                        {SOURCE_LABEL[p.source] || p.source}
+                        {p.note && <div className="truncate max-w-[180px]" title={p.note}>{p.note}</div>}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <Button size="sm" variant="ghost" className="text-red-500" onClick={() => removePayment(p)} title="Remove entry" aria-label="Remove entry"><Trash2 /></Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {rows.length === 0 && <tr><td colSpan={6} className={`px-3 py-6 text-center text-xs ${textSecondary}`}>No payments recorded yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {adding && draft ? (
+          <form onSubmit={addPayment} className={`rounded-lg border p-3 space-y-3 ${borderColor}`} data-testid="claude-add-payment">
+            <p className="text-sm font-medium">Add a past payment</p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <div className="space-y-1"><Label>Period start</Label><Input type="date" required value={draft.period_start} onChange={(e) => setDraft({ ...draft, period_start: e.target.value })} className={field} /></div>
+              <div className="space-y-1"><Label>Period end</Label><Input type="date" required min={draft.period_start} value={draft.period_end} onChange={(e) => setDraft({ ...draft, period_end: e.target.value })} className={field} /></div>
+              <div className="space-y-1"><Label>Paid on</Label><Input type="date" value={draft.paid_on} onChange={(e) => setDraft({ ...draft, paid_on: e.target.value })} className={field} /></div>
+              <div className="space-y-1">
+                <Label>Amount</Label>
+                <div className="flex gap-1">
+                  <select aria-label="Currency" value={draft.currency} onChange={(e) => setDraft({ ...draft, currency: e.target.value })} className={`h-9 w-16 px-2 rounded-md border text-sm ${field}`}>
+                    <option value="INR">₹</option><option value="USD">$</option>
+                  </select>
+                  <Input type="number" min="0" step="0.01" value={draft.amount} onChange={(e) => setDraft({ ...draft, amount: e.target.value })} placeholder="0" className={field} />
+                </div>
+              </div>
+              <div className="space-y-1 col-span-2"><Label>Note</Label><Input maxLength={500} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} placeholder="e.g. Paid with HDFC card" className={field} /></div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" className={`${borderColor} ${textPrimary}`} onClick={() => setAdding(false)} disabled={busy}>Cancel</Button>
+              <Button type="submit" className="bg-[#6366f1] hover:bg-[#4f46e5] text-white" disabled={busy}>{busy && <Loader2 className="animate-spin" />}Add payment</Button>
+            </div>
+          </form>
+        ) : (
+          <div className="flex justify-between items-center gap-2 flex-wrap">
+            <p className={`text-xs ${textSecondary}`}>Renewing the account adds the next period here automatically.</p>
+            <Button variant="outline" className={`${borderColor} ${textPrimary}`} onClick={startAdding} disabled={rows === null}><Plus /> Add past payment</Button>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 const errorText = (err, fallback) => {
   const d = err.response?.data?.detail;
@@ -86,6 +228,7 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [toDelete, setToDelete] = useState(null);
+  const [historyFor, setHistoryFor] = useState(null); // account whose payment history is open
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -105,7 +248,7 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
   const openForm = (mode, acc) => {
     if (!acc) setForm(emptyForm());
     else {
-      const next = { ...emptyForm(), ...acc, amount: acc.amount ? String(acc.amount) : '' };
+      const next = { ...emptyForm(), ...acc, amount: acc.amount ? String(acc.amount) : '', is_active: acc.is_active !== false };
       if (mode === 'renew') {
         // Carry on from the day after the old end date; if that lapsed, from today.
         const today = iso(new Date());
@@ -127,7 +270,7 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
     const body = { ...form, amount: Number(form.amount) || 0 };
     try {
       if (dialog.mode === 'create') await axios.post(URL, body, { headers });
-      else await axios.put(`${URL}/${dialog.id}`, body, { headers });
+      else await axios.put(`${URL}/${dialog.id}${dialog.mode === 'renew' ? '?renew=true' : ''}`, body, { headers });
       toast.success({ create: 'Claude account added', edit: 'Claude account updated', renew: 'Claude account renewed' }[dialog.mode]);
       setDialog(null);
       load();
@@ -184,12 +327,13 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
       </div>
 
       {/* The counts double as the list filter */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[
           ['all', 'Total Accounts', Users, '#6366f1'],
           ['active', 'Active', CheckCircle, '#10b981'],
           ['expiring', `Expiring in ${EXPIRING_DAYS} days`, AlertTriangle, '#f59e0b'],
           ['expired', 'Expired', XCircle, '#ef4444'],
+          ['inactive', 'Not active', Ban, '#71717a'],
         ].map(([key, label, Icon, color]) => (
           <button
             key={key}
@@ -253,6 +397,7 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
                     <div className="flex gap-1">
                       <Button size="sm" variant="ghost" className="text-[#10b981]" onClick={() => openForm('renew', a)} title="Renew" aria-label={`Renew ${a.name}`}><RefreshCw /></Button>
                       <Button size="sm" variant="ghost" className="text-[#6366f1]" onClick={() => openForm('edit', a)} title="Edit" aria-label={`Edit ${a.name}`}><Edit /></Button>
+                      <Button size="sm" variant="ghost" className={textSecondary} onClick={() => setHistoryFor(a)} title="Payment history" aria-label={`Payment history of ${a.name}`} data-testid={`claude-history-${a.account_id}`}><History /></Button>
                       <Button size="sm" variant="ghost" className="text-red-500" onClick={() => setToDelete(a)} title="Delete" aria-label={`Delete ${a.name}`}><Trash2 /></Button>
                     </div>
                   </td>
@@ -268,10 +413,43 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
           <DialogHeader>
             <DialogTitle>{{ create: 'Add Claude Account', edit: 'Edit Claude Account', renew: 'Renew Claude Account' }[dialog?.mode]}</DialogTitle>
             <DialogDescription className={textSecondary}>
-              {dialog?.mode === 'renew' ? 'The end date has been moved forward by one billing cycle. Check it and save.' : "Don't enter the password here."}
+              {dialog?.mode === 'renew' ? 'The end date has been moved forward by one billing cycle. Check it and save — the new period is added to the payment history.' : "Don't enter the password here."}
+              {dialog && dialog.mode !== 'create' && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    onClick={() => setHistoryFor(accounts.find((x) => x.account_id === dialog.id))}
+                    className="inline-flex items-center gap-1 text-[#6366f1] hover:underline"
+                    data-testid="claude-history-link"
+                  >
+                    <History className="h-3.5 w-3.5" /> Payment history
+                  </button>
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={save} className="space-y-4" data-testid="claude-form">
+            <div className="space-y-1.5">
+              <Label>Account status</Label>
+              <div className={`inline-flex rounded-lg border p-1 ${borderColor} ${bgSecondary}`} role="radiogroup" aria-label="Account status">
+                {[[true, 'Active', '#10b981'], [false, 'Not active', '#71717a']].map(([value, label, color]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.is_active === value}
+                    onClick={() => set({ is_active: value })}
+                    className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${form.is_active === value ? 'text-white' : textSecondary}`}
+                    style={form.is_active === value ? { backgroundColor: color } : undefined}
+                    data-testid={`claude-status-${value ? 'active' : 'inactive'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {!form.is_active && <p className={`text-xs ${textSecondary}`}>Not active accounts aren't counted in the active cost or the Active / Expiring / Expired lists.</p>}
+            </div>
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <Label htmlFor="claude-email">Claude Mail ID *</Label>
@@ -331,6 +509,13 @@ export default function ClaudeAccountsTab({ employees = [], headers, bgCard, bgS
           </form>
         </DialogContent>
       </Dialog>
+
+      {historyFor && (
+        <PaymentHistoryDialog
+          account={historyFor} headers={headers} onClose={() => setHistoryFor(null)}
+          bgCard={bgCard} bgSecondary={bgSecondary} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor}
+        />
+      )}
 
       <Dialog open={!!toDelete} onOpenChange={(o) => { if (!o && !saving) setToDelete(null); }}>
         <DialogContent className={`max-w-md ${bgCard} ${borderColor} ${textPrimary}`}>
