@@ -447,11 +447,19 @@ export const buildLeadsListPdf = async (report = {}, settings = {}) => {
   };
 
   // ---- paginate ----
-  // Fixed per-page counts as requested: page 1 carries the full report header,
-  // so it holds 10 rows; every later page (slim header only) holds 20. At
-  // ROW_H=22pt both comfortably fit the A4 portrait page height.
-  const FIRST_CAP = 10;
-  const LATER_CAP = 20;
+  // Fill each page to capacity rather than a fixed count. Page 1 carries the
+  // full report header so its rows start lower (fewer fit); later pages have
+  // only the slim header (more fit). Capacity = usable height / ROW_H, where
+  // usable height is from the first data row down to just above the footer band
+  // (which begins at PAGE_H - 34). These Y values mirror the header drawing:
+  // drawFullHeader() ends ~158 and drawSlimHeader() ends at 44, each followed
+  // by the 20pt column-header band.
+  const FOOTER_TOP = PAGE_H - 34;    // green band starts here
+  const BOTTOM_GAP = 12;             // keep the last row clear of the band
+  const firstStartY = 169 + 20;      // drawFullHeader() end (169) + col header (20)
+  const laterStartY = 44 + 20;       // drawSlimHeader() end (44) + col header (20)
+  const FIRST_CAP = Math.max(1, Math.floor((FOOTER_TOP - BOTTOM_GAP - firstStartY) / ROW_H));
+  const LATER_CAP = Math.max(1, Math.floor((FOOTER_TOP - BOTTOM_GAP - laterStartY) / ROW_H));
   const leads = report.leads || [];
   const pages = [];
   if (!leads.length) {
