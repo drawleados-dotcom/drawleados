@@ -19,6 +19,7 @@ import LeadQuotationModal from '../components/leads/LeadQuotationModal';
 import ViewQuotationModal from '../components/leads/ViewQuotationModal';
 import WebsiteIntegrationPanel from '../components/leads/WebsiteIntegrationPanel';
 import Boss2026RoundRobinModal from '../components/leads/Boss2026RoundRobinModal';
+import LeadsReportDialog from '../components/leads/LeadsReportDialog';
 import { useAuth } from '../contexts/AuthContext';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 import {
@@ -258,6 +259,9 @@ const LeadsPageV2 = () => {
   const [showStagesModal, setShowStagesModal] = useState(false);
   const [showFieldsModal, setShowFieldsModal] = useState(false);
   const [showSheetsModal, setShowSheetsModal] = useState(false);
+  // Leads report (A4-portrait PDF, payslip theme) — holds the assembled report
+  // data while the preview/download dialog is open.
+  const [reportData, setReportData] = useState(null);
   const [selectedLead, setSelectedLead] = useState(null);
   const [editingLead, setEditingLead] = useState(null);
 
@@ -1472,6 +1476,44 @@ const LeadsPageV2 = () => {
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' });
   };
 
+  // Assemble the leads report (payslip-themed A4 PDF) from the CURRENT filters
+  // and the active stage counts, then open the preview/download dialog. Only
+  // stages that currently hold leads (count > 0) are included. Totals and
+  // per-stage counts respect every active filter (owner/service/source/
+  // industry/status/date), since they come from the same stageCards the page
+  // shows. Synthetic quick-action cards (Followup/RNR) are left out — they are
+  // not real stages.
+  const generateReport = () => {
+    const fmtD = (d) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    let dateLabel = 'All Time';
+    if (dateRange.from && dateRange.to) dateLabel = `${fmtD(dateRange.from)} – ${fmtD(dateRange.to)}`;
+    else if (dateRange.from) dateLabel = `From ${fmtD(dateRange.from)}`;
+
+    const filters = [];
+    if (filterLeadOwner) filters.push({ label: 'Owner', value: teamMembers.find(m => m.user_id === filterLeadOwner)?.name || 'Owner' });
+    if (filterService) filters.push({ label: 'Service', value: filterService });
+    if (filterSource) filters.push({ label: 'Source', value: filterSource === '__boss2026__' ? 'Boss 2026 / BNI' : filterSource });
+    if (filterIndustry) filters.push({ label: 'Industry', value: filterIndustry });
+    if (filterStage) filters.push({ label: 'Status', value: stages.find(s => s.stage_id === filterStage)?.name || 'Status' });
+    if (filterHost && pipeline === 'pre_sales') filters.push({ label: 'Host', value: filterHost });
+
+    // Active stages only (count > 0), skipping synthetic followup/RNR cards.
+    const activeStages = stageCards
+      .filter(c => c.clickable !== false && Number(c.count) > 0)
+      .map(c => ({ name: c.name, count: c.count, color: c.color }));
+
+    const tabLabel = pipeline === 'all' ? 'All Leads' : pipeline === 'sales' ? 'Sales' : pipeline === 'pre_sales' ? 'Pre-sales' : 'Leads';
+
+    setReportData({
+      reportedBy: currentUser?.name || 'Drawlead OS',
+      tabLabel,
+      filters,
+      dateLabel,
+      stages: activeStages,
+      total: baseFilteredLeads.length,
+    });
+  };
+
   // ============== RENDER ==============
 
   return (
@@ -1523,6 +1565,19 @@ const LeadsPageV2 = () => {
               >
                 <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
                 <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
+              </Button>
+
+              {/* Generate Report — PDF (A4 portrait, payslip theme) of the
+                  current filters + active-stage counts. */}
+              <Button
+                onClick={generateReport}
+                variant="outline"
+                className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary} gap-2`}
+                data-testid="leads-generate-report-btn"
+                title="Generate a PDF report of the current filters and active stage counts"
+              >
+                <FileText className="h-4 w-4" />
+                <span className="hidden sm:inline">Generate Report</span>
               </Button>
 
               {/* Sync Sheets — pulls latest rows from any connected sheet */}
@@ -3801,6 +3856,14 @@ const LeadsPageV2 = () => {
             lead={invoiceRaiseLead}
             onClose={() => setInvoiceRaiseLead(null)}
             onSubmitted={() => { loadLeads(); }}
+          />
+        )}
+
+        {/* Leads Report — PDF preview + download (A4 portrait, payslip theme) */}
+        {reportData && (
+          <LeadsReportDialog
+            report={reportData}
+            onClose={() => setReportData(null)}
           />
         )}
 
