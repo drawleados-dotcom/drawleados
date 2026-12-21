@@ -317,19 +317,37 @@ export const buildLeadsListPdf = async (report = {}, settings = {}) => {
     return { x, y: y + (bh - img.h * s) / 2, w: img.w * s, h: img.h * s };
   };
 
-  // Columns: Name, Industry, Source, Owner, Company, Status. Widths are a share
-  // of the content width; Status is a fixed-ish pill on the right.
-  const colDefs = [
-    { key: 'name', head: 'LEAD NAME', w: 0.21 },
-    { key: 'industry', head: 'INDUSTRY', w: 0.20 },
-    { key: 'source', head: 'SOURCE', w: 0.13 },
-    { key: 'owner', head: 'LEAD OWNER', w: 0.15 },
-    { key: 'company', head: 'COMPANY', w: 0.16 },
-    { key: 'status', head: 'STATUS', w: 0.15 },
-  ];
+  // Columns are dynamic. Base set: Name, Industry, Source, Owner, Company,
+  // Status. When Industry/Source is filtered, every row would repeat the same
+  // value, so that column is dropped (the value is in the FILTERS header line)
+  // and Follow-up + Phone are added instead, with a wider Company. Widths are a
+  // share of the content width and are re-normalised to sum to 1.
+  const colDefs = (() => {
+    const cols = [{ key: 'name', head: 'LEAD NAME', w: 0.19 }];
+    if (!report.industryFiltered) cols.push({ key: 'industry', head: 'INDUSTRY', w: 0.18 });
+    if (!report.sourceFiltered) cols.push({ key: 'source', head: 'SOURCE', w: 0.12 });
+    cols.push({ key: 'owner', head: 'LEAD OWNER', w: 0.14 });
+    cols.push({ key: 'company', head: 'COMPANY', w: 0.17 });
+    // Extra per-lead columns when a filter freed up room.
+    if (report.industryFiltered || report.sourceFiltered) {
+      cols.push({ key: 'followup', head: 'FOLLOW-UP', w: 0.12 });
+      cols.push({ key: 'phone', head: 'PHONE', w: 0.14 });
+    }
+    cols.push({ key: 'status', head: 'STATUS', w: 0.14 });
+    const sum = cols.reduce((a, c) => a + c.w, 0);
+    cols.forEach((c) => { c.w /= sum; });
+    return cols;
+  })();
   const colX = [];
   { let x = L; colDefs.forEach((c) => { colX.push(x); x += c.w * CW; }); }
   const colW = (i) => colDefs[i].w * CW;
+
+  // Phone masked for the PDF (last 4 digits), matching the on-screen privacy.
+  const maskPhone = (p) => {
+    const digits = String(p || '').replace(/\D/g, '');
+    if (!digits) return '';
+    return `••••${digits.slice(-4)}`;
+  };
 
   const ROW_H = 22;
 
@@ -437,7 +455,10 @@ export const buildLeadsListPdf = async (report = {}, settings = {}) => {
           : c.key === 'industry' ? lead.industry
           : c.key === 'source' ? lead.source
           : c.key === 'owner' ? lead.owner
-          : lead.company;
+          : c.key === 'company' ? lead.company
+          : c.key === 'followup' ? (lead.followup || '')
+          : c.key === 'phone' ? maskPhone(lead.phone)
+          : '';
         font(c.key === 'name' ? 'semibold' : 'normal', 8.6, c.key === 'name' ? INK : '#333333');
         pdf.text(fit(val, colW(i) - 10), colX[i] + 6, y + 14);
       }

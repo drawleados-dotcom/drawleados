@@ -1517,6 +1517,11 @@ const LeadsPageV2 = () => {
     if (kind === 'list') {
       // One row per lead, honouring the stage filter too (so the list matches
       // whatever rows the table currently shows). Status = the lead's stage.
+      const fmtDate = (v) => {
+        if (!v) return '';
+        const d = new Date(v);
+        return isNaN(d) ? '' : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' });
+      };
       const rowLeads = baseFilteredLeads
         .filter(l => !filterStage || l.stage_id === filterStage)
         .map(l => {
@@ -1527,11 +1532,24 @@ const LeadsPageV2 = () => {
             source: l.is_boss2026 ? 'Boss2026' : (l.source || ''),
             owner: teamMembers.find(m => m.user_id === l.lead_owner)?.name || l.lead_owner_name || '',
             company: l.location || l.company_name || l.company || '',
+            phone: l.phone || '',
+            followup: fmtDate(l.followup_at),
             stage_name: st?.name || 'Unknown',
             stage_color: st?.color || '#71717a',
           };
         });
-      setReportData({ ...base, kind: 'list', leads: rowLeads, total: rowLeads.length });
+      // When Industry / Source is filtered, every row would repeat the same
+      // value, so the PDF drops that column and shows Follow-up + Phone (and a
+      // wider Company) instead. The filtered value already appears once in the
+      // report's FILTERS header line.
+      setReportData({
+        ...base,
+        kind: 'list',
+        leads: rowLeads,
+        total: rowLeads.length,
+        industryFiltered: !!filterIndustry,
+        sourceFiltered: !!filterSource,
+      });
     } else {
       setReportData({ ...base, kind: 'summary', stages: activeStages });
     }
