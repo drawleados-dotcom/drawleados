@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { useTheme } from '../contexts/ThemeContext';
@@ -74,6 +74,7 @@ export default function HRPage() {
   const [leaveRequests, setLeaveRequests] = useState([]);
   const [leaveBalance, setLeaveBalance] = useState(null);
   const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const leaveSubmitting = useRef(false);
   const [leaveForm, setLeaveForm] = useState({
     leave_type: 'casual',
     start_date: '',
@@ -341,6 +342,10 @@ export default function HRPage() {
 
   const handleLeaveSubmit = async (e) => {
     e.preventDefault();
+    // One request per submit: a double click or Enter while the first
+    // request is still sending used to create a duplicate leave.
+    if (leaveSubmitting.current) return;
+    leaveSubmitting.current = true;
     try {
       await axios.post(`${API}/api/hr/leave/request`, leaveForm, { headers });
       toast.success('Leave request submitted');
@@ -349,6 +354,8 @@ export default function HRPage() {
       loadLeaveRequests();
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to submit leave request');
+    } finally {
+      leaveSubmitting.current = false;
     }
   };
 
@@ -609,6 +616,7 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
   const [showLunchModal, setShowLunchModal] = useState(false);
   const [showPermissionModal, setShowPermissionModal] = useState(false);
   const [showLeaveRequestModal, setShowLeaveRequestModal] = useState(false);
+  const [leaveRequestSubmitting, setLeaveRequestSubmitting] = useState(false);
   const [logoutTime, setLogoutTime] = useState('');
   const [loginTime, setLoginTime] = useState('');
   const [lunchStartTime, setLunchStartTime] = useState('');
@@ -767,6 +775,8 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
 
   const handleLeaveRequest = async (e) => {
     e.preventDefault();
+    if (leaveRequestSubmitting) return;
+    setLeaveRequestSubmitting(true);
     try {
       await axios.post(`${process.env.REACT_APP_BACKEND_URL}/api/hr/leave/request`, leaveForm, { headers });
       toast.success('Leave request submitted');
@@ -774,6 +784,8 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
       setLeaveForm({ leave_type: 'casual', start_date: '', end_date: '', reason: '' });
     } catch (error) {
       toast.error(error.response?.data?.detail || 'Failed to submit request');
+    } finally {
+      setLeaveRequestSubmitting(false);
     }
   };
 
@@ -1604,8 +1616,8 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                   <Button type="button" onClick={() => setShowLeaveRequestModal(false)} variant="outline" className={`flex-1 border ${borderColor}`}>
                     Cancel
                   </Button>
-                  <Button type="submit" className="flex-1 bg-[#f59e0b] hover:bg-[#d97706] text-white">
-                    Submit Request
+                  <Button type="submit" disabled={leaveRequestSubmitting} className="flex-1 bg-[#f59e0b] hover:bg-[#d97706] text-white">
+                    {leaveRequestSubmitting ? 'Submitting…' : 'Submit Request'}
                   </Button>
                 </div>
               </form>

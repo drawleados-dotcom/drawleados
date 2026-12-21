@@ -3602,9 +3602,24 @@ async def create_leave_request(leave_data: LeaveRequestCreate, request: Request)
     """Create a leave request"""
     from server import get_current_user
     user = await get_current_user(request)
-    
+
+    # The same leave sent twice (double click, slow network retry) must not
+    # create a second request.
+    duplicate = await db.leave_requests.find_one({
+        "user_id": user.user_id,
+        "leave_type": leave_data.leave_type,
+        "start_date": leave_data.start_date,
+        "end_date": leave_data.end_date,
+        "status": {"$in": ["pending", "pending_verification", "approved"]},
+    }, {"_id": 0, "status": 1})
+    if duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail=f"You already have a {duplicate.get('status', '').replace('_', ' ')} leave request for these dates",
+        )
+
     leave_id = f"leave_{uuid.uuid4().hex[:12]}"
-    
+
     # Get user email
     user_doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "email": 1})
     user_email = user_doc.get("email", "") if user_doc else ""
