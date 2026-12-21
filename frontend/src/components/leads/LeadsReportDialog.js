@@ -4,7 +4,7 @@ import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import { toast } from 'sonner';
 import { FileText, Download, Printer, Loader2 } from 'lucide-react';
-import { buildLeadsReportPdf, leadsReportFileName } from './leadsReportPdf';
+import { buildLeadsReportPdf, leadsReportFileName, buildLeadsListPdf, leadsListFileName } from './leadsReportPdf';
 
 // Letterhead (address, email, phone, logo, colours) — same source as the
 // payslip / offer letters, so the report matches them.
@@ -33,12 +33,18 @@ export default function LeadsReportDialog({ report, onClose }) {
   const pdfRef = useRef(null);
   const frameRef = useRef(null);
 
+  // 'list' = one row per lead (paginated), else the summary report.
+  const isList = report?.kind === 'list';
+  const build = (r, s) => (isList ? buildLeadsListPdf(r, s) : buildLeadsReportPdf(r, s));
+  const fileName = (r) => (isList ? leadsListFileName(r) : leadsReportFileName(r));
+  const title = isList ? 'Leads List Report' : 'Leads Report';
+
   useEffect(() => {
     if (!report || !settings) return undefined;
     let alive = true;
     (async () => {
       try {
-        const pdf = await buildLeadsReportPdf(report, settings);
+        const pdf = await build(report, settings);
         if (!alive) return;
         pdfRef.current = pdf;
         const url = URL.createObjectURL(pdf.output('blob'));
@@ -50,14 +56,14 @@ export default function LeadsReportDialog({ report, onClose }) {
       }
     })();
     return () => { alive = false; };
-  }, [report, settings]);
+  }, [report, settings]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { setPdfUrl((old) => { if (old) URL.revokeObjectURL(old); return null; }); }, []);
 
   const download = async () => {
     setBusy(true);
     try {
-      const pdf = pdfRef.current || await buildLeadsReportPdf(report, settings);
-      pdf.save(leadsReportFileName(report));
+      const pdf = pdfRef.current || await build(report, settings);
+      pdf.save(fileName(report));
       toast.success('Report downloaded');
     } catch (e) {
       console.error(e);
@@ -81,7 +87,7 @@ export default function LeadsReportDialog({ report, onClose }) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FileText className="h-5 w-5 text-[#32b46f]" />
-            Leads Report
+            {title}
           </DialogTitle>
         </DialogHeader>
 

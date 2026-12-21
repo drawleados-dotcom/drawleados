@@ -260,8 +260,10 @@ const LeadsPageV2 = () => {
   const [showFieldsModal, setShowFieldsModal] = useState(false);
   const [showSheetsModal, setShowSheetsModal] = useState(false);
   // Leads report (A4-portrait PDF, payslip theme) — holds the assembled report
-  // data while the preview/download dialog is open.
+  // data while the preview/download dialog is open. `reportChooser` shows the
+  // small "Summary vs Lead List" picker before building.
   const [reportData, setReportData] = useState(null);
+  const [reportChooser, setReportChooser] = useState(false);
   const [selectedLead, setSelectedLead] = useState(null);
   const [editingLead, setEditingLead] = useState(null);
 
@@ -1483,7 +1485,7 @@ const LeadsPageV2 = () => {
   // industry/status/date), since they come from the same stageCards the page
   // shows. Synthetic quick-action cards (Followup/RNR) are left out — they are
   // not real stages.
-  const generateReport = () => {
+  const generateReport = (kind = 'summary') => {
     const fmtD = (d) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
     let dateLabel = 'All Time';
     if (dateRange.from && dateRange.to) dateLabel = `${fmtD(dateRange.from)} – ${fmtD(dateRange.to)}`;
@@ -1504,14 +1506,36 @@ const LeadsPageV2 = () => {
 
     const tabLabel = pipeline === 'all' ? 'All Leads' : pipeline === 'sales' ? 'Sales' : pipeline === 'pre_sales' ? 'Pre-sales' : 'Leads';
 
-    setReportData({
+    const base = {
       reportedBy: currentUser?.name || 'Drawlead OS',
       tabLabel,
       filters,
       dateLabel,
-      stages: activeStages,
       total: baseFilteredLeads.length,
-    });
+    };
+
+    if (kind === 'list') {
+      // One row per lead, honouring the stage filter too (so the list matches
+      // whatever rows the table currently shows). Status = the lead's stage.
+      const rowLeads = baseFilteredLeads
+        .filter(l => !filterStage || l.stage_id === filterStage)
+        .map(l => {
+          const st = stages.find(s => s.stage_id === l.stage_id);
+          return {
+            name: l.name || 'Unnamed',
+            industry: industryGroup(l) || l.industry || '',
+            source: l.is_boss2026 ? 'Boss2026' : (l.source || ''),
+            owner: teamMembers.find(m => m.user_id === l.lead_owner)?.name || l.lead_owner_name || '',
+            company: l.location || l.company_name || l.company || '',
+            stage_name: st?.name || 'Unknown',
+            stage_color: st?.color || '#71717a',
+          };
+        });
+      setReportData({ ...base, kind: 'list', leads: rowLeads, total: rowLeads.length });
+    } else {
+      setReportData({ ...base, kind: 'summary', stages: activeStages });
+    }
+    setReportChooser(false);
   };
 
   // ============== RENDER ==============
@@ -1567,10 +1591,11 @@ const LeadsPageV2 = () => {
                 <span className="hidden sm:inline">{refreshing ? 'Refreshing…' : 'Refresh'}</span>
               </Button>
 
-              {/* Generate Report — PDF (A4 portrait, payslip theme) of the
-                  current filters + active-stage counts. */}
+              {/* Generate Report — opens a picker (Summary counts vs Lead List
+                  rows). Both are A4-portrait PDFs in the payslip theme, built
+                  from the current filters. */}
               <Button
-                onClick={generateReport}
+                onClick={() => setReportChooser(true)}
                 variant="outline"
                 className={`${borderColor} ${bgSecondary} ${textSecondary} hover:${textPrimary} gap-2`}
                 data-testid="leads-generate-report-btn"
@@ -3858,6 +3883,41 @@ const LeadsPageV2 = () => {
             onSubmitted={() => { loadLeads(); }}
           />
         )}
+
+        {/* Report type picker — Summary counts vs Lead List rows */}
+        <Dialog open={reportChooser} onOpenChange={(o) => !o && setReportChooser(false)}>
+          <DialogContent className={`${bgCard} ${textPrimary} max-w-md`} data-testid="report-chooser-modal">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <FileText className="h-4 w-4 text-[#32b46f]" /> Generate Report
+              </DialogTitle>
+            </DialogHeader>
+            <p className={`text-sm ${textSecondary} -mt-1`}>Both use your current filters. Choose what the PDF should contain.</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 py-2">
+              <button
+                type="button"
+                onClick={() => generateReport('summary')}
+                data-testid="report-kind-summary"
+                className={`text-left rounded-xl border ${borderColor} p-4 hover:border-[#32b46f] transition-colors ${bgSecondary}`}
+              >
+                <div className="flex items-center gap-2 mb-1"><LayoutGrid className="h-4 w-4 text-[#32b46f]" /><span className={`font-semibold ${textPrimary}`}>Summary</span></div>
+                <p className={`text-xs ${textSecondary}`}>Active-stage counts and the total — one page.</p>
+              </button>
+              <button
+                type="button"
+                onClick={() => generateReport('list')}
+                data-testid="report-kind-list"
+                className={`text-left rounded-xl border ${borderColor} p-4 hover:border-[#32b46f] transition-colors ${bgSecondary}`}
+              >
+                <div className="flex items-center gap-2 mb-1"><Users className="h-4 w-4 text-[#32b46f]" /><span className={`font-semibold ${textPrimary}`}>Lead List</span></div>
+                <p className={`text-xs ${textSecondary}`}>Every lead as a row (name, industry, source, owner, company, status) — paginated.</p>
+              </button>
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setReportChooser(false)}>Cancel</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
         {/* Leads Report — PDF preview + download (A4 portrait, payslip theme) */}
         {reportData && (
