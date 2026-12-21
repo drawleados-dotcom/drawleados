@@ -8747,7 +8747,7 @@ function EnhancedApprovalsTab({
     const mins = totalMinutes % 60;
     return `${hrs}.${String(mins).padStart(2, '0')} min`;
   };
-  const [activeSubTab, setActiveSubTab] = useState('attendance');
+  const [activeSubTab, setActiveSubTab] = useState('all');
   const [dateFilter, setDateFilter] = useState('day');
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [dateRange, setDateRange] = useState({ start: '', end: '' });
@@ -8783,6 +8783,30 @@ function EnhancedApprovalsTab({
   const permissionApprovals = pendingApprovals?.permissions || [];
   const leaveApprovals = pendingApprovals?.leaves || [];
   const wfhApprovals = wfhRequests || [];
+
+  // "All" sub-tab: every pending request in one list, newest first.
+  const allPending = [
+    ...attendanceApprovals.map(item => ({
+      item, type: 'attendance', key: `a-${item.attendance_id}`, label: 'Attendance', color: '#6366f1',
+      date: formatDate(item.date),
+      detail: `${item.approval_status === 'pending_early_logout' ? 'Early Logout' : 'Early Login'}${item.clock_out || item.clock_in ? ` · ${formatTime(item.approval_status === 'pending_early_logout' ? (item.clock_out || item.clock_in) : item.clock_in)}` : ''}`,
+    })),
+    ...leaveApprovals.map(item => ({
+      item, type: 'leave', key: `l-${item.leave_id}`, label: 'Leave', color: '#22c55e',
+      date: `${formatDate(item.from_date || item.start_date)} – ${formatDate(item.to_date || item.end_date)}`,
+      detail: `${(item.leave_type || '').toUpperCase()}${item.days ? ` · ${item.days} day${item.days > 1 ? 's' : ''}` : ''}${item.half_day ? ' · Half day' : ''}`,
+    })),
+    ...permissionApprovals.map(item => ({
+      item, type: 'permission', key: `p-${item.permission_id}`, label: 'Permission', color: '#f59e0b',
+      date: formatDate(item.date),
+      detail: `${item.hours_requested ?? item.hours ?? 0}h${item.from_time ? ` · ${item.from_time} – ${item.to_time || ''}` : ''}`,
+    })),
+    ...wfhApprovals.filter(item => item.status === 'pending').map(item => ({
+      item, type: 'wfh', key: `w-${item.wfh_id}`, label: 'Remote', color: '#8b5cf6',
+      date: `${formatDate(item.start_date)} – ${formatDate(item.end_date)}`,
+      detail: `${item.days || 1} day${(item.days || 1) > 1 ? 's' : ''} WFH`,
+    })),
+  ].sort((a, b) => String(b.item.created_at || b.item.date || '').localeCompare(String(a.item.created_at || a.item.date || '')));
 
   // Save attendance rules
   const handleSaveRules = () => {
@@ -8878,6 +8902,14 @@ function EnhancedApprovalsTab({
       {/* Sub-tabs: Attendance | Leave | Permission | Remote */}
       <div className="flex gap-2 flex-wrap">
         <Button
+          onClick={() => setActiveSubTab('all')}
+          className={`${activeSubTab === 'all' ? 'bg-[#0ea5e9] text-white' : `${bgSecondary} ${textSecondary}`}`}
+          data-testid="hr-approvals-all-subtab"
+        >
+          <Layers className="h-4 w-4 mr-2" />
+          All ({allPending.length})
+        </Button>
+        <Button
           onClick={() => setActiveSubTab('attendance')}
           className={`${activeSubTab === 'attendance' ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary}`}`}
         >
@@ -8915,7 +8947,8 @@ function EnhancedApprovalsTab({
         </Button>
       </div>
 
-      {/* Date Filters */}
+      {/* Date Filters (the All list ignores dates, so it's hidden there) */}
+      {activeSubTab !== 'all' && (
       <Card className={`${bgCard} border ${borderColor}`}>
         <CardContent className="p-4">
           <div className="flex flex-wrap items-center gap-4">
@@ -8971,6 +9004,64 @@ function EnhancedApprovalsTab({
           </div>
         </CardContent>
       </Card>
+      )}
+
+      {/* All pending requests */}
+      {activeSubTab === 'all' && (
+        <Card className={`${bgCard} border ${borderColor}`} data-testid="hr-approvals-all-list">
+          <CardContent className="p-0">
+            {allPending.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className={`border-b ${borderColor} ${bgSecondary}`}>
+                      {['Type', 'Employee', 'Date', 'Details', 'Reason', 'Action'].map(h => (
+                        <th key={h} className={`text-left p-3 ${textSecondary} font-medium`}>{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allPending.map(({ item, type, key, label, color, date, detail }) => (
+                      <tr key={key} className={`border-b last:border-b-0 ${borderColor}`} data-testid={`hr-approvals-all-row-${key}`}>
+                        <td className="p-3 whitespace-nowrap">
+                          <Badge style={{ backgroundColor: `${color}33`, color }}>{label}</Badge>
+                        </td>
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            <div className="h-8 w-8 shrink-0 rounded-full bg-gradient-to-br from-[#6366f1] to-[#8b5cf6] flex items-center justify-center text-white text-sm font-bold">
+                              {item.employee_name?.charAt(0).toUpperCase() || '?'}
+                            </div>
+                            <p className={`font-medium ${textPrimary}`}>{item.employee_name || 'Unknown'}</p>
+                          </div>
+                        </td>
+                        <td className={`p-3 whitespace-nowrap ${textPrimary}`}>{date}</td>
+                        <td className={`p-3 whitespace-nowrap ${textPrimary}`}>{detail}</td>
+                        <td className={`p-3 max-w-[260px] truncate ${textSecondary}`} title={item.reason}>{item.reason || '-'}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          {isViewOnly ? (
+                            <Badge className="bg-[#f59e0b]/20 text-[#f59e0b]">View Only</Badge>
+                          ) : (
+                            <div className="flex gap-2">
+                              <Button size="sm" onClick={() => openApproveModal(item, type)} className="bg-[#22c55e] hover:bg-[#16a34a] text-white">Approve</Button>
+                              <Button size="sm" variant="outline" onClick={() => openRejectModal(item, type)} className="text-[#ef4444] border-[#ef4444]">Reject</Button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-8 text-center">
+                <CheckCircle className="h-12 w-12 mx-auto mb-3 text-[#22c55e]" />
+                <p className={textPrimary}>No pending requests</p>
+                <p className={`text-sm ${textSecondary}`}>Attendance, leave, permission and remote requests waiting for approval show here</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Attendance Approvals Tab - Enhanced with Rules */}
       {activeSubTab === 'attendance' && (

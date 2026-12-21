@@ -2026,10 +2026,22 @@ async def get_pending_approvals(request: Request):
             else:
                 record["difference_hours"] = 0
 
-    # Get pending permission requests
+    # Get pending permission requests. There are two stores: `permissions`
+    # (older /permission/request form) and `permission_requests`, which the
+    # My Profile > Requests > Permission form writes to. Both must show here.
     permission_pending = await db.permissions.find({
         "status": "pending"
-    }, {"_id": 0}).sort("created_at", -1).to_list(100)
+    }, {"_id": 0}).sort("created_at", -1).to_list(500)
+    newer_permissions = await db.permission_requests.find({
+        "status": "pending"
+    }, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for record in newer_permissions:
+        record.setdefault("hours_requested", record.get("hours", 0))
+    permission_pending = sorted(
+        permission_pending + newer_permissions,
+        key=lambda r: str(r.get("created_at") or ""),
+        reverse=True,
+    )
 
     # Get pending leave requests
     leave_pending = await db.leave_requests.find({
@@ -2092,18 +2104,27 @@ async def approve_permission(permission_id: str, request: Request, action: str =
     """Approve or reject permission request (HR Admin)"""
     from server import get_current_user
     user = await get_current_user(request)
-    permission = await db.permissions.find_one({"permission_id": permission_id})
+    # Look in both permission stores (see get_pending_approvals).
+    collection = db.permissions
+    permission = await collection.find_one({"permission_id": permission_id})
+    if not permission:
+        collection = db.permission_requests
+        permission = await collection.find_one({"permission_id": permission_id})
     if not permission:
         raise HTTPException(status_code=404, detail="Permission request not found")
+    hours = permission.get("hours_requested", permission.get("hours", 0)) or 0
     
     new_status = "approved" if action == "approve" else "rejected"
+    now = datetime.now(timezone.utc)
     
-    await db.permissions.update_one(
+    await collection.update_one(
         {"permission_id": permission_id},
         {"$set": {
             "status": new_status,
             "approved_by": user.user_id,
-            "approved_at": datetime.now(timezone.utc)
+            "approved_by_name": user.name,
+            "approved_at": now,
+            "updated_at": now,
         }}
     )
     
@@ -2120,7 +2141,7 @@ async def approve_permission(permission_id: str, request: Request, action: str =
                 "user_id": permission.get("user_id"),
                 "date": {"$gte": day_start, "$lt": day_end}
             },
-            {"$inc": {"permission_hours": permission.get("hours_requested", 0)}}
+            {"$inc": {"permission_hours": hours}}
         )
     
     # Notify employee about the decision
@@ -2131,9 +2152,9 @@ async def approve_permission(permission_id: str, request: Request, action: str =
             perm_date = perm_date.strftime("%Y-%m-%d")
         asyncio.create_task(notify_permission_decision(
             employee_email=employee_email,
-            employee_name=permission.get("user_name", "Employee"),
+            employee_name=permission.get("user_name") or permission.get("employee_name") or "Employee",
             date=str(perm_date),
-            hours=permission.get("hours_requested", 0),
+            hours=hours,
             status=new_status,
             approved_by=user.name
         ))
@@ -5008,8 +5029,16 @@ async def create_permission_request(data: PermissionRequest, request: Request):
     
     await db.permission_requests.insert_one(permission)
     
-    # Notify HR admins
-    await notify_permission_request(current_user.name, data.hours, data.reason)
+    # Notify HR admins (in the background, so a mail problem can't fail the request)
+    hr_emails = await get_hr_admin_emails(db)
+    asyncio.create_task(notify_permission_request(
+        requester_name=current_user.name,
+        date=data.date,
+        hours=data.hours,
+        reason=data.reason,
+        hr_admin_emails=hr_emails,
+        permission_id=permission_id,
+    ))
     
     return {"message": "Permission request submitted", "permission_id": permission_id}
 
@@ -5060,8 +5089,16 @@ async def approve_permission_request(permission_id: str, request: Request):
     
     # Notify employee
     perm = await db.permission_requests.find_one({"permission_id": permission_id})
-    if perm:
-        await notify_permission_decision(perm.get("employee_name", "Employee"), "approved")
+    employee_email = perm and await get_user_email_by_id(db, perm.get("user_id"))
+    if employee_email:
+        asyncio.create_task(notify_permission_decision(
+            employee_email=employee_email,
+            employee_name=perm.get("employee_name", "Employee"),
+            date=str(perm.get("date")),
+            hours=perm.get("hours", 0),
+            status="approved",
+            approved_by=current_user.name,
+        ))
     
     return {"message": "Permission request approved"}
 
@@ -5085,8 +5122,16 @@ async def reject_permission_request(permission_id: str, request: Request):
     
     # Notify employee
     perm = await db.permission_requests.find_one({"permission_id": permission_id})
-    if perm:
-        await notify_permission_decision(perm.get("employee_name", "Employee"), "rejected")
+    employee_email = perm and await get_user_email_by_id(db, perm.get("user_id"))
+    if employee_email:
+        asyncio.create_task(notify_permission_decision(
+            employee_email=employee_email,
+            employee_name=perm.get("employee_name", "Employee"),
+            date=str(perm.get("date")),
+            hours=perm.get("hours", 0),
+            status="rejected",
+            approved_by=current_user.name,
+        ))
     
     return {"message": "Permission request rejected"}
 
