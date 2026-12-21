@@ -8921,7 +8921,7 @@ function EnhancedApprovalsTab({
           className={`${activeSubTab === 'leave' ? 'bg-[#22c55e] text-white' : `${bgSecondary} ${textSecondary}`}`}
         >
           <Calendar className="h-4 w-4 mr-2" />
-          Leave ({leaveApprovals.length + (leaveRequests?.length || 0)})
+          Leave ({leaveApprovals.length})
         </Button>
         <Button
           onClick={() => setActiveSubTab('permission')}
@@ -9364,8 +9364,11 @@ function EnhancedApprovalsTab({
             ))}
           </div>
 
-          {(leaveApprovals.length > 0 || leaveRequests?.length > 0) ? (
-            [...leaveApprovals, ...(leaveRequests || [])].map((item, idx) => (
+          {/* leaveRequests follows the All/Pending/Approved/Rejected filter and
+              already holds every pending leave, so leaveApprovals isn't added in
+              (doing so listed each pending leave twice). */}
+          {leaveRequests?.length > 0 ? (
+            leaveRequests.map((item, idx) => (
               <Card key={idx} className={`${bgCard} border ${borderColor}`}>
                 <CardContent className="p-4">
                   <div className="flex justify-between items-start">
