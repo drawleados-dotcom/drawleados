@@ -45,10 +45,14 @@ if [ -n "${VAPID_PUBLIC_KEY:-}" ] && [ -n "${VAPID_PRIVATE_KEY:-}" ]; then
   upsert_env backend/.env VAPID_PRIVATE_KEY "$VAPID_PRIVATE_KEY"
   upsert_env backend/.env VAPID_CLAIMS_EMAIL "${VAPID_CLAIMS_EMAIL:-admin@drawlead.com}"
 fi
-# AI keys (WhatsApp voice-note transcription, AI assistant). Set as GitHub secrets.
+# AI keys (WhatsApp voice-note transcription, AI assistant), from GitHub secrets.
+# They go in deploy/.env: that is the backend container's env_file
+# (backend/.env is not part of the image). A changed key restarts the backend.
+ai_env_changed=0
 for k in EMERGENT_LLM_KEY OPENAI_API_KEY; do
-  if [ -n "${!k:-}" ]; then
-    upsert_env backend/.env "$k" "${!k}"
+  if [ -n "${!k:-}" ] && ! grep -qxF "$k=${!k}" deploy/.env 2>/dev/null; then
+    upsert_env deploy/.env "$k" "${!k}"
+    ai_env_changed=1
   fi
 done
 
@@ -57,6 +61,10 @@ export BACKEND_IMAGE FRONTEND_IMAGE
 step "Start containers"
 # Only services whose image changed are recreated.
 docker compose --env-file .env up -d --no-build backend frontend
+if [ "$ai_env_changed" = 1 ]; then
+  echo "AI key changed in deploy/.env: recreating backend to load it"
+  docker compose --env-file .env up -d --no-build --force-recreate backend
+fi
 
 step "Wait for /api/health"
 ok=0
