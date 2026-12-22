@@ -235,11 +235,14 @@ jobs:
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_CLAIMS_EMAIL: ${{ secrets.VAPID_CLAIMS_EMAIL }}
+          EMERGENT_LLM_KEY: ${{ secrets.EMERGENT_LLM_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           umask 077
           {
             for v in GIT_SHA BACKEND_IMAGE FRONTEND_IMAGE GHCR_USER GHCR_TOKEN \
-                     RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL; do
+                     RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL \
+                     EMERGENT_LLM_KEY OPENAI_API_KEY; do
               printf 'export %s=%q\n' "$v" "${!v}"
             done
             cat deploy/remote-deploy.sh

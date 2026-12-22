@@ -45,6 +45,12 @@ if [ -n "${VAPID_PUBLIC_KEY:-}" ] && [ -n "${VAPID_PRIVATE_KEY:-}" ]; then
   upsert_env backend/.env VAPID_PRIVATE_KEY "$VAPID_PRIVATE_KEY"
   upsert_env backend/.env VAPID_CLAIMS_EMAIL "${VAPID_CLAIMS_EMAIL:-admin@drawlead.com}"
 fi
+# AI keys (WhatsApp voice-note transcription, AI assistant). Set as GitHub secrets.
+for k in EMERGENT_LLM_KEY OPENAI_API_KEY; do
+  if [ -n "${!k:-}" ]; then
+    upsert_env backend/.env "$k" "${!k}"
+  fi
+done
 
 cd deploy
 export BACKEND_IMAGE FRONTEND_IMAGE
