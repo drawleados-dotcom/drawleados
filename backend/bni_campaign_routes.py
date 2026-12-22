@@ -2110,12 +2110,24 @@ async def _handle_inbound(db, s: dict, msg: dict, profile_name: str):
         {"wa_phone": wa_phone, "send_status": {"$in": ["sent", "delivered", "read"]}}, {"_id": 0}, sort=[("sent_at", -1)],
     )
     outreach_id = recipient["outreach_id"] if recipient else ((await _find_outreach_by_phone(db, s, wa_phone)) or {}).get("outreach_id", "")
-    await db.bni_wa_messages.insert_one({
-        "message_id": msg_id, "wa_phone": wa_phone, "direction": "in", "type": msg.get("type", ""),
+    msg_type = msg.get("type", "")
+    media = (msg.get(msg_type) or {}) if msg_type in MEDIA_TYPES else {}
+    doc = {
+        "message_id": msg_id, "wa_phone": wa_phone, "direction": "in", "type": msg_type,
         "text": text, "status": "received", "timestamp": ts, "profile_name": profile_name,
         "outreach_id": outreach_id, "campaign_id": (recipient or {}).get("campaign_id", ""),
         "recipient_id": (recipient or {}).get("recipient_id", ""), "read_by_us": False,
-    })
+    }
+    if media.get("id"):
+        doc.update({"media_id": media["id"], "mime_type": media.get("mime_type", ""),
+                    "filename": media.get("filename", ""), "voice": bool(media.get("voice"))})
+    await db.bni_wa_messages.insert_one(doc)
+    if media.get("id"):
+        # Meta deletes media after ~30 days — fetch it now (and transcribe voice
+        # notes) in the background so the webhook still answers Meta quickly.
+        task = asyncio.create_task(_prefetch_media(db, s, msg_id, msg_type == "audio"))
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
     implied = classify_reply(text, msg.get("type") in ("button", "interactive"))
     if recipient:
         update = {"last_reply_at": ts, "last_reply_text": text}
@@ -2148,3 +2160,105 @@ async def _handle_inbound(db, s: dict, msg: dict, profile_name: str):
                 {"outreach_id": outreach_id, "status": {"$nin": ["Scheduled One to One", "One to One Completed", "Lead", "Relationship"]}},
                 {"$set": {"status": "Not Interested"}},
             )
+
+
+# ============================ inbox media (audio / image / video / document) ============================
+# Inbound media arrives as a Meta media id. The bytes are fetched with the
+# WhatsApp token and cached in bni_wa_media so they outlive Meta's ~30-day
+# retention; voice notes are also transcribed (Whisper) into the message.
+
+MEDIA_TYPES = ("image", "video", "document", "audio", "sticker")
+_BACKGROUND_TASKS: set = set()   # keep references so prefetch tasks aren't garbage-collected
+_MEDIA_CACHE_MAX = 15 * 1024 * 1024   # Mongo documents cap at 16 MB
+_WHISPER_MAX = 25 * 1024 * 1024
+_AUDIO_EXT = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/aac": "m4a",
+              "audio/amr": "amr", "audio/wav": "wav", "audio/webm": "webm"}
+
+
+async def _load_media(db, s: dict, message_id: str):
+    """(bytes, mime) for an inbound media message: from the cache, else from Meta."""
+    cached = await db.bni_wa_media.find_one({"message_id": message_id}, {"_id": 0})
+    if cached:
+        return cached["content"], cached.get("mime") or "application/octet-stream"
+    m = await db.bni_wa_messages.find_one({"message_id": message_id}, {"_id": 0, "media_id": 1, "mime_type": 1})
+    if not m or not m.get("media_id"):
+        raise HTTPException(status_code=404, detail="This message was received before media saving was added, so the file isn't available. Open it in WhatsApp.")
+    _require_configured(s)
+    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+        meta = await client.get(_graph(s, m["media_id"]), headers=_auth(s))
+        info = meta.json() if meta.content else {}
+        if meta.status_code != 200 or not info.get("url"):
+            raise HTTPException(status_code=404, detail="WhatsApp no longer has this file (media expires after about 30 days).")
+        resp = await client.get(info["url"], headers=_auth(s))
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail="Couldn't download the file from WhatsApp")
+    content = resp.content
+    mime = (info.get("mime_type") or m.get("mime_type") or "application/octet-stream").split(";")[0].strip()
+    if len(content) <= _MEDIA_CACHE_MAX:
+        await db.bni_wa_media.update_one(
+            {"message_id": message_id},
+            {"$set": {"message_id": message_id, "content": content, "mime": mime, "size": len(content), "cached_at": _iso()}},
+            upsert=True,
+        )
+    return content, mime
+
+
+async def _transcribe(content: bytes, mime: str) -> str:
+    key = os.environ.get("OPENAI_API_KEY") or os.environ.get("EMERGENT_LLM_KEY")
+    if not key:
+        raise HTTPException(status_code=400, detail="Transcription isn't set up — add OPENAI_API_KEY or EMERGENT_LLM_KEY to the backend .env")
+    if len(content) > _WHISPER_MAX:
+        raise HTTPException(status_code=400, detail="The audio is too long to transcribe (over 25 MB)")
+    from openai import AsyncOpenAI
+    base_url = None
+    if key.startswith("sk-emergent-"):
+        base_url = os.getenv("INTEGRATION_PROXY_URL", "https://integrations.emergentagent.com") + "/llm"
+    client = AsyncOpenAI(api_key=key, base_url=base_url, timeout=120.0)
+    ext = _AUDIO_EXT.get(mime, "ogg")
+    result = await client.audio.transcriptions.create(model="whisper-1", file=(f"voice.{ext}", content, mime))
+    return (getattr(result, "text", "") or "").strip()
+
+
+async def _transcribe_message(db, s: dict, message_id: str) -> str:
+    content, mime = await _load_media(db, s, message_id)
+    transcript = await _transcribe(content, mime)
+    await db.bni_wa_messages.update_one(
+        {"message_id": message_id},
+        {"$set": {"transcript": transcript or "(no speech detected)", "transcribed_at": _iso()}},
+    )
+    return transcript or "(no speech detected)"
+
+
+async def _prefetch_media(db, s: dict, message_id: str, transcribe: bool):
+    try:
+        if transcribe:
+            await _transcribe_message(db, s, message_id)
+        else:
+            await _load_media(db, s, message_id)
+    except Exception:
+        logger.warning("Prefetching WhatsApp media %s failed", message_id, exc_info=True)
+
+
+@bni_campaign_router.get("/inbox/media/{message_id}")
+async def inbox_media(message_id: str, request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    content, mime = await _load_media(db, await _get_settings(db), message_id)
+    return Response(content=content, media_type=mime, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@bni_campaign_router.post("/inbox/media/{message_id}/transcribe")
+async def inbox_transcribe(message_id: str, request: Request):
+    from server import get_current_user, db
+    await get_current_user(request)
+    m = await db.bni_wa_messages.find_one({"message_id": message_id}, {"_id": 0, "type": 1})
+    if not m or m.get("type") != "audio":
+        raise HTTPException(status_code=400, detail="Only voice messages can be transcribed")
+    try:
+        transcript = await _transcribe_message(db, await _get_settings(db), message_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Transcription failed for %s", message_id)
+        raise HTTPException(status_code=502, detail=f"Transcription failed: {str(e)[:200]}")
+    return {"transcript": transcript}

@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import {
   BarChart3, Megaphone, MessagesSquare, Inbox, Settings2, Plus, Play, Pause, Eye, Trash2, RefreshCw,
-  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound, Pencil, Wallet,
+  CheckCheck, Check, Clock, AlertCircle, Send, Copy, ExternalLink, Search, ChevronDown, ChevronRight, Zap, CalendarClock, Users, KeyRound, Pencil, Wallet, FileText, Download, Loader2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import BNIBillingPanel from './BNIBillingPanel';
@@ -1326,6 +1326,109 @@ function ResponsesPanel({ campaigns, onOpenChat, ...theme }) {
 
 // ------------------------------------------------------------------ Inbox
 
+// Object URLs of downloaded inbox media, kept across thread polls/re-renders.
+const mediaUrlCache = new Map();
+
+function MessageMedia({ m, isOut, textSecondary }) {
+  const [url, setUrl] = useState(mediaUrlCache.get(m.message_id) || null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcript, setTranscript] = useState(m.transcript || '');
+  const caption = (m.text || '').replace(/^\[[a-z]+\]\s*/i, '');
+  const autoLoad = ['audio', 'image', 'sticker'].includes(m.type);
+
+  useEffect(() => { if (m.transcript) setTranscript(m.transcript); }, [m.transcript]);
+
+  const load = useCallback(async () => {
+    if (mediaUrlCache.has(m.message_id)) { setUrl(mediaUrlCache.get(m.message_id)); return mediaUrlCache.get(m.message_id); }
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.get(`/bni/campaigns/inbox/media/${m.message_id}`, { responseType: 'blob' });
+      const objUrl = URL.createObjectURL(res.data);
+      mediaUrlCache.set(m.message_id, objUrl);
+      setUrl(objUrl);
+      return objUrl;
+    } catch (e) {
+      let detail = 'Could not load the file';
+      try { detail = JSON.parse(await e.response.data.text()).detail || detail; } catch (_) { /* keep default */ }
+      setError(detail);
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }, [m.message_id]);
+
+  useEffect(() => { if (m.media_id && autoLoad && !url) load(); }, [m.media_id, autoLoad, url, load]);
+
+  const transcribe = async () => {
+    setTranscribing(true);
+    try {
+      setTranscript((await api.post(`/bni/campaigns/inbox/media/${m.message_id}/transcribe`)).data.transcript);
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Transcription failed');
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const download = async () => {
+    const u = url || await load();
+    if (!u) return;
+    const a = document.createElement('a');
+    a.href = u;
+    a.download = m.filename || `whatsapp-${m.type}`;
+    a.click();
+  };
+
+  if (!m.media_id) {
+    // Received before media saving existed — only the placeholder text was stored.
+    return (
+      <div>
+        <span>{m.text}</span>
+        <p className={`text-[10px] mt-1 ${isOut ? 'text-white/70' : textSecondary}`}>Media not saved for older messages. Open in WhatsApp to view.</p>
+      </div>
+    );
+  }
+
+  const label = m.type === 'audio' ? (m.voice ? 'Voice message' : 'Audio') : m.type.charAt(0).toUpperCase() + m.type.slice(1);
+  return (
+    <div className="space-y-2 min-w-[240px]">
+      {loading && <p className={`text-xs flex items-center gap-1 ${textSecondary}`}><Loader2 className="h-3 w-3 animate-spin" /> Loading {label.toLowerCase()}…</p>}
+      {error && <p className="text-xs text-[#ef4444]">{error}</p>}
+      {url && m.type === 'audio' && <audio controls src={url} className="w-full max-w-[320px] h-10" data-testid={`inbox-audio-${m.message_id}`} />}
+      {url && (m.type === 'image' || m.type === 'sticker') && (
+        <a href={url} target="_blank" rel="noopener noreferrer"><img src={url} alt={caption || label} className="rounded-lg max-h-64 max-w-full object-contain" /></a>
+      )}
+      {url && m.type === 'video' && <video controls src={url} className="rounded-lg max-h-64 max-w-full" />}
+      {(m.type === 'video' && !url && !loading) && (
+        <Button size="sm" variant="outline" onClick={load} className="h-7 text-xs"><Play className="h-3 w-3 mr-1" /> Load video</Button>
+      )}
+      {m.type === 'document' && (
+        <button type="button" onClick={download} className="flex items-center gap-2 text-left hover:underline">
+          <FileText className="h-5 w-5 shrink-0" />
+          <span className="truncate">{m.filename || 'Document'}</span>
+          <Download className="h-4 w-4 shrink-0" />
+        </button>
+      )}
+      {caption && <p>{caption}</p>}
+      {m.type === 'audio' && (
+        transcript ? (
+          <div className={`text-xs rounded-lg px-2 py-1.5 border ${isOut ? 'border-white/30' : 'border-[#8b5cf6]/40'}`} data-testid={`inbox-transcript-${m.message_id}`}>
+            <p className="text-[10px] uppercase tracking-wide text-[#a78bfa] mb-0.5">Transcript</p>
+            <p className="whitespace-pre-wrap">{transcript}</p>
+          </div>
+        ) : (
+          <Button size="sm" variant="outline" onClick={transcribe} disabled={transcribing} className="h-7 text-xs" data-testid={`inbox-transcribe-${m.message_id}`}>
+            {transcribing ? <><Loader2 className="h-3 w-3 mr-1 animate-spin" /> Transcribing…</> : <><FileText className="h-3 w-3 mr-1" /> Show transcript</>}
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
 function InboxPanel({ initialPhone, onUnread, bgCard, bgSecondary, textPrimary, textSecondary, borderColor }) {
   const [convs, setConvs] = useState([]);
   const [active, setActive] = useState(initialPhone || null);
@@ -1417,7 +1520,9 @@ function InboxPanel({ initialPhone, onUnread, bgCard, bgSecondary, textPrimary, 
               {(thread?.messages || []).map((m) => (
                 <div key={m.message_id} className={`flex ${m.direction === 'out' ? 'justify-end' : 'justify-start'}`}>
                   <div className={`max-w-[75%] rounded-xl px-3 py-2 text-sm whitespace-pre-wrap ${m.direction === 'out' ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textPrimary}`}`}>
-                    {m.text}
+                    {['audio', 'image', 'video', 'document', 'sticker'].includes(m.type)
+                      ? <MessageMedia m={m} isOut={m.direction === 'out'} textSecondary={textSecondary} />
+                      : m.text}
                     <p className={`text-[10px] mt-1 flex items-center gap-1 ${m.direction === 'out' ? 'text-white/70 justify-end' : textSecondary}`}>
                       {fmtDateTime(m.timestamp)}
                       {m.direction === 'out' && (m.status === 'read' ? <CheckCheck className="h-3 w-3" /> : m.status === 'delivered' ? <CheckCheck className="h-3 w-3 opacity-60" /> : m.status === 'failed' ? <AlertCircle className="h-3 w-3" /> : <Check className="h-3 w-3" />)}
