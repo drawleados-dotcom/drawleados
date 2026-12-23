@@ -23,6 +23,7 @@ const STATUS_COLORS = {
   absent: 'bg-[#ef4444]/20 text-[#ef4444]',
   wfh: 'bg-[#10b981]/20 text-[#10b981]',
   leave: 'bg-[#f59e0b]/20 text-[#f59e0b]',
+  'week off': 'bg-[#71717a]/20 text-[#a1a1aa]',
 };
 
 const fmtDate = (d) => {
@@ -66,6 +67,7 @@ export default function EmployeeAttendanceViewPage() {
   const [editForm, setEditForm] = useState({ clock_in: '', clock_out: '', lunch_start: '', lunch_end: '' });
   const [saving, setSaving] = useState(false);
   const [historyRecord, setHistoryRecord] = useState(null); // record whose history popup is open
+  const [statusFilter, setStatusFilter] = useState('all'); // set by clicking a stat card
 
   const headers = useMemo(() => ({ Authorization: `Bearer ${localStorage.getItem('session_token')}` }), []);
 
@@ -95,6 +97,7 @@ export default function EmployeeAttendanceViewPage() {
   }, [userId, headers, month, year]);
 
   useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => { setStatusFilter('all'); }, [month, year, userId]);
 
   // Clock-in defaults work_location to 'office'; a profile Work Mode of
   // Remote overrides that default.
@@ -124,6 +127,49 @@ export default function EmployeeAttendanceViewPage() {
     }
     return { present, absent, wfh, leave, totalH };
   }, [records, isRemoteEmployee]);
+
+  // Table rows: the records plus a "week off" row for every Saturday/Sunday
+  // with no record (a weekend that was worked already has its own record).
+  // Weekends run from the employee's first record this month up to today.
+  const rows = useMemo(() => {
+    if (records.length === 0) return [];
+    const recordDates = new Set(records.map(r => dateKey(r.date)));
+    const firstKey = [...recordDates].sort()[0];
+    const pad = (n) => String(n).padStart(2, '0');
+    const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const weekendRows = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${year}-${pad(month)}-${pad(d)}`;
+      if (key < firstKey || key > todayKey || recordDates.has(key)) continue;
+      const dow = new Date(year, month - 1, d).getDay();
+      if (dow === 0 || dow === 6) {
+        weekendRows.push({ date: key, isWeekOff: true, weekOffLabel: dow === 6 ? 'Saturday office leave' : 'Sunday office leave' });
+      }
+    }
+    return [...records, ...weekendRows].sort((a, b) => (dateKey(a.date) < dateKey(b.date) ? 1 : -1));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [records, month, year]);
+
+  // Status of a row, matching how the stat cards count it.
+  const rowStatus = useCallback((r) => {
+    if (r.isWeekOff) return 'week off';
+    const ci = r.clock_in || r.clock_in_time;
+    const co = r.clock_out || r.clock_out_time;
+    const isWfh = isRemoteEmployee || r.work_location === 'home' || r.work_mode === 'wfh';
+    return !ci ? 'absent' : isWfh ? 'wfh' : co ? 'present' : 'working';
+  }, [isRemoteEmployee]);
+
+  const matchesFilter = useCallback((r) => {
+    if (statusFilter === 'all') return true;
+    const st = rowStatus(r);
+    if (statusFilter === 'present') return st === 'present' || st === 'working';
+    if (statusFilter === 'leave') return st === 'absent' && !!r.leave_type;
+    return st === statusFilter;
+  }, [statusFilter, rowStatus]);
+
+  const visibleRows = rows.filter(matchesFilter);
+  const filterLabels = { present: 'Present', wfh: 'WFH', leave: 'On Leave', absent: 'Absent' };
 
   const shiftMonth = (delta) => {
     let m = month + delta, y = year;
@@ -194,13 +240,24 @@ export default function EmployeeAttendanceViewPage() {
         {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
           {[
-            { label: 'Present', value: stats.present, color: '#22c55e', Icon: CheckCircle },
-            { label: 'WFH', value: stats.wfh, color: '#10b981', Icon: Home },
-            { label: 'On Leave', value: stats.leave, color: '#f59e0b', Icon: Calendar },
-            { label: 'Absent', value: stats.absent, color: '#ef4444', Icon: XCircle },
-            { label: 'Total Hours', value: stats.totalH.toFixed(1), color: '#6366f1', Icon: Clock },
+            { key: 'present', label: 'Present', value: stats.present, color: '#22c55e', Icon: CheckCircle },
+            { key: 'wfh', label: 'WFH', value: stats.wfh, color: '#10b981', Icon: Home },
+            { key: 'leave', label: 'On Leave', value: stats.leave, color: '#f59e0b', Icon: Calendar },
+            { key: 'absent', label: 'Absent', value: stats.absent, color: '#ef4444', Icon: XCircle },
+            { key: null, label: 'Total Hours', value: stats.totalH.toFixed(1), color: '#6366f1', Icon: Clock },
           ].map(s => (
-            <Card key={s.label} className={`${bgCard} border ${borderColor}`}>
+            <Card
+              key={s.label}
+              {...(s.key ? {
+                role: 'button',
+                tabIndex: 0,
+                onClick: () => setStatusFilter(prev => (prev === s.key ? 'all' : s.key)),
+                onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setStatusFilter(prev => (prev === s.key ? 'all' : s.key)); } },
+                'data-testid': `attendance-stat-${s.key}`,
+              } : {})}
+              className={`${bgCard} ${s.key ? 'cursor-pointer transition-all hover:scale-[1.02]' : ''} ${statusFilter === s.key ? 'border-2' : `border ${borderColor}`}`}
+              style={statusFilter === s.key ? { borderColor: s.color } : undefined}
+            >
               <CardContent className="p-4 flex items-center justify-between">
                 <div>
                   <p className={`text-xs ${textSecondary} uppercase tracking-wide`}>{s.label}</p>
@@ -215,13 +272,24 @@ export default function EmployeeAttendanceViewPage() {
         {/* Records table */}
         <Card className={`${bgCard} border ${borderColor}`}>
           <CardHeader>
-            <CardTitle className={textPrimary}>Attendance Records — {records.length}</CardTitle>
+            <CardTitle className={`${textPrimary} flex items-center justify-between flex-wrap gap-2`}>
+              <span>
+                {statusFilter === 'all' ? 'Attendance Records' : `${filterLabels[statusFilter]} Days`} — {statusFilter === 'all' ? records.length : visibleRows.length}
+              </span>
+              {statusFilter !== 'all' && (
+                <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')} className={`${borderColor} ${textSecondary}`} data-testid="attendance-filter-clear">
+                  Show All
+                </Button>
+              )}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             {loading ? (
               <p className={`text-center py-6 ${textSecondary}`}>Loading...</p>
             ) : records.length === 0 ? (
               <p className={`text-center py-10 ${textSecondary}`}>No attendance records for this month.</p>
+            ) : visibleRows.length === 0 ? (
+              <p className={`text-center py-10 ${textSecondary}`}>No {filterLabels[statusFilter]?.toLowerCase()} days this month.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -239,7 +307,25 @@ export default function EmployeeAttendanceViewPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {records.map((r, i) => {
+                    {visibleRows.map((r, i) => {
+                      if (r.isWeekOff) {
+                        return (
+                          <tr key={`off-${r.date}`} className={`border-b ${borderColor} ${isDark ? 'bg-white/[0.02]' : 'bg-gray-50'}`} data-testid={`attendance-row-${r.date}`}>
+                            <td className={`px-3 py-2 ${textPrimary}`}>{fmtDate(r.date)}</td>
+                            <td className={`px-3 py-2 ${textSecondary}`}>-</td>
+                            <td className={`px-3 py-2 ${textSecondary}`}>-</td>
+                            <td className={`px-3 py-2 ${textSecondary}`}>-</td>
+                            <td className={`px-3 py-2 ${textSecondary}`}>-</td>
+                            <td className={`px-3 py-2 ${textSecondary}`}>-</td>
+                            <td className="px-3 py-2">
+                              <Badge className={STATUS_COLORS['week off']}>week off</Badge>
+                              <span className={`ml-2 text-xs ${textSecondary}`}>{r.weekOffLabel}</span>
+                            </td>
+                            <td className="px-3 py-2" />
+                            <td className="px-3 py-2" />
+                          </tr>
+                        );
+                      }
                       const ci = r.clock_in || r.clock_in_time;
                       const co = r.clock_out || r.clock_out_time;
                       const isWfh = isRemoteEmployee || r.work_location === 'home' || r.work_mode === 'wfh';
@@ -247,7 +333,7 @@ export default function EmployeeAttendanceViewPage() {
                       let hours = '-';
                       if (r.total_hours != null) hours = `${Number(r.total_hours).toFixed(1)}h`;
                       else if (ci && co) hours = `${((new Date(co) - new Date(ci)) / 3600000).toFixed(1)}h`;
-                      const status = !ci ? 'absent' : isWfh ? 'wfh' : co ? 'present' : 'working';
+                      const status = rowStatus(r);
                       const cls = STATUS_COLORS[status] || 'bg-[#71717a]/20 text-[#71717a]';
                       const hasHistory = Array.isArray(r.edit_history) && r.edit_history.length > 0;
                       return (
