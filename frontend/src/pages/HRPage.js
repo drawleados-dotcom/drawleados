@@ -1081,7 +1081,8 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto">
-            <table className="w-full">
+            {/* One line per day: cells never wrap; the table scrolls sideways on narrow screens. */}
+            <table className="w-full [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap">
               <thead>
                 <tr className={`border-b ${borderColor}`}>
                   <th className={`text-left p-3 ${textSecondary} text-sm font-medium`}>Date</th>
@@ -1183,14 +1184,15 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                       </td>
                       <td className={`p-3 font-medium text-[#10b981]`}>{record.total_hours?.toFixed(2) || '-'}</td>
                       <td className="p-3">
+                        <div className="flex items-center gap-1">
                         <Badge className={`${
-                          record.approval_status === 'approved' || record.approval_status === 'auto' 
-                            ? 'bg-green-500/20 text-green-400' 
+                          record.approval_status === 'approved' || record.approval_status === 'auto'
+                            ? 'bg-green-500/20 text-green-400'
                             : record.approval_status?.includes('pending')
                             ? 'bg-yellow-500/20 text-yellow-400'
                             : 'bg-gray-500/20 text-gray-400'
                         }`}>
-                          {record.approval_status === 'auto' ? 'OK' : 
+                          {record.approval_status === 'auto' ? 'OK' :
                            record.approval_status === 'pending_early_login' ? 'Early Login' :
                            record.approval_status === 'pending_early_logout' ? 'Early Logout' :
                            record.approval_status || 'N/A'}
