@@ -103,9 +103,11 @@ const StageColumn = ({ stage, color, candidates, onDrop, onOpen }) => {
 
 // ============== MAIN PAGE ==============
 
-const RecruitmentPage = () => {
+// `embedded`: shown as the Recruitment tab inside HR Admin (no Layout, no back link).
+export const RecruitmentPanel = ({ embedded = false }) => {
   const { isDark } = useTheme();
   const navigate = useNavigate();
+  const Shell = embedded ? React.Fragment : Layout;
 
   const bgCard = isDark ? 'bg-[#18181b]' : 'bg-white';
   const bgSecondary = isDark ? 'bg-[#27272a]' : 'bg-gray-100';
@@ -368,15 +370,17 @@ const RecruitmentPage = () => {
   };
 
   if (loading) {
-    return <Layout><div className="p-6 flex items-center justify-center h-64"><Loader2 className="h-6 w-6 animate-spin text-[#6366f1]" /></div></Layout>;
+    return <Shell><div className={`${embedded ? '' : 'p-6 '}flex items-center justify-center h-64`}><Loader2 className="h-6 w-6 animate-spin text-[#6366f1]" /></div></Shell>;
   }
 
   return (
-    <Layout>
-      <div className="p-6" data-testid="recruitment-page">
-        <button onClick={() => navigate('/hr-admin')} className={`text-sm ${textSecondary} hover:underline mb-3 inline-flex items-center gap-1`}>
-          <ArrowLeft className="h-3.5 w-3.5" /> Back to HR Admin
-        </button>
+    <Shell>
+      <div className={embedded ? '' : 'p-6'} data-testid="recruitment-page">
+        {!embedded && (
+          <button onClick={() => navigate('/hr-admin')} className={`text-sm ${textSecondary} hover:underline mb-3 inline-flex items-center gap-1`}>
+            <ArrowLeft className="h-3.5 w-3.5" /> Back to HR Admin
+          </button>
+        )}
         <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-lg bg-[#6366f1]/20">
@@ -873,8 +877,10 @@ const RecruitmentPage = () => {
           </DialogContent>
         </Dialog>
       </div>
-    </Layout>
+    </Shell>
   );
 };
+
+const RecruitmentPage = () => <RecruitmentPanel />;
 
 export default RecruitmentPage;

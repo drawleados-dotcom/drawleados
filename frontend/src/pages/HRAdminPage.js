@@ -25,6 +25,7 @@ import axios from 'axios';
 import { BarChart, Bar, ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 import PayrollManagementTab from '../components/hr/PayrollManagementTab';
 import ClaudeAccountsTab from '../components/hr/ClaudeAccountsTab';
+import { RecruitmentPanel } from './RecruitmentPage';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -1379,8 +1380,6 @@ export default function HRAdminPage() {
                 onClick={() => {
                   if (tab.id === 'org-structure') {
                     window.location.href = '/org-structure';
-                  } else if (tab.id === 'recruitment') {
-                    window.location.href = '/recruitment';
                   } else {
                     setActiveTab(tab.id);
                   }
@@ -1563,6 +1562,8 @@ export default function HRAdminPage() {
             isDark={isDark}
           />
         )}
+
+        {activeTab === 'recruitment' && <RecruitmentPanel embedded />}
 
         {activeTab === 'calendar' && (
           <EnhancedCalendarTab
