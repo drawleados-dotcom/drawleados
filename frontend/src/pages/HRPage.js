@@ -1198,12 +1198,13 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                         {dayPermissions.map(p => (
                           <Badge
                             key={p.permission_id}
-                            className={`ml-1 mt-1 ${p.status === 'approved' ? 'bg-[#8b5cf6]/20 text-[#a78bfa]' : 'bg-yellow-500/20 text-yellow-400'}`}
+                            className={p.status === 'approved' ? 'bg-[#8b5cf6]/20 text-[#a78bfa]' : 'bg-yellow-500/20 text-yellow-400'}
                             data-testid={`history-permission-${recordDateKey(record)}`}
                           >
                             Permission{p.status === 'pending' ? ' (Pending)' : ''}
                           </Badge>
                         ))}
+                        </div>
                       </td>
                       <td className={`p-3 ${reasonColor} text-sm max-w-[220px]`} title={reasonText}>
                         <div className="truncate">{reasonText || (dayPermissions.length ? '' : '-')}</div>
