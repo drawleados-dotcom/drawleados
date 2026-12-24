@@ -16,7 +16,9 @@ import {
   TrendingUp,
   Settings2,
   DollarSign,
-  Users
+  Users,
+  Mic,
+  MicOff
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -48,10 +50,18 @@ const DrawleadAI = ({ currentModule = 'general', contextData = null }) => {
   const [suggestedPrompts, setSuggestedPrompts] = useState([]);
   const [contextType, setContextType] = useState(currentModule);
   const [showContextMenu, setShowContextMenu] = useState(false);
-  
+  const [listening, setListening] = useState(false);
+
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const recognitionRef = useRef(null);
   const token = localStorage.getItem('session_token');
+
+  // Browser speech-to-text (Web Speech API) — free, no backend.
+  const SpeechRecognition =
+    typeof window !== 'undefined' &&
+    (window.SpeechRecognition || window.webkitSpeechRecognition);
+  const voiceSupported = !!SpeechRecognition;
 
   // Scroll to bottom when messages change
   const scrollToBottom = () => {
@@ -137,6 +147,71 @@ const DrawleadAI = ({ currentModule = 'general', contextData = null }) => {
       sendMessage();
     }
   };
+
+  // Voice input via the browser's Web Speech API.
+  const stopListening = useCallback(() => {
+    try {
+      recognitionRef.current?.stop();
+    } catch (_) {}
+    recognitionRef.current = null;
+    setListening(false);
+  }, []);
+
+  const toggleListening = () => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    if (!voiceSupported) {
+      toast.error('Voice input is not supported in this browser');
+      return;
+    }
+    try {
+      const recognition = new SpeechRecognition();
+      recognition.lang = 'en-US';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      const base = input ? input.trim() + ' ' : '';
+
+      recognition.onresult = (event) => {
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          transcript += event.results[i][0].transcript;
+        }
+        setInput(base + transcript);
+      };
+      recognition.onerror = (event) => {
+        if (event.error !== 'aborted' && event.error !== 'no-speech') {
+          toast.error(
+            event.error === 'not-allowed'
+              ? 'Microphone access was blocked'
+              : 'Voice input error'
+          );
+        }
+        stopListening();
+      };
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setListening(false);
+        inputRef.current?.focus();
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+      setListening(true);
+    } catch (error) {
+      console.error('Voice input error:', error);
+      toast.error('Could not start voice input');
+      setListening(false);
+    }
+  };
+
+  // Stop listening when the panel closes or the component unmounts.
+  useEffect(() => {
+    if (!isOpen && listening) stopListening();
+  }, [isOpen, listening, stopListening]);
+
+  useEffect(() => () => stopListening(), [stopListening]);
 
   const ContextIcon = contextIcons[contextType] || Sparkles;
 
@@ -328,10 +403,29 @@ const DrawleadAI = ({ currentModule = 'general', contextData = null }) => {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyPress={handleKeyPress}
-              placeholder="Ask Drawlead AI..."
+              placeholder={listening ? 'Listening…' : 'Ask Drawlead AI...'}
               className="flex-1 bg-[#18181b] border-[#27272a] focus:border-[#6366f1] text-[#fafafa] placeholder:text-[#71717a]"
               disabled={loading}
             />
+            {voiceSupported && (
+              <Button
+                onClick={toggleListening}
+                disabled={loading}
+                title={listening ? 'Stop recording' : 'Speak your message'}
+                className={`h-10 w-10 p-0 ${
+                  listening
+                    ? 'bg-[#ef4444] hover:bg-[#dc2626] animate-pulse'
+                    : 'bg-[#18181b] hover:bg-[#27272a] border border-[#27272a]'
+                }`}
+                data-testid="ai-voice-button"
+              >
+                {listening ? (
+                  <MicOff className="h-4 w-4 text-white" />
+                ) : (
+                  <Mic className="h-4 w-4 text-[#a1a1aa]" />
+                )}
+              </Button>
+            )}
             <Button
               onClick={() => sendMessage()}
               disabled={!input.trim() || loading}
