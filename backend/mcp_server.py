@@ -129,9 +129,11 @@ async def _handle_rpc(method: str, params: dict, req_id, actor: dict):
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
-                "Drawlead OS CRM. Read tools answer questions about leads, projects and finance. "
-                "Write tools (update_lead_stage, add_lead_remark, create_lead) change data: call once to "
-                "preview, then again with confirm=true to apply. Always show the preview to the user first."
+                "Drawlead OS — agency operating system. Read tools cover leads/sales, projects & tasks, "
+                "finance (invoices, expenses, summary), HR (attendance, leave, employees), clients and BNI. "
+                "Write tools (update_lead_stage, add_lead_remark, create_lead, update_task_status, "
+                "add_task_comment) change data: call once to preview, then again with confirm=true to apply. "
+                "Always show the preview to the user and get a yes before confirming."
             ),
         })
 

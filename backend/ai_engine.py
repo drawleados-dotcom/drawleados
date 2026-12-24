@@ -153,6 +153,182 @@ async def _tool_finance_summary(args: dict) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- more read tools
+# These widen the model's read access to the rest of Drawlead OS: HR/attendance,
+# tasks/projects, finance detail, clients and BNI. They clean the documents to
+# readable fields and join user names where helpful.
+async def _user_names() -> dict:
+    return {u["user_id"]: u.get("name", "") for u in
+            await _db.users.find({}, {"_id": 0, "user_id": 1, "name": 1}).to_list(1000)}
+
+
+def _ymd(v):
+    """A date/datetime/str rendered as YYYY-MM-DD for output."""
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    return str(v) if v else None
+
+
+async def _tool_list_tasks(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 20), 50)
+    status = (args.get("status") or "").strip().lower()
+    assignee = (args.get("assignee") or "").strip()
+    mongo = {"is_deleted": {"$ne": True}}
+    if status in ("open", "pending", "todo", "incomplete"):
+        mongo["completed"] = {"$ne": True}
+    elif status in ("done", "completed", "complete"):
+        mongo["completed"] = True
+    if assignee:
+        mongo["$or"] = [
+            {"assigned_to_name": {"$regex": assignee, "$options": "i"}},
+            {"assigned_to": {"$regex": assignee, "$options": "i"}},
+        ]
+    tasks = await _db.our_tasks.find(mongo, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    out = []
+    for t in tasks:
+        row = _clean(t, ["title", "category", "assigned_to_name", "client_name", "status", "priority"])
+        row["done"] = bool(t.get("completed"))
+        if t.get("due_date"):
+            row["due"] = _ymd(t.get("due_date"))
+        out.append(row)
+    return {"count": len(out), "tasks": out}
+
+
+async def _tool_attendance_report(args: dict) -> dict:
+    """Attendance for a given day (default today, IST). Returns who was present,
+    their clock-in/out and hours."""
+    day = (args.get("date") or "").strip()
+    if day:
+        try:
+            d0 = datetime.fromisoformat(day)
+        except ValueError:
+            return {"error": "date must be YYYY-MM-DD"}
+    else:
+        now = datetime.now(IST)
+        d0 = datetime(now.year, now.month, now.day)
+    d0 = d0.replace(tzinfo=timezone.utc)
+    d1 = d0 + timedelta(days=1)
+    names = await _user_names()
+    recs = await _db.attendance.find(
+        {"date": {"$gte": d0, "$lt": d1}}, {"_id": 0}).limit(500).to_list(500)
+    present = []
+    for r in recs:
+        present.append({
+            "name": r.get("user_name") or names.get(r.get("user_id"), r.get("user_id")),
+            "clock_in": _ymd_time(r.get("clock_in")),
+            "clock_out": _ymd_time(r.get("clock_out")),
+            "hours": r.get("grand_total_hours") or r.get("hours"),
+            "status": r.get("status") or r.get("approval_status"),
+        })
+    total_users = await _db.users.count_documents({"is_active": {"$ne": False}})
+    return {"date": _ymd(d0), "present_count": len(present),
+            "total_active_users": total_users, "records": present}
+
+
+def _ymd_time(v):
+    if isinstance(v, datetime):
+        return v.astimezone(IST).strftime("%Y-%m-%d %H:%M")
+    return str(v) if v else None
+
+
+async def _tool_list_leave_requests(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 20), 50)
+    status = (args.get("status") or "").strip().lower()
+    mongo = {}
+    if status:
+        mongo["approval_status"] = {"$regex": f"^{status}$", "$options": "i"}
+    names = await _user_names()
+    reqs = await _db.leave_requests.find(mongo, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    out = []
+    for r in reqs:
+        out.append({
+            "name": r.get("user_name") or names.get(r.get("user_id"), r.get("user_id")),
+            "type": r.get("leave_type") or r.get("type"),
+            "from": _ymd(r.get("start_date") or r.get("from_date")),
+            "to": _ymd(r.get("end_date") or r.get("to_date")),
+            "days": r.get("days"),
+            "reason": r.get("reason"),
+            "status": r.get("approval_status") or r.get("status"),
+        })
+    return {"count": len(out), "leave_requests": out}
+
+
+async def _tool_list_invoices(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 20), 50)
+    status = (args.get("status") or "").strip().lower()
+    client = (args.get("client") or "").strip()
+    mongo = {"is_deleted": {"$ne": True}}
+    if status:
+        mongo["status"] = {"$regex": f"^{status}$", "$options": "i"}
+    if client:
+        mongo["$or"] = [
+            {"client_name": {"$regex": client, "$options": "i"}},
+            {"client": {"$regex": client, "$options": "i"}},
+        ]
+    invs = await _db.invoices.find(mongo, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    out = []
+    for i in invs:
+        out.append({
+            "invoice_no": i.get("invoice_number") or i.get("invoice_no"),
+            "client": i.get("client_name") or i.get("client"),
+            "total": i.get("total_amount"),
+            "paid": i.get("paid_amount"),
+            "status": i.get("status"),
+            "due": _ymd(i.get("due_date")),
+        })
+    return {"count": len(out), "invoices": out}
+
+
+async def _tool_list_expenses(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 20), 50)
+    exps = await _db.expense_entries.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    out = [{
+        "title": e.get("title") or e.get("description") or e.get("name"),
+        "category": e.get("category") or e.get("category_name"),
+        "amount": e.get("amount") or e.get("total_amount"),
+        "date": _ymd(e.get("date") or e.get("expense_date")),
+        "status": e.get("status") or e.get("payment_status"),
+    } for e in exps]
+    total = sum(float(e.get("amount") or 0) for e in out if isinstance(e.get("amount"), (int, float)))
+    return {"count": len(out), "total_amount": round(total, 2), "expenses": out}
+
+
+async def _tool_list_clients(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 25), 50)
+    q = (args.get("query") or "").strip()
+    mongo = {"is_deleted": {"$ne": True}}
+    if q:
+        mongo["name"] = {"$regex": q, "$options": "i"}
+    clients = await _db.client_master.find(mongo, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    out = [_clean(c, ["name", "total_amount", "recurring", "active", "onboarding_date",
+                      "onboarding_month", "onboarding_year"]) for c in clients]
+    return {"count": len(out), "clients": out}
+
+
+async def _tool_bni_summary(args: dict) -> dict:
+    members = await _db.bni_members.count_documents({"is_deleted": {"$ne": True}})
+    meetings = await _db.bni_weekly_meetings.find({}, {"_id": 0}).sort("created_at", -1).limit(5).to_list(5)
+    recent = [{"date": _ymd(m.get("date") or m.get("meeting_date")),
+               "present": m.get("present_count") or m.get("attendance")} for m in meetings]
+    gives = await _db.bni_give_asks.count_documents({})
+    return {"members": members, "give_asks": gives, "recent_meetings": recent}
+
+
+async def _tool_list_employees(args: dict) -> dict:
+    limit = min(int(args.get("limit") or 50), 100)
+    q = (args.get("query") or "").strip()
+    mongo = {"is_active": {"$ne": False}}
+    if q:
+        mongo["$or"] = [
+            {"name": {"$regex": q, "$options": "i"}},
+            {"email": {"$regex": q, "$options": "i"}},
+            {"role": {"$regex": q, "$options": "i"}},
+        ]
+    users = await _db.users.find(mongo, {"_id": 0, "password_hash": 0}).limit(limit).to_list(limit)
+    out = [_clean(u, ["name", "email", "role", "designation", "department", "joining_date"]) for u in users]
+    return {"count": len(out), "employees": out}
+
+
 # --------------------------------------------------------------------------- write tools
 # These change data. They are exposed only to the MCP server (Claude Desktop),
 # never to the in-app chat, and each requires confirm=true to actually commit —
@@ -248,6 +424,54 @@ async def _tool_create_lead(args: dict) -> dict:
     return {"ok": True, "created_lead": name, "lead_id": lead_id}
 
 
+async def _resolve_task(title: str) -> dict | None:
+    title = (title or "").strip()
+    if not title:
+        return None
+    return await _db.our_tasks.find_one(
+        {"is_deleted": {"$ne": True}, "title": {"$regex": title, "$options": "i"}}, {"_id": 0})
+
+
+async def _tool_update_task_status(args: dict) -> dict:
+    task = await _resolve_task(args.get("task"))
+    if not task:
+        return {"error": f"No task found matching '{args.get('task')}'"}
+    done = str(args.get("status") or "").strip().lower() in ("done", "completed", "complete", "true", "yes")
+    label = "Completed" if done else "Open"
+    if not args.get("confirm"):
+        return {"confirm_required": True,
+                "action": f"Mark task '{task.get('title')}' as {label}",
+                "note": "Call again with confirm=true to apply."}
+    await _db.our_tasks.update_one(
+        {"task_id": task.get("task_id")} if task.get("task_id") else {"title": task.get("title")},
+        {"$set": {"completed": done, "updated_at": datetime.now(timezone.utc)}})
+    return {"ok": True, "task": task.get("title"), "status": label}
+
+
+async def _tool_add_task_comment(args: dict) -> dict:
+    task = await _resolve_task(args.get("task"))
+    if not task:
+        return {"error": f"No task found matching '{args.get('task')}'"}
+    content = (args.get("content") or "").strip()
+    if not content:
+        return {"error": "content is required"}
+    if not args.get("confirm"):
+        return {"confirm_required": True,
+                "action": f"Add comment to task '{task.get('title')}': {content[:120]}",
+                "note": "Call again with confirm=true to apply."}
+    comment = {
+        "comment_id": f"cmt_{uuid.uuid4().hex[:12]}",
+        "by": args.get("_actor_id"),
+        "by_name": args.get("_actor_name") or "Claude (MCP)",
+        "content": content,
+        "at": datetime.now(timezone.utc),
+    }
+    await _db.our_tasks.update_one(
+        {"task_id": task.get("task_id")} if task.get("task_id") else {"title": task.get("title")},
+        {"$push": {"comments": comment}, "$set": {"updated_at": datetime.now(timezone.utc)}})
+    return {"ok": True, "task": task.get("title"), "comment_added": content}
+
+
 TOOLS = [
     {
         "name": "search_leads",
@@ -292,6 +516,92 @@ TOOLS = [
         "description": "Get a finance summary: number of sales/invoice records, how many are pending vs paid, and amount totals by status.",
         "input_schema": {"type": "object", "properties": {}},
         "handler": _tool_finance_summary,
+    },
+    {
+        "name": "list_tasks",
+        "description": "List operations/team tasks (Our Tasks) with assignee, status (open vs done), due date and client.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "description": "Filter: 'open' or 'done'"},
+                "assignee": {"type": "string", "description": "Filter by assignee name"},
+                "limit": {"type": "integer", "description": "Max tasks (default 20, cap 50)"},
+            },
+        },
+        "handler": _tool_list_tasks,
+    },
+    {
+        "name": "attendance_report",
+        "description": "Attendance for a given day (default today): who was present, clock-in/out times, hours. Use for 'who is in today / late / present'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"date": {"type": "string", "description": "Day as YYYY-MM-DD (default today, IST)"}},
+        },
+        "handler": _tool_attendance_report,
+    },
+    {
+        "name": "list_leave_requests",
+        "description": "List staff leave requests with type, dates, days, reason and approval status.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "description": "Filter by status e.g. 'pending', 'approved', 'rejected'"},
+                "limit": {"type": "integer"},
+            },
+        },
+        "handler": _tool_list_leave_requests,
+    },
+    {
+        "name": "list_invoices",
+        "description": "List invoices with number, client, total, paid amount, status and due date. Optionally filter by status or client.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "description": "e.g. 'paid', 'pending', 'overdue'"},
+                "client": {"type": "string", "description": "Filter by client name"},
+                "limit": {"type": "integer"},
+            },
+        },
+        "handler": _tool_list_invoices,
+    },
+    {
+        "name": "list_expenses",
+        "description": "List expense entries with title, category, amount, date and status, plus the total.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"limit": {"type": "integer"}},
+        },
+        "handler": _tool_list_expenses,
+    },
+    {
+        "name": "list_clients",
+        "description": "List clients from the client master with amount, recurring/active flags and onboarding date.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Filter by client name"},
+                "limit": {"type": "integer"},
+            },
+        },
+        "handler": _tool_list_clients,
+    },
+    {
+        "name": "bni_summary",
+        "description": "BNI overview: member count, number of give/asks, and recent weekly meeting attendance.",
+        "input_schema": {"type": "object", "properties": {}},
+        "handler": _tool_bni_summary,
+    },
+    {
+        "name": "list_employees",
+        "description": "List team members/employees with role, designation, department and joining date. Optionally filter by name/email/role.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+        },
+        "handler": _tool_list_employees,
     },
 ]
 
@@ -344,6 +654,34 @@ WRITE_TOOLS = [
             "required": ["name"],
         },
         "handler": _tool_create_lead,
+    },
+    {
+        "name": "update_task_status",
+        "description": "Mark a task (by title) as done or open. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task title or part of it"},
+                "status": {"type": "string", "description": "'done' or 'open'"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "status"],
+        },
+        "handler": _tool_update_task_status,
+    },
+    {
+        "name": "add_task_comment",
+        "description": "Add a comment to a task (by title). Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task title or part of it"},
+                "content": {"type": "string", "description": "The comment text"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "content"],
+        },
+        "handler": _tool_add_task_comment,
     },
 ]
 
