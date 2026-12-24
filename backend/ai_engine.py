@@ -10,6 +10,7 @@ directly, so answers reflect current app data.
 """
 import os
 import json
+import uuid
 from datetime import datetime, timezone, timedelta
 
 from anthropic import AsyncAnthropic
@@ -152,6 +153,101 @@ async def _tool_finance_summary(args: dict) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- write tools
+# These change data. They are exposed only to the MCP server (Claude Desktop),
+# never to the in-app chat, and each requires confirm=true to actually commit —
+# so a first call returns a preview the human approves before anything changes.
+async def _resolve_lead(name: str) -> dict | None:
+    name = (name or "").strip()
+    if not name:
+        return None
+    return await _db.leads_v2.find_one(
+        {"is_deleted": {"$ne": True}, "name": {"$regex": name, "$options": "i"}}, {"_id": 0})
+
+
+async def _resolve_stage_id(stage_name: str) -> str | None:
+    st = await _db.lead_stages.find_one(
+        {"name": {"$regex": f"^{(stage_name or '').strip()}$", "$options": "i"}}, {"_id": 0})
+    return st["stage_id"] if st else None
+
+
+async def _tool_update_lead_stage(args: dict) -> dict:
+    lead = await _resolve_lead(args.get("name"))
+    if not lead:
+        return {"error": f"No lead found matching '{args.get('name')}'"}
+    stage_name = (args.get("stage") or "").strip()
+    stage_id = await _resolve_stage_id(stage_name)
+    if not stage_id:
+        stages = [s["name"] for s in await _db.lead_stages.find({}, {"_id": 0, "name": 1}).to_list(200)]
+        return {"error": f"No stage named '{stage_name}'", "available_stages": stages}
+    stages_map = {s["stage_id"]: s["name"] for s in await _db.lead_stages.find({}, {"_id": 0}).to_list(200)}
+    current = stages_map.get(lead.get("stage_id"), "Unknown")
+    if not args.get("confirm"):
+        return {"confirm_required": True,
+                "action": f"Move lead '{lead['name']}' from '{current}' to '{stage_name}'",
+                "note": "Call again with confirm=true to apply."}
+    await _db.leads_v2.update_one(
+        {"lead_id": lead["lead_id"]},
+        {"$set": {"stage_id": stage_id, "updated_at": datetime.now(timezone.utc)}})
+    return {"ok": True, "lead": lead["name"], "from": current, "to": stage_name}
+
+
+async def _tool_add_lead_remark(args: dict) -> dict:
+    lead = await _resolve_lead(args.get("name"))
+    if not lead:
+        return {"error": f"No lead found matching '{args.get('name')}'"}
+    content = (args.get("content") or "").strip()
+    if not content:
+        return {"error": "content is required"}
+    if not args.get("confirm"):
+        return {"confirm_required": True,
+                "action": f"Add remark to '{lead['name']}': {content[:120]}",
+                "note": "Call again with confirm=true to apply."}
+    await _db.lead_remarks.insert_one({
+        "remark_id": f"rem_{uuid.uuid4().hex[:12]}",
+        "lead_id": lead["lead_id"],
+        "user_id": args.get("_actor_id"),
+        "user_name": args.get("_actor_name") or "Claude (MCP)",
+        "content": content,
+        "created_at": datetime.now(timezone.utc),
+    })
+    return {"ok": True, "lead": lead["name"], "remark_added": content}
+
+
+async def _tool_create_lead(args: dict) -> dict:
+    name = (args.get("name") or "").strip()
+    if not name:
+        return {"error": "name is required"}
+    phone = (args.get("phone") or "").strip()
+    if not args.get("confirm"):
+        return {"confirm_required": True,
+                "action": f"Create new lead '{name}'" + (f" ({phone})" if phone else ""),
+                "note": "Call again with confirm=true to apply."}
+    stage_id = None
+    if args.get("stage"):
+        stage_id = await _resolve_stage_id(args["stage"])
+    if not stage_id:  # default to the first stage by order
+        first = await _db.lead_stages.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("order", 1).to_list(1)
+        stage_id = first[0]["stage_id"] if first else None
+    lead_id = f"lead_{uuid.uuid4().hex[:12]}"
+    await _db.leads_v2.insert_one({
+        "lead_id": lead_id,
+        "name": name,
+        "phone": phone,
+        "source": (args.get("source") or "").strip(),
+        "industry": (args.get("industry") or "").strip(),
+        "location": (args.get("location") or "").strip(),
+        "service": (args.get("service") or "").strip(),
+        "stage_id": stage_id,
+        "lead_owner": args.get("_actor_id"),
+        "created_by": args.get("_actor_id"),
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
+        "is_deleted": False,
+    })
+    return {"ok": True, "created_lead": name, "lead_id": lead_id}
+
+
 TOOLS = [
     {
         "name": "search_leads",
@@ -199,8 +295,66 @@ TOOLS = [
     },
 ]
 
+# Write tools — only the MCP server (Claude Desktop) gets these. Each requires
+# confirm=true on a second call before it changes anything.
+WRITE_TOOLS = [
+    {
+        "name": "update_lead_stage",
+        "description": "Move a lead to a different pipeline stage (e.g. 'Appointment', 'Lost', 'Deal Closed'). Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Lead name or part of it"},
+                "stage": {"type": "string", "description": "Target stage name"},
+                "confirm": {"type": "boolean", "description": "Set true to actually apply the change"},
+            },
+            "required": ["name", "stage"],
+        },
+        "handler": _tool_update_lead_stage,
+    },
+    {
+        "name": "add_lead_remark",
+        "description": "Add a note/remark to a lead. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Lead name or part of it"},
+                "content": {"type": "string", "description": "The remark text"},
+                "confirm": {"type": "boolean", "description": "Set true to actually add it"},
+            },
+            "required": ["name", "content"],
+        },
+        "handler": _tool_add_lead_remark,
+    },
+    {
+        "name": "create_lead",
+        "description": "Create a new CRM lead. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Lead / contact name"},
+                "phone": {"type": "string"},
+                "source": {"type": "string"},
+                "industry": {"type": "string"},
+                "location": {"type": "string"},
+                "service": {"type": "string"},
+                "stage": {"type": "string", "description": "Starting stage (defaults to the first stage)"},
+                "confirm": {"type": "boolean", "description": "Set true to actually create it"},
+            },
+            "required": ["name"],
+        },
+        "handler": _tool_create_lead,
+    },
+]
+
+# In-app chat: read-only tools only.
 _TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for t in TOOLS]
 _TOOL_HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
+
+# MCP (Claude Desktop): read + write tools.
+ALL_TOOLS = TOOLS + WRITE_TOOLS
+MCP_TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for t in ALL_TOOLS]
+MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 
 
 # --------------------------------------------------------------------------- system prompt
