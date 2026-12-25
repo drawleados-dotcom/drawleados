@@ -13,12 +13,13 @@ import {
   Home, Building, Square, Send, Shield, Lock, Eye, EyeOff,
   CheckCircle, XCircle, AlertCircle, ChevronRight, Key, Play,
   LayoutGrid, List, X, Trophy, TrendingUp, Target, MessageSquare,
-  Coffee, CreditCard
+  Coffee, CreditCard, Plug
 } from 'lucide-react';
 import { toast } from 'sonner';
 import axios from 'axios';
 import TwoFactorSettings from '../components/TwoFactorSettings';
 import MyPayslips from '../components/hr/MyPayslips';
+import McpSettingsTab from '../components/settings/McpSettingsTab';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -46,7 +47,7 @@ export default function HRPage() {
   const [activeRequestSubTab, setActiveRequestSubTab] = useState('req-leave');
   const [tabVisibility, setTabVisibility] = useState({
     attendance: true, profile: true, requests: true, payslips: true,
-    payroll: true, reviews: true, security: true,
+    payroll: true, reviews: true, mcp: true, security: true,
   });
   
   // Theme classes
@@ -380,13 +381,14 @@ export default function HRPage() {
     { id: 'payslips', label: 'Payslips', icon: CreditCard },
     { id: 'payroll', label: 'Payroll', icon: FileText },
     { id: 'reviews', label: 'Reviews', icon: Award },
+    { id: 'mcp', label: 'MCP (AI Connect)', icon: Plug },
     { id: 'security', label: 'Security', icon: Shield },
   ].filter(t => tabVisibility[t.id] !== false);
 
   // If the currently active tab gets hidden, switch to the first visible one
   useEffect(() => {
     if (tabVisibility[activeTab] === false) {
-      const firstVisible = ['attendance','profile','requests','payslips','payroll','reviews','security'].find(id => tabVisibility[id] !== false);
+      const firstVisible = ['attendance','profile','requests','payslips','payroll','reviews','mcp','security'].find(id => tabVisibility[id] !== false);
       if (firstVisible) setActiveTab(firstVisible);
     }
   }, [tabVisibility, activeTab]);
@@ -598,8 +600,19 @@ export default function HRPage() {
           />
         )}
 
+        {activeTab === 'mcp' && (
+          <McpSettingsTab
+            bgCard={bgCard}
+            bgSecondary={bgSecondary}
+            bgInput={isDark ? 'bg-[#09090b]' : 'bg-white'}
+            textPrimary={textPrimary}
+            textSecondary={textSecondary}
+            borderColor={borderColor}
+          />
+        )}
+
         {activeTab === 'security' && (
-          <SecurityTab 
+          <SecurityTab
             bgCard={bgCard}
             bgSecondary={bgSecondary}
             textPrimary={textPrimary}
