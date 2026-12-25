@@ -1,0 +1,54 @@
+name: Drawlead OS sync
+
+# Reusable. Tells Drawlead OS that a project's production deployment succeeded.
+# It never runs on its own and deploy.yml does not use it. Repositories with the
+# Drawlead OS GitHub App installed don't need it either; it is for repositories
+# without the App, or to check the live site first.
+#
+# In the project's own workflow, after its deploy job:
+#
+#   drawlead-os:
+#     needs: deploy
+#     permissions:
+#       id-token: write
+#     uses: drawleados-dotcom/drawleados/.github/workflows/drawlead-os-sync.yml@main
+#     with:
+#       health_url: https://client-site.example/health   # optional
+#
+# No secret to copy: GitHub signs a short-lived identity for this exact run and
+# Drawlead OS checks it, then reads the real result back from GitHub.
+
+on:
+  workflow_call:
+    inputs:
+      health_url:
+        description: Live URL that must answer successfully before the event is sent
+        type: string
+        default: ""
+      endpoint:
+        type: string
+        default: https://os.drawlead.com/api/git-info/events/deployment
+
+permissions:
+  id-token: write
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check the live site
+        if: inputs.health_url != ''
+        env:
+          HEALTH_URL: ${{ inputs.health_url }}
+        run: curl -fsS -o /dev/null --max-time 10 --retry 10 --retry-delay 6 --retry-all-errors -- "$HEALTH_URL"
+
+      - name: Send the deployment event
+        continue-on-error: true   # never fails the project's own pipeline
+        env:
+          ENDPOINT: ${{ inputs.endpoint }}
+        run: |
+          token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=drawlead-os" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -fsS --max-time 20 --retry 3 -X POST -H "Authorization: Bearer $token" "$ENDPOINT"
