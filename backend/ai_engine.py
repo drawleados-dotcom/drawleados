@@ -226,7 +226,16 @@ async def _tool_attendance_report(args: dict) -> dict:
 
 
 def _ymd_time(v):
+    """A stored datetime (or ISO string) as 'YYYY-MM-DD HH:MM' IST. Mongo hands
+    back naive datetimes that are UTC."""
+    if isinstance(v, str) and len(v) >= 16:
+        try:
+            v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return v
     if isinstance(v, datetime):
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
         return v.astimezone(IST).strftime("%Y-%m-%d %H:%M")
     return str(v) if v else None
 
@@ -824,7 +833,190 @@ def _mcp_schema(t: dict) -> dict:
     return {"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"]}
 
 
-ALL_TOOLS = TOOLS + WRITE_TOOLS
+# ------------------------------------------------------------------ self-service tools
+# Every signed-in user may read THEIR OWN attendance, leave and permission
+# records (the portal's My Profile page shows the same to everyone). The user
+# comes only from the authenticated MCP token (_actor_id); there is no
+# argument to name anyone else. MCP-only: the in-app chat doesn't pass _actor.
+
+def _to_date(v):
+    """A stored date (datetime or 'YYYY-MM-DD...' string) as a date, or None."""
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, str) and len(v) >= 10:
+        try:
+            return datetime.fromisoformat(v[:10]).date()
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_range(args: dict, max_days: int = 62):
+    """(start, end) dates from start_date/end_date (YYYY-MM-DD) or month/year;
+    default: this month up to today (IST)."""
+    today = datetime.now(IST).date()
+    sd, ed = (args.get("start_date") or "").strip(), (args.get("end_date") or "").strip()
+    try:
+        if sd or ed:
+            start = datetime.fromisoformat(sd).date() if sd else today.replace(day=1)
+            end = datetime.fromisoformat(ed).date() if ed else today
+        elif args.get("month"):
+            m = int(args["month"])
+            y = int(args.get("year") or today.year)
+            start = datetime(y, m, 1).date()
+            nxt = datetime(y + (m == 12), m % 12 + 1, 1).date()
+            end = nxt - timedelta(days=1)
+        else:
+            start, end = today.replace(day=1), today
+    except (ValueError, TypeError):
+        raise ValueError("Use dates as YYYY-MM-DD (or month 1-12 with year)")
+    if end < start:
+        start, end = end, start
+    if (end - start).days > max_days:
+        raise ValueError(f"Ask for at most {max_days} days at a time")
+    return start, min(end, today)
+
+
+async def _tool_my_attendance(args: dict) -> dict:
+    uid = args.get("_actor_id")
+    if not uid:
+        return {"error": "Not signed in"}
+    try:
+        start, end = _parse_range(args)
+    except ValueError as e:
+        return {"error": str(e)}
+    if end < start:
+        return {"from": start.isoformat(), "to": end.isoformat(), "days": [], "note": "That range is in the future."}
+    d0 = datetime(start.year, start.month, start.day, tzinfo=timezone.utc)
+    d1 = datetime(end.year, end.month, end.day, tzinfo=timezone.utc) + timedelta(days=1)
+    recs = await _db.attendance.find(
+        {"user_id": uid, "$or": [{"date": {"$gte": d0, "$lt": d1}},
+                                 {"date": {"$gte": start.isoformat(), "$lt": (end + timedelta(days=1)).isoformat()}}]},
+        {"_id": 0},
+    ).to_list(200)
+    by_day = {}
+    for r in recs:
+        k = _to_date(r.get("date"))
+        if k:
+            by_day[k] = r
+    leaves = await _db.leave_requests.find(
+        {"user_id": uid, "status": "approved"}, {"_id": 0, "leave_type": 1, "start_date": 1, "end_date": 1}
+    ).to_list(300)
+    leave_days = {}
+    for lv in leaves:
+        ls, le = _to_date(lv.get("start_date")), _to_date(lv.get("end_date"))
+        if not ls:
+            continue
+        d = ls
+        while d <= (le or ls):
+            leave_days[d] = lv.get("leave_type") or "leave"
+            d += timedelta(days=1)
+
+    days, summary = [], {"present": 0, "absent": 0, "on_leave": 0, "week_off": 0, "total_hours": 0.0}
+    d = start
+    while d <= end:
+        r = by_day.get(d)
+        row = {"date": d.isoformat(), "day": d.strftime("%a")}
+        if r and (r.get("clock_in") or r.get("sessions")):
+            sessions = r.get("sessions") or []
+            ins = [s.get("clock_in") for s in sessions if s.get("clock_in")] or [r.get("clock_in")]
+            outs = [s.get("clock_out") for s in sessions if s.get("clock_out")] or [r.get("clock_out")]
+            ins = [x for x in ins if x]
+            outs = [x for x in outs if x]
+            hours = r.get("grand_total_hours") or r.get("total_hours")
+            row.update({
+                "status": "present",
+                "clock_in": min(_ymd_time(x) for x in ins) if ins else None,
+                "clock_out": max(_ymd_time(x) for x in outs) if outs else None,
+                "hours": round(float(hours), 2) if hours else None,
+                "lunch": f"{_ymd_time(r.get('lunch_start'))} - {_ymd_time(r.get('lunch_end'))}" if r.get("lunch_start") else None,
+                "work_mode": "WFH" if r.get("work_location") == "home" or r.get("work_mode") == "wfh" else "Office",
+            })
+            if r.get("approval_status") and r["approval_status"] not in ("auto", "approved"):
+                row["approval"] = r["approval_status"]
+            if r.get("late_login_reason"):
+                row["late_reason"] = r["late_login_reason"]
+            summary["present"] += 1
+            summary["total_hours"] += float(hours or 0)
+        elif d.weekday() >= 5:
+            row["status"] = "week off"
+            summary["week_off"] += 1
+        else:
+            # Working day with no clock-in = Absent, even on an approved leave.
+            row["status"] = "absent"
+            summary["absent"] += 1
+            if d in leave_days:
+                row["leave"] = f"{leave_days[d]} leave (approved)"
+                summary["on_leave"] += 1
+        days.append(row)
+        d += timedelta(days=1)
+    summary["total_hours"] = round(summary["total_hours"], 2)
+    return {"employee": args.get("_actor_name"), "from": start.isoformat(), "to": end.isoformat(),
+            "summary": summary, "days": days}
+
+
+async def _tool_my_leave_requests(args: dict) -> dict:
+    uid = args.get("_actor_id")
+    if not uid:
+        return {"error": "Not signed in"}
+    limit = min(int(args.get("limit") or 20), 50)
+    reqs = await _db.leave_requests.find({"user_id": uid}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"count": len(reqs), "leave_requests": [{
+        "type": r.get("leave_type") or r.get("type"),
+        "from": _ymd(r.get("start_date") or r.get("from_date")),
+        "to": _ymd(r.get("end_date") or r.get("to_date")),
+        "days": r.get("days"),
+        "reason": r.get("reason"),
+        "status": r.get("status") or r.get("approval_status"),
+    } for r in reqs]}
+
+
+async def _tool_my_permission_requests(args: dict) -> dict:
+    uid = args.get("_actor_id")
+    if not uid:
+        return {"error": "Not signed in"}
+    limit = min(int(args.get("limit") or 20), 50)
+    reqs = await _db.permission_requests.find({"user_id": uid}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"count": len(reqs), "permission_requests": [{
+        "date": _ymd(r.get("date")),
+        "from_time": r.get("from_time"),
+        "to_time": r.get("to_time"),
+        "hours": r.get("hours"),
+        "reason": r.get("reason"),
+        "status": r.get("status"),
+    } for r in reqs]}
+
+
+_RANGE_PROPS = {
+    "start_date": {"type": "string", "description": "First day, YYYY-MM-DD"},
+    "end_date": {"type": "string", "description": "Last day, YYYY-MM-DD (default today)"},
+    "month": {"type": "integer", "description": "Alternative to dates: month 1-12"},
+    "year": {"type": "integer", "description": "Year for month (default this year)"},
+}
+
+SELF_TOOLS = [
+    {
+        "name": "my_attendance",
+        "description": "Your own attendance, day by day: clock-in/out, hours, lunch, work mode, and absent / on leave / week off days, with a summary. Default: this month up to today. Max 62 days per call. Use for 'my attendance last week', 'my hours this month'.",
+        "input_schema": {"type": "object", "properties": dict(_RANGE_PROPS)},
+        "handler": _tool_my_attendance,
+    },
+    {
+        "name": "my_leave_requests",
+        "description": "Your own leave requests: type, dates, days, reason and status.",
+        "input_schema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Max results (default 20, cap 50)"}}},
+        "handler": _tool_my_leave_requests,
+    },
+    {
+        "name": "my_permission_requests",
+        "description": "Your own permission (short leave) requests: date, time range, hours, reason and status.",
+        "input_schema": {"type": "object", "properties": {"limit": {"type": "integer", "description": "Max results (default 20, cap 50)"}}},
+        "handler": _tool_my_permission_requests,
+    },
+]
+SELF_TOOL_NAMES = {t["name"] for t in SELF_TOOLS}
+
+ALL_TOOLS = TOOLS + WRITE_TOOLS + SELF_TOOLS
 MCP_TOOL_SCHEMAS = [_mcp_schema(t) for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 
@@ -898,6 +1090,9 @@ def user_has_module(user: dict, module: str) -> bool:
 
 
 def user_can_use_tool(user: dict, tool_name: str) -> bool:
+    if tool_name in SELF_TOOL_NAMES:
+        # Own records only — open to every active account, like My Profile.
+        return user.get("is_active", True) is not False
     module = TOOL_MODULE.get(tool_name)
     if module is None:
         return False
