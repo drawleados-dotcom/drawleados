@@ -83,6 +83,7 @@ from meta_payments_routes import meta_payments_router
 from meta_import_routes import meta_import_router
 from ad_tasks_routes import ad_tasks_router
 from dashboard_routes import dashboard_router
+from git_info_routes import git_info_router  # additive: GitHub integration, own git_* collections, off by default
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -374,6 +375,16 @@ async def startup_tasks():
 
     # Starts scheduled WhatsApp campaigns when their send time arrives.
     asyncio.create_task(campaign_scheduler_loop())
+
+    # Git Info (GitHub deployments -> completed tasks). Idle until an admin
+    # switches the module on; a problem here must never stop the app starting.
+    try:
+        from git_info_core import ensure_indexes as ensure_git_indexes
+        from git_info_sync import git_worker_loop
+        await ensure_git_indexes(db)
+        asyncio.create_task(git_worker_loop())
+    except Exception as _e:
+        logging.warning(f"[startup] Git Info worker not started: {_e}")
 
     # Boss2026 leads that came in before they were copied to Pre-sales.
     # In the background, so the health check doesn't wait on it.
@@ -3146,6 +3157,7 @@ api_router.include_router(meta_import_router)
 api_router.include_router(ad_tasks_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(db_admin_router)
+api_router.include_router(git_info_router)
 
 # Include router in main app
 app.include_router(api_router)

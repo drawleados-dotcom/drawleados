@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, User, Settings as SettingsIcon, DollarSign,
   UserCircle, Shield, MessageSquare, Megaphone, ClipboardList, ClipboardCheck,
   Globe, FolderOpen, Calendar, Briefcase, FileSpreadsheet, Search,
-  Handshake, Bot, Linkedin, Send, TrendingUp,
+  Handshake, Bot, Linkedin, Send, TrendingUp, Github,
 } from 'lucide-react';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -84,12 +84,13 @@ export default function TopNav() {
     { key: 'linkedin',      path: '/linkedin',        label: 'LinkedIn',       icon: Linkedin, group: 'marketing' },
     { key: 'settings',      path: '/settings',        label: 'Settings',        icon: SettingsIcon },
     { key: 'my_profile',    path: '/hr',              label: 'My Profile',      icon: UserCircle },
+    { key: 'git_info',      path: '/git-info',        label: 'Git Info',        icon: Github, everyone: true },
     // Clients Master View / Service and Packages moved under Finance's own
     // tab bar (next to Pipeline) — see ExpenseTab.js — so they're no longer
     // separate top-level nav items.
   ];
 
-  const visible = items.filter((it) => hasAccess(it.key));
+  const visible = items.filter((it) => it.everyone || hasAccess(it.key));
 
   // Apply per-department order from /api/menu-order
   const [deptOrder, setDeptOrder] = useState(null);
@@ -113,6 +114,7 @@ export default function TopNav() {
     let ordered = visible;
     if (deptOrder && deptOrder.length > 0) {
       const idxMap = new Map(deptOrder.map((k, i) => [k, i]));
+      if (idxMap.has('my_profile')) idxMap.set('git_info', idxMap.get('my_profile')); // stays next to My Profile
       ordered = [...visible].sort((a, b) => {
         const ai = idxMap.has(a.key) ? idxMap.get(a.key) : 999;
         const bi = idxMap.has(b.key) ? idxMap.get(b.key) : 999;

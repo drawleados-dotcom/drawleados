@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Users, Settings as SettingsIcon, Package, DollarSign,
   UserCircle, Megaphone, ClipboardList, ClipboardCheck, Globe, FolderOpen,
   Calendar, Briefcase, FileSpreadsheet, Building2, Handshake, Bot, Linkedin,
-  Send, MoreHorizontal, X,
+  Send, MoreHorizontal, X, Github,
 } from 'lucide-react';
 
 // Mirrors Sidebar.js / TopNav.js / ProtectedRoute.js.
@@ -32,6 +32,7 @@ const ALL_ITEMS = [
   { key: 'linkedin', path: '/linkedin', label: 'LinkedIn', icon: Linkedin },
   { key: 'settings', path: '/settings', label: 'Settings', icon: SettingsIcon },
   { key: 'my_profile', path: '/hr', label: 'My Profile', icon: UserCircle },
+  { key: 'git_info', path: '/git-info', label: 'Git Info', icon: Github, everyone: true },
 ];
 
 // The four quick items pinned to the bottom bar (filtered by access); the rest
@@ -71,7 +72,7 @@ export default function MobileBottomNav() {
     return false;
   }, [moduleAccess, userRole, user?.email]);
 
-  const visible = ALL_ITEMS.filter((it) => hasAccess(it.key));
+  const visible = ALL_ITEMS.filter((it) => it.everyone || hasAccess(it.key));
   const primary = PRIMARY_KEYS.map((k) => visible.find((it) => it.key === k)).filter(Boolean).slice(0, 4);
 
   const bar = isDark ? 'bg-[#0c0a09] border-[#27272a]' : 'bg-white border-gray-200';

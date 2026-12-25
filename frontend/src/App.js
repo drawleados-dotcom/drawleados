@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { Toaster } from './components/ui/sonner';
 import ProtectedRoute from './components/ProtectedRoute';
+import GitInfoPage, { GitInfoCallbackPage } from './pages/GitInfoPage';
 import { landingPathFor } from './utils/landingPath';
 import LoginPage from './pages/LoginPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
@@ -241,6 +242,23 @@ function AppRouter() {
           // No module gate — every authenticated employee gets their own profile.
           <ProtectedRoute>
             <HRPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/git-info"
+        element={
+          // No module gate — optional for every employee; the API limits what each one sees.
+          <ProtectedRoute>
+            <GitInfoPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/git-info/callback"
+        element={
+          <ProtectedRoute>
+            <GitInfoCallbackPage />
           </ProtectedRoute>
         }
       />

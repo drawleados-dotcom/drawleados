@@ -34,6 +34,7 @@ import {
   Linkedin,
   Send,
   TrendingUp,
+  Github,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -486,6 +487,19 @@ const Sidebar = () => {
         >
           <UserCircle className="h-5 w-5" strokeWidth={2} />
           {!isCollapsed && 'My Profile'}
+        </Link>
+
+        {/* 5.1 Git Info — every employee; connecting GitHub is optional. Shares
+            My Profile's position so a saved department order keeps them together. */}
+        <Link
+          to="/git-info"
+          data-testid="nav-git-info"
+          style={orderStyle('hr')}
+          className={`${navItemBase} ${isCollapsed ? 'justify-center px-2' : ''} ${location.pathname.startsWith('/git-info') ? navItemActive : navItemInactive}`}
+          title={isCollapsed ? 'Git Info' : ''}
+        >
+          <Github className="h-5 w-5" strokeWidth={2} />
+          {!isCollapsed && 'Git Info'}
         </Link>
 
         {/* Clients Master View / Service and Packages — Super Admin-only additions */}

@@ -17,7 +17,7 @@ import {
   Plus, Calendar, Clock, User, CheckCircle2, Circle,
   MoreHorizontal, Trash2, Edit2, X, AlertCircle, Briefcase, Building2,
   Play, Pause, Square, Timer, Eye, FileText, Tag, Users, Link, Filter, CalendarDays,
-  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock
+  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock, Github
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -30,6 +30,9 @@ import OperationsSummaryCards from '../components/operations/OperationsSummaryCa
 import OperationsTabsBar from '../components/operations/OperationsTabsBar';
 import CalendarTaskPanel from '../components/operations/CalendarTaskPanel';
 import AdTaskPanel from '../components/operations/AdTaskPanel';
+import GitTaskPanel from '../components/operations/GitTaskPanel';
+import useGitTasks from '../hooks/useGitTasks';
+import { filterRange, presetRange } from '../utils/taskDateFilter';
 import MetaDayReportPopup from '../components/projects/MetaDayReportPopup';
 import { buildErpPrompt } from '../utils/erpPrompt';
 import { ERP_TASK_TYPE_OPTIONS } from '../utils/erpTaskTypes';
@@ -188,7 +191,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
   
   // Advanced filters
   const [filters, setFilters] = useState({
-    dateFilter: 'today', // all, today, range - defaults to Today for both My Tasks and Assign to Team, so the list opens on what's due now
+    dateFilter: 'today', // all, today, yesterday, week, month, year, single, range - defaults to Today for both My Tasks and Assign to Team, so the list opens on what's due now
     dateFrom: '',
     dateTo: '',
     assignedTo: 'all', // all, myself, or user_id
@@ -201,7 +204,10 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     project: 'all', // all or project_id
     category: 'all', // all or category name (depends on selected department)
     priority: 'all', // all, high, medium, low
-    relation: 'all' // all, created_by_me, assigned_to_me — narrows My Tasks' created-OR-assigned union
+    relation: 'all', // all, created_by_me, assigned_to_me — narrows My Tasks' created-OR-assigned union
+    source: 'all', // all, manual, github — the last two only offered while Git Info is on
+    gitAccount: 'all', // all or a GitHub login
+    gitRepository: 'all' // all or owner/name
   });
   
   const token = localStorage.getItem('session_token');
@@ -319,6 +325,16 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     }
     setLoading(false);
   }, []);
+
+  // Completed tasks imported from GitHub. Kept apart from `tasks`, so every
+  // manual-task action below only ever sees manual tasks; the two are merged
+  // for display only (visibleTasks).
+  const gitRange = filterRange(filters);
+  const gitTasks = useGitTasks({ from: gitRange.from, to: gitRange.to, headers });
+  const visibleTasks = useMemo(
+    () => (gitTasks.items.length ? [...tasks, ...gitTasks.items] : tasks),
+    [tasks, gitTasks.items]
+  );
 
   // Load users for assignment
   const loadUsers = useCallback(async () => {
@@ -1690,7 +1706,18 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
       const taskDate = task.due_date || task.created_at?.split('T')[0];
       if (filters.dateFrom && taskDate < filters.dateFrom) return false;
       if (filters.dateTo && taskDate > filters.dateTo) return false;
+    } else if (presetRange(filters.dateFilter)) {
+      const { from, to } = presetRange(filters.dateFilter);
+      const taskDate = task.due_date || task.created_at?.split('T')[0];
+      const inRange = taskDate >= from && taskDate <= to;
+      if (!inRange && !(filters.dateFilter === 'yesterday' && taskOccursOnDate(task, from))) return false;
     }
+
+    // Task source (Manual / GitHub), and which GitHub account / repository
+    const isGit = task.source === 'github';
+    if (filters.source !== 'all' && (filters.source === 'github') !== isGit) return false;
+    if (filters.gitAccount !== 'all' && task.git?.account_login !== filters.gitAccount) return false;
+    if (filters.gitRepository !== 'all' && task.git?.repository !== filters.gitRepository) return false;
 
     // Assigned To filter
     if (filters.assignedTo === 'myself' && task.assigned_to !== user?.user_id) return false;
@@ -1749,19 +1776,19 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     return true;
   }, [mainTab, filter, filters, user, myDesignation, isHiddenProjectTaskForAssignee, statusFilterBypassIds, myDeptAccessErpUserIds]);
 
-  const filteredTasks = tasks.filter(t => taskPasses(t));
+  const filteredTasks = visibleTasks.filter(t => taskPasses(t));
 
   // Cross-tab counts — keep "My Tasks" and "Assign to Team" badges in sync
   // with the active filter bar (date / project / department / status / etc).
   // Without this the badges showed all-time totals and never moved when the
   // user changed the date or any filter chip.
   const myTabCount = useMemo(
-    () => tasks.filter(t => taskPasses(t, 'assigned_to_me')).length,
-    [tasks, taskPasses]
+    () => visibleTasks.filter(t => taskPasses(t, 'assigned_to_me')).length,
+    [visibleTasks, taskPasses]
   );
   const teamTabCount = useMemo(
-    () => tasks.filter(t => taskPasses(t, 'assign_to_team')).length,
-    [tasks, taskPasses]
+    () => visibleTasks.filter(t => taskPasses(t, 'assign_to_team')).length,
+    [visibleTasks, taskPasses]
   );
 
   // Collapse duplicate Meeting/Team-Meeting/Client-Meeting tasks (one row per
@@ -1886,7 +1913,10 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
       project: 'all',
       category: 'all',
       priority: 'all',
-      relation: 'all'
+      relation: 'all',
+      source: 'all',
+      gitAccount: 'all',
+      gitRepository: 'all'
     });
   };
 
@@ -1945,6 +1975,8 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
         if (filters.dateTo && d > filters.dateTo) return false;
         return true;
       }
+      const preset = presetRange(filters.dateFilter);
+      if (preset) return d >= preset.from && d <= preset.to;
       return true; // all time
     };
 
@@ -1975,7 +2007,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     ? `Work on ${filters.singleDate}`
     : filters.dateFilter === 'today'
       ? 'Work Today'
-      : filters.dateFilter === 'range'
+      : filters.dateFilter === 'range' || presetRange(filters.dateFilter)
         ? 'Work in Range'
         : 'Total Work Time';
 
@@ -2141,6 +2173,10 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
               <SelectContent className={bgCard}>
                 <SelectItem value="all">All Time</SelectItem>
                 <SelectItem value="today">Today</SelectItem>
+                <SelectItem value="yesterday">Yesterday</SelectItem>
+                <SelectItem value="week">This Week</SelectItem>
+                <SelectItem value="month">This Month</SelectItem>
+                <SelectItem value="year">This Year</SelectItem>
                 <SelectItem value="single">Single Date</SelectItem>
                 <SelectItem value="range">Date Range</SelectItem>
               </SelectContent>
@@ -2345,6 +2381,35 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                 <SelectItem value="assigned_to_me">Assigned to you</SelectItem>
               </SelectContent>
             </Select>
+
+            {/* Task source — only while Git Info is on, so the bar is unchanged otherwise */}
+            {gitTasks.enabled && (
+              <Select value={filters.source} onValueChange={(v) => setFilters({...filters, source: v, ...(v === 'github' ? {} : { gitAccount: 'all', gitRepository: 'all' })})}>
+                <SelectTrigger className={`h-9 w-[140px] ${bgSecondary} border ${borderColor}`} data-testid="filter-source">
+                  <Github className="h-3.5 w-3.5 mr-1 opacity-60" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className={bgCard}>
+                  <SelectItem value="all">All Sources</SelectItem>
+                  <SelectItem value="manual">Manual</SelectItem>
+                  <SelectItem value="github">GitHub</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
+            {gitTasks.enabled && filters.source === 'github' && [
+              { key: 'gitAccount', all: 'All Accounts', options: gitTasks.accounts, prefix: '@' },
+              { key: 'gitRepository', all: 'All Repositories', options: gitTasks.repositories, prefix: '' },
+            ].map(f => (
+              <Select key={f.key} value={filters[f.key]} onValueChange={(v) => setFilters({...filters, [f.key]: v})}>
+                <SelectTrigger className={`h-9 w-[160px] ${bgSecondary} border ${borderColor}`} data-testid={`filter-${f.key}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className={bgCard}>
+                  <SelectItem value="all">{f.all}</SelectItem>
+                  {f.options.map(o => <SelectItem key={o} value={o}>{f.prefix}{o}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            ))}
 
             <Button variant="ghost" size="sm" onClick={resetFilters} className="text-xs" data-testid="reset-filters">
               Reset
@@ -2827,6 +2892,11 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                         )}
                         <div className={`text-xs ${textSecondary} mt-1 flex flex-wrap gap-1`}>
                           <Badge className="text-xs" variant="outline">{task.type || 'General'}</Badge>
+                          {task.source === 'github' && (
+                            <Badge className="text-xs bg-[#71717a]/20 text-[#71717a]" title={task.git?.repository} data-testid={`git-task-badge-${task.task_id}`}>
+                              <Github className="h-3 w-3 mr-1" />GitHub
+                            </Badge>
+                          )}
                           {task.sub_department_name && (() => {
                             const c = subDeptColor(task.sub_department_id || task.sub_department_name);
                             return (
@@ -3030,7 +3100,9 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                         })()}
                       </td>
                       <td className="px-2 py-3 whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        {getTimeTrackingButton(task, mainTab === 'assign_to_team')}
+                        {task.source === 'github'
+                          ? <span className={textSecondary}>—</span>
+                          : getTimeTrackingButton(task, mainTab === 'assign_to_team')}
                       </td>
                       <td className="px-2 py-3" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1 flex-nowrap">
@@ -3043,7 +3115,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                             <Eye className="h-4 w-4" />
                           </Button>
                           {/* Super-Admin-only Timeline icon — opens the audit log popup */}
-                          {(user?.role || '').toLowerCase() === 'super_admin' && (
+                          {(user?.role || '').toLowerCase() === 'super_admin' && task.source !== 'github' && (
                             <Button
                               variant="ghost"
                               size="sm"
@@ -3056,6 +3128,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                             </Button>
                           )}
                           {(() => {
+                            if (task.source === 'github') return null; // imported records are read-only
                             const isSuperAdmin = (user?.role || '').toLowerCase() === 'super_admin';
                             const isCreator = task.created_by === user?.user_id;
                             const isAssignee = task.assigned_to === user?.user_id;
@@ -3173,7 +3246,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                                 : 'Rejected'}
                             </Badge>
                           )}
-                          {REPORT_ENABLED_DEPARTMENTS.includes(task.department) && isReportCategory(task.category) && task.assigned_to === user?.user_id && (
+                          {task.source !== 'github' && REPORT_ENABLED_DEPARTMENTS.includes(task.department) && isReportCategory(task.category) && task.assigned_to === user?.user_id && (
                             <Button
                               size="sm"
                               className="bg-[#8b5cf6] hover:bg-[#7c3aed] text-white h-8 px-3"
@@ -4147,6 +4220,9 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                     borderColor={borderColor}
                   />
                 )}
+                {viewingTask.source === 'github' && (
+                  <GitTaskPanel task={viewingTask} textPrimary={textPrimary} textSecondary={textSecondary} bgSecondary={bgSecondary} />
+                )}
                 {/* Description */}
                 <div>
                   <h4 className={`text-sm font-medium ${textSecondary} mb-2 flex items-center gap-2`}>
@@ -4311,7 +4387,8 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                   </div>
                 )}
 
-                {/* Time Tracking Section */}
+                {/* Time Tracking Section — a deployment says nothing about hours, so not for imported tasks */}
+                {viewingTask.source !== 'github' && (
                 <div>
                   <h4 className={`text-sm font-medium ${textSecondary} mb-2 flex items-center gap-2`}>
                     <Timer className="h-4 w-4" /> Time Tracking
@@ -4376,6 +4453,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                     )}
                   </div>
                 </div>
+                )}
 
                 {/* Action Buttons */}
                 <div className="flex gap-3 pt-4 border-t">
@@ -4386,7 +4464,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                   >
                     Close
                   </Button>
-                  {!viewingTask.ad_field && (
+                  {!viewingTask.ad_field && viewingTask.source !== 'github' && (
                     <Button 
                       onClick={() => { setShowTaskDetailModal(false); openEditModal(viewingTask); }} 
                       className="flex-1 bg-[#6366f1] hover:bg-[#4f46e5]"
