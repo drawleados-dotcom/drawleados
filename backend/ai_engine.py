@@ -703,11 +703,14 @@ MCP_TOOL_SCHEMAS = [_mcp_schema(t) for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 
 # ------------------------------------------------------------------ per-user access
-# Each MCP tool belongs to an access "area". A connecting user only sees the tools
-# their portal role / module_access allow (access.py predicates). Admins get all.
-import access  # centralised RBAC predicates (role + module_access)
-
-TOOL_AREA = {
+# A connecting user may ONLY use the tools whose portal module they can open — the
+# exact rule the frontend's ProtectedRoute/userHasModule applies, ported here so
+# MCP access can never exceed portal access.
+#
+# Each tool maps to the SAME module name the app's <ProtectedRoute module="…">
+# uses (see frontend App.js), so e.g. BNI needs the "bni" module and Clients the
+# "client_master" module — having "leads" does NOT grant either.
+TOOL_MODULE = {
     # leads / sales
     "search_leads": "leads", "get_lead": "leads", "leads_pipeline_stats": "leads",
     "create_lead": "leads", "update_lead_stage": "leads", "add_lead_remark": "leads",
@@ -716,29 +719,62 @@ TOOL_AREA = {
     "update_task_status": "operations", "add_task_comment": "operations",
     # finance
     "finance_summary": "finance", "list_invoices": "finance", "list_expenses": "finance",
-    # hr
-    "attendance_report": "hr", "list_leave_requests": "hr", "list_employees": "hr",
-    # client-facing (leads OR operations may see)
-    "list_clients": "clients", "bni_summary": "clients",
+    # hr (managing others' attendance/leave/employees = the hr_admin module)
+    "attendance_report": "hr_admin", "list_leave_requests": "hr_admin",
+    "list_employees": "hr_admin",
+    # clients / BNI — each its own module, NOT covered by leads/operations
+    "list_clients": "client_master",
+    "bni_summary": "bni",
 }
 
-_AREA_PREDICATE = {
-    "leads": access.has_leads_access,
-    "operations": access.has_operations_access,
-    "finance": access.has_finance_access,
-    "hr": access.has_hr_access,
-    "clients": lambda u: access.has_leads_access(u) or access.has_operations_access(u),
+# Same aliases the frontend uses (ProtectedRoute.MODULE_ALIASES).
+_MODULE_ALIASES = {
+    "operations": ["operations", "our_tasks"],
+    "our_tasks": ["our_tasks", "operations"],
+    "hr_admin": ["hr_admin", "hr_manager"],
 }
+
+# Modules the frontend makes super_admin-only regardless of a curated list.
+_SUPER_ADMIN_ONLY_MODULES = {"client_master", "service_packages", "bni", "bni_outreach", "linkedin"}
+
+
+def _role(user: dict) -> str:
+    return str(user.get("role") or "").lower()
+
+
+def user_has_module(user: dict, module: str) -> bool:
+    """Faithful port of the frontend's userHasModule: a non-empty module_access
+    restricts the user to exactly those modules (for EVERY role); an empty list
+    lets admins see everything and others nothing. Special super_admin-only
+    modules are granted to super_admin up-front."""
+    role = _role(user)
+    is_admin = role in ("super_admin", "admin")
+
+    module_access = user.get("module_access") or []
+    # A non-empty module_access restricts EVERYONE (super_admin included) to
+    # exactly those modules — the designation self-restriction rule. This takes
+    # priority even over the super_admin-only modules, so a restricted account
+    # cannot reach data its designation does not list.
+    if isinstance(module_access, list) and len(module_access) > 0:
+        allowed = {str(m).lower() for m in module_access}
+        aliases = _MODULE_ALIASES.get(module, [module])
+        return any(a.lower() in allowed for a in aliases)
+
+    # No module_access set: super_admin-only additions open to super_admin.
+    if module in _SUPER_ADMIN_ONLY_MODULES and role == "super_admin":
+        return True
+
+    # No designation/module_access set → admins see everything, others nothing.
+    if role == "super_admin" or is_admin:
+        return True
+    return False
 
 
 def user_can_use_tool(user: dict, tool_name: str) -> bool:
-    if access.is_admin(user):
-        return True
-    area = TOOL_AREA.get(tool_name)
-    if area is None:
+    module = TOOL_MODULE.get(tool_name)
+    if module is None:
         return False
-    pred = _AREA_PREDICATE.get(area)
-    return bool(pred and pred(user))
+    return user_has_module(user, module)
 
 
 def tools_for_user(user: dict):
