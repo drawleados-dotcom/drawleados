@@ -17,7 +17,7 @@ import {
   Plus, Calendar, Clock, User, CheckCircle2, Circle,
   MoreHorizontal, Trash2, Edit2, X, AlertCircle, Briefcase, Building2,
   Play, Pause, Square, Timer, Eye, FileText, Tag, Users, Link, Filter, CalendarDays,
-  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock, Github
+  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock, Sparkles, Github
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -205,7 +205,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     category: 'all', // all or category name (depends on selected department)
     priority: 'all', // all, high, medium, low
     relation: 'all', // all, created_by_me, assigned_to_me — narrows My Tasks' created-OR-assigned union
-    source: 'all', // all, manual, github — the last two only offered while Git Info is on
+    source: 'all', // all, manual (created in the OS UI), mcp (created via Claude/ChatGPT connector), github (Git Info)
     gitAccount: 'all', // all or a GitHub login
     gitRepository: 'all' // all or owner/name
   });
@@ -1713,9 +1713,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
       if (!inRange && !(filters.dateFilter === 'yesterday' && taskOccursOnDate(task, from))) return false;
     }
 
-    // Task source (Manual / GitHub), and which GitHub account / repository
-    const isGit = task.source === 'github';
-    if (filters.source !== 'all' && (filters.source === 'github') !== isGit) return false;
+    // Which GitHub account / repository (Git Info)
     if (filters.gitAccount !== 'all' && task.git?.account_login !== filters.gitAccount) return false;
     if (filters.gitRepository !== 'all' && task.git?.repository !== filters.gitRepository) return false;
 
@@ -1772,6 +1770,13 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
 
     // Priority filter
     if (filters.priority !== 'all' && (task.priority || 'medium') !== filters.priority) return false;
+
+    // Source filter — manual (OS UI) vs Claude/MCP connector. Tasks created
+    // before this feature have no `source` field; treat them as manual.
+    if (filters.source !== 'all') {
+      const src = ['mcp', 'github'].includes(task.source) ? task.source : 'manual';
+      if (src !== filters.source) return false;
+    }
 
     return true;
   }, [mainTab, filter, filters, user, myDesignation, isHiddenProjectTaskForAssignee, statusFilterBypassIds, myDeptAccessErpUserIds]);
@@ -2369,6 +2374,20 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
               </SelectContent>
             </Select>
 
+            {/* Source — manual (created in the OS) vs Claude/MCP connector */}
+            <Select value={filters.source} onValueChange={(v) => setFilters({...filters, source: v, gitAccount: 'all', gitRepository: 'all'})}>
+              <SelectTrigger className={`h-9 w-[150px] ${bgSecondary} border ${borderColor}`} data-testid="filter-source">
+                <Sparkles className="h-3.5 w-3.5 mr-1 opacity-60" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={bgCard}>
+                <SelectItem value="all">All Sources</SelectItem>
+                <SelectItem value="manual">✍️ Manual</SelectItem>
+                <SelectItem value="mcp">✨ Claude</SelectItem>
+                {gitTasks.enabled && <SelectItem value="github">GitHub</SelectItem>}
+              </SelectContent>
+            </Select>
+
             {/* Relation — narrows My Tasks' "assigned to me OR created by me" union down to one side */}
             <Select value={filters.relation} onValueChange={(v) => setFilters({...filters, relation: v})}>
               <SelectTrigger className={`h-9 w-[160px] ${bgSecondary} border ${borderColor}`} data-testid="filter-relation">
@@ -2382,20 +2401,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
               </SelectContent>
             </Select>
 
-            {/* Task source — only while Git Info is on, so the bar is unchanged otherwise */}
-            {gitTasks.enabled && (
-              <Select value={filters.source} onValueChange={(v) => setFilters({...filters, source: v, ...(v === 'github' ? {} : { gitAccount: 'all', gitRepository: 'all' })})}>
-                <SelectTrigger className={`h-9 w-[140px] ${bgSecondary} border ${borderColor}`} data-testid="filter-source">
-                  <Github className="h-3.5 w-3.5 mr-1 opacity-60" />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className={bgCard}>
-                  <SelectItem value="all">All Sources</SelectItem>
-                  <SelectItem value="manual">Manual</SelectItem>
-                  <SelectItem value="github">GitHub</SelectItem>
-                </SelectContent>
-              </Select>
-            )}
+            {/* GitHub account / repository — only while Git Info is on */}
             {gitTasks.enabled && filters.source === 'github' && [
               { key: 'gitAccount', all: 'All Accounts', options: gitTasks.accounts, prefix: '@' },
               { key: 'gitRepository', all: 'All Repositories', options: gitTasks.repositories, prefix: '' },
@@ -2895,6 +2901,15 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                           {task.source === 'github' && (
                             <Badge className="text-xs bg-[#71717a]/20 text-[#71717a]" title={task.git?.repository} data-testid={`git-task-badge-${task.task_id}`}>
                               <Github className="h-3 w-3 mr-1" />GitHub
+                            </Badge>
+                          )}
+                          {task.source === 'mcp' && (
+                            <Badge
+                              className="text-xs bg-[#8b5cf6]/20 text-[#8b5cf6] border border-[#8b5cf6]/40 font-medium"
+                              data-testid={`mcp-task-badge-${task.task_id}`}
+                              title="Created via Claude (MCP connector)"
+                            >
+                              <Sparkles className="h-3 w-3 mr-1" />{task.source_label || 'Claude'}
                             </Badge>
                           )}
                           {task.sub_department_name && (() => {

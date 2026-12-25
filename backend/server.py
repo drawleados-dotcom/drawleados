@@ -30,6 +30,8 @@ from hr_routes import hr_router, init_hr_db
 from notion_routes import notion_router, init_notion_db
 from chat_routes import chat_router, init_chat_db
 from ai_routes import ai_router, init_ai_db
+from mcp_server import mcp_router, init_mcp
+from mcp_oauth import init_mcp_oauth, register_oauth_routes
 from sop_routes import sop_router, init_sop_db
 from website_projects_routes import website_projects_router, init_website_projects_db
 from expense_routes import expense_router, set_expense_db
@@ -39,6 +41,7 @@ from leads_v2_routes import leads_v2_router, init_leads_v2_db, backfill_boss2026
 from quotation_routes import quotation_router, init_quotation_db
 from documentation_routes import documentation_router, init_documentation_db
 from designation_routes import designation_router
+from internal_request import InternalRequest
 from bde_routes import bde_router
 from our_tasks_routes import our_tasks_router
 from google_calendar_routes import calendar_router, init_calendar_db
@@ -107,6 +110,8 @@ init_hr_db(db)
 init_notion_db(db)
 init_chat_db(db)
 init_ai_db(db)
+init_mcp(db)
+init_mcp_oauth(db)
 init_automation_db(db)
 init_recruitment_db(db)
 init_sales_kit_db(db)
@@ -678,8 +683,39 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
+async def _load_active_user(user_id: str) -> User:
+    # Get user
+    user_doc = await db.users.find_one(
+        {"user_id": user_id},
+        {"_id": 0}
+    )
+    
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    # Deactivated/relieved employees lose access immediately, even on a
+    # session created before they were deactivated — both fields are
+    # checked since some employees were relieved before is_active was
+    # synced to status (see /auth/login and /users/basic).
+    if user_doc.get("is_active") is False or user_doc.get("status") == "inactive":
+        raise HTTPException(status_code=401, detail="Your account has been deactivated. Please contact HR/Admin.")
+
+    # Convert datetime strings to datetime objects if present
+    if user_doc.get('created_at'):
+        if isinstance(user_doc['created_at'], str):
+            user_doc['created_at'] = datetime.fromisoformat(user_doc['created_at'])
+    else:
+        user_doc['created_at'] = datetime.now(timezone.utc)
+    
+    return User(**user_doc)
+
 async def get_current_user(request: Request) -> User:
     # REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+    # MCP tools call endpoint functions in-process for a user the MCP layer has
+    # already authenticated (see internal_request.py). Not reachable over HTTP.
+    if type(request) is InternalRequest:
+        return await _load_active_user(request.user_id)
+
     session_token = None
     
     # Check cookie first
@@ -713,30 +749,7 @@ async def get_current_user(request: Request) -> User:
     if expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=401, detail="Session expired")
     
-    # Get user
-    user_doc = await db.users.find_one(
-        {"user_id": session_doc["user_id"]},
-        {"_id": 0}
-    )
-    
-    if not user_doc:
-        raise HTTPException(status_code=401, detail="User not found")
-
-    # Deactivated/relieved employees lose access immediately, even on a
-    # session created before they were deactivated — both fields are
-    # checked since some employees were relieved before is_active was
-    # synced to status (see /auth/login and /users/basic).
-    if user_doc.get("is_active") is False or user_doc.get("status") == "inactive":
-        raise HTTPException(status_code=401, detail="Your account has been deactivated. Please contact HR/Admin.")
-
-    # Convert datetime strings to datetime objects if present
-    if user_doc.get('created_at'):
-        if isinstance(user_doc['created_at'], str):
-            user_doc['created_at'] = datetime.fromisoformat(user_doc['created_at'])
-    else:
-        user_doc['created_at'] = datetime.now(timezone.utc)
-    
-    return User(**user_doc)
+    return await _load_active_user(session_doc["user_id"])
 
 # ============== AUTH ROUTES ==============
 
@@ -3104,6 +3117,10 @@ api_router.include_router(push_router)
 api_router.include_router(notion_router)
 api_router.include_router(chat_router)
 api_router.include_router(ai_router)
+api_router.include_router(mcp_router)
+# OAuth 2.1 for MCP (ChatGPT): well-known discovery on the app root + flow routes
+# on api_router. Must run before app.include_router(api_router) below.
+register_oauth_routes(app, api_router)
 api_router.include_router(sop_router)
 api_router.include_router(website_projects_router)
 api_router.include_router(expense_router)

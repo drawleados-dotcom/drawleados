@@ -12,8 +12,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Label } from '../components/ui/label';
 import { Checkbox } from '../components/ui/checkbox';
 import { 
-  Users, Shield, Building2, Plus, Search, Edit, Trash2, 
-  Layers, Tag, Layout as LayoutIcon, Database, Plug, Menu as MenuIcon, Clock as ClockIcon
+  Users, Shield, Building2, Plus, Search, Edit, Trash2,
+  Layers, Tag, Layout as LayoutIcon, Database, Plug, Menu as MenuIcon, Clock as ClockIcon,
+  Bot
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
@@ -22,6 +23,7 @@ import WorkspacesTab from '../components/settings/WorkspacesTab';
 import StatusManagementTab from '../components/settings/StatusManagementTab';
 import DatabaseToolsTab from '../components/hr/DatabaseToolsTab';
 import IntegrationsTab from '../components/settings/IntegrationsTab';
+import McpSettingsTab from '../components/settings/McpSettingsTab';
 import MenuSettingsTab from '../components/settings/MenuSettingsTab';
 import LoginSettingTab from '../components/settings/LoginSettingTab';
 
@@ -29,6 +31,7 @@ const SettingsPage = () => {
   const { isDark } = useTheme();
   const { user } = useAuth();
   const isSuperAdmin = (user?.role || '').toLowerCase() === 'super_admin';
+  const isAdmin = ['super_admin', 'admin'].includes((user?.role || '').toLowerCase());
   const [users, setUsers] = useState([]);
   const [services, setServices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -288,6 +291,16 @@ const SettingsPage = () => {
                 Integrations
               </TabsTrigger>
             )}
+            {isAdmin && (
+              <TabsTrigger
+                value="mcp"
+                data-testid="settings-mcp-tab"
+                className="data-[state=active]:bg-[#6366f1] data-[state=active]:text-white"
+              >
+                <Bot className="h-4 w-4 mr-2" />
+                MCP
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* Company Tab Content */}
@@ -340,6 +353,20 @@ const SettingsPage = () => {
           {isSuperAdmin && (
             <TabsContent value="integrations" className="mt-6">
               <IntegrationsTab
+                bgCard={bgCard}
+                bgSecondary={bgSecondary}
+                bgInput={bgInput}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                borderColor={borderColor}
+              />
+            </TabsContent>
+          )}
+
+          {/* MCP Tab Content (super_admin / admin) — connect Claude Desktop */}
+          {isAdmin && (
+            <TabsContent value="mcp" className="mt-6">
+              <McpSettingsTab
                 bgCard={bgCard}
                 bgSecondary={bgSecondary}
                 bgInput={bgInput}

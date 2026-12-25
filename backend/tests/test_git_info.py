@@ -31,7 +31,7 @@ DB_NAME = f"git_info_test_{uuid.uuid4().hex[:8]}"
 os.environ.update(
     MONGO_URL=MONGO, DB_NAME=DB_NAME, GITHUB_APP_CLIENT_ID="cid", GITHUB_APP_CLIENT_SECRET="csecret",
     GITHUB_APP_SLUG="drawlead-os", GITHUB_WEBHOOK_SECRET="whsecret", GIT_TOKEN_ENC_KEY=Fernet.generate_key().decode(),
-    GIT_PUBLIC_URL="https://os.example.test", EMERGENT_LLM_KEY="")
+    GIT_PUBLIC_URL="https://os.example.test", ANTHROPIC_API_KEY="")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import git_info_ai as ai  # noqa: E402
@@ -790,12 +790,12 @@ def test_signed_pipeline_event(shop):
 def test_ai_groups_commits_and_never_sees_secrets(shop, monkeypatch):
     prompts = []
 
-    def fake(prompt):
+    async def fake(prompt):
         prompts.append(prompt)
         n = len(json.loads(prompt)["commits"])
         return "```json\n" + json.dumps({"tasks": [{"title": "Coupon checkout", "description": "Adds coupons.", "commits": list(range(1, n + 1))}]}) + "\n```"
     monkeypatch.setattr(ai, "_ask", fake)
-    monkeypatch.setenv("EMERGENT_LLM_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     run(db.git_settings.update_one({}, {"$set": {"ai_enabled": True}}))
     r = gh.repo(40, "acme/ai", ["asha-gh"])
     leak = "password=hunter22 ghp_abcdefghijklmnopqrstuvwx someone@corp.com mongodb://u:pw123@h/db"
@@ -815,12 +815,12 @@ def test_ai_groups_commits_and_never_sees_secrets(shop, monkeypatch):
 
 @pytest.mark.parametrize("answer", ["not json", '{"tasks":[]}', '{"tasks":[{"title":"X","commits":[99]}]}', RuntimeError("down")])
 def test_bad_ai_answer_falls_back(answer, monkeypatch):
-    def fake(_):
+    async def fake(_):
         if isinstance(answer, Exception):
             raise answer
         return answer
     monkeypatch.setattr(ai, "_ask", fake)
-    monkeypatch.setenv("EMERGENT_LLM_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     cs = [{"sha": str(i), "message": m, "files": [{"filename": f}]} for i, (m, f) in enumerate(
         [("HR Admin: a", "x/a.js"), ("HR Admin: b", "x/b.js"), ("fix: token=abcdef123", "y/c.js")])]
     out = run(ai.summarise("P", cs, {}, {"ai_enabled": True}))
@@ -828,9 +828,31 @@ def test_bad_ai_answer_falls_back(answer, monkeypatch):
     assert len(out) == 2 and "abcdef123" not in json.dumps([[t["title"], t["description"]] for t in out])
 
 
+def test_ai_request_uses_the_assistants_key_and_model(monkeypatch):
+    import httpx
+    from anthropic import AsyncAnthropic
+    seen = []
+
+    def answer(req):
+        seen.append((req.headers["x-api-key"], json.loads(req.content)))
+        return httpx.Response(200, json={
+            "id": "m", "type": "message", "role": "assistant", "model": "x", "stop_reason": "end_turn", "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+            "content": [{"type": "text", "text": '{"tasks":[{"title":"Coupons","description":"Adds coupons.","commits":[1]}]}'}]})
+    monkeypatch.setattr(ai.ai_engine, "AsyncAnthropic", lambda **k: AsyncAnthropic(
+        **k, http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer))))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    out = run(ai.summarise("P", [{"sha": "1", "message": "m", "files": []}], {}, {"ai_enabled": True}))
+    assert out[0]["title"] == "Coupons" and out[0]["by"] == "ai"
+    assert seen[0][0] == "k" and seen[0][1]["model"] == ai.ai_engine.DEFAULT_MODEL
+
+
 def test_slow_ai_does_not_block_the_app(monkeypatch):
-    monkeypatch.setattr(ai, "_ask", lambda p: time.sleep(1) or "x")
-    monkeypatch.setenv("EMERGENT_LLM_KEY", "k")
+    async def slow(_):
+        await asyncio.sleep(1)
+        return "x"
+    monkeypatch.setattr(ai, "_ask", slow)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
 
     async def both():
         job = asyncio.create_task(ai.summarise("P", [{"sha": "1", "message": "m", "files": []}], {}, {"ai_enabled": True}))

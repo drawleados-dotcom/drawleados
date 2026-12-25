@@ -11,10 +11,10 @@ badly, the same commits are summarised from their own messages.
 import asyncio
 import json
 import logging
-import os
 import re
 from collections import OrderedDict
 
+import ai_engine
 from git_info_core import NOISE_FILE_RE, SENSITIVE_FILE_RE, redact
 
 logger = logging.getLogger("git_info")
@@ -72,14 +72,16 @@ def _payload(project: str, commits: list, prs: dict, include_diffs: bool) -> str
     return json.dumps({"project": project, "commits": rows}, ensure_ascii=False)
 
 
-def _ask(prompt: str) -> str:
-    """Runs in its own thread: LlmChat's completion call blocks, and on the
-    event loop it would freeze the whole API while a scan runs."""
-    from emergentintegrations.llm.chat import LlmChat, UserMessage
-    chat = LlmChat(
-        api_key=os.environ["EMERGENT_LLM_KEY"], session_id="git_info", system_message=SYSTEM,
-    ).with_model("anthropic", "claude-sonnet-4-5-20250929").with_params(timeout=AI_TIMEOUT - 10)
-    return asyncio.run(chat.send_message(UserMessage(text=prompt)))
+async def _ask(prompt: str) -> str:
+    """Same Anthropic key and model as the AI assistant (AI settings / env)."""
+    async with ai_engine.AsyncAnthropic(
+        api_key=await ai_engine.resolve_api_key(), timeout=AI_TIMEOUT - 10, max_retries=1,
+    ) as client:
+        resp = await client.messages.create(
+            model=await ai_engine.resolve_model(), max_tokens=8000, system=SYSTEM,
+            messages=[{"role": "user", "content": prompt}],
+        )
+    return "".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
 
 
 def _parse(raw: str, count: int) -> list:
@@ -131,7 +133,7 @@ def fallback(commits: list) -> list:
 
 async def summarise(project: str, commits: list, prs: dict, settings: dict, beat=None) -> list:
     """[{title, description, commits: [commit], by}] covering every commit once."""
-    use_ai = settings.get("ai_enabled") and os.environ.get("EMERGENT_LLM_KEY")
+    use_ai = settings.get("ai_enabled") and await ai_engine.resolve_api_key()
     out = []
     for start in range(0, len(commits), CHUNK):
         chunk = commits[start:start + CHUNK]
@@ -141,7 +143,7 @@ async def summarise(project: str, commits: list, prs: dict, settings: dict, beat
                 await beat()
             try:
                 prompt = _payload(project, chunk, prs, bool(settings.get("ai_include_diffs")))
-                raw = await asyncio.wait_for(asyncio.to_thread(_ask, prompt), AI_TIMEOUT)
+                raw = await asyncio.wait_for(_ask(prompt), AI_TIMEOUT)
                 groups, left = _parse(raw, len(chunk))
                 by = "ai"
             except Exception as e:  # never lose work because a summary failed

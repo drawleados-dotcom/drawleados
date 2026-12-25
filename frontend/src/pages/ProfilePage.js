@@ -8,13 +8,14 @@ import { Input } from '../components/ui/input';
 import { Label } from '../components/ui/label';
 import { Badge } from '../components/ui/badge';
 import { 
-  User, Mail, Phone, Building, Calendar, Clock, Shield, 
-  Key, Eye, EyeOff, CheckCircle, AlertCircle, Lock, Send, CreditCard
+  User, Mail, Phone, Building, Calendar, Clock, Shield,
+  Key, Eye, EyeOff, CheckCircle, AlertCircle, Lock, Send, CreditCard, Plug
 } from 'lucide-react';
 import { toast } from 'sonner';
 import axios from 'axios';
 import TwoFactorSettings from '../components/TwoFactorSettings';
 import MyPayslips from '../components/hr/MyPayslips';
+import McpSettingsTab from '../components/settings/McpSettingsTab';
 
 const API = process.env.REACT_APP_BACKEND_URL;
 
@@ -147,6 +148,7 @@ export default function ProfilePage() {
     { id: 'details', label: 'My Details', icon: User },
     { id: 'attendance', label: 'Attendance Summary', icon: Clock },
     { id: 'payslips', label: 'Payslips', icon: CreditCard },
+    { id: 'mcp', label: 'MCP (AI Connect)', icon: Plug },
     { id: 'security', label: 'Security', icon: Shield },
   ];
 
@@ -318,6 +320,17 @@ export default function ProfilePage() {
 
         {activeTab === 'payslips' && (
           <MyPayslips user={user || {}} profile={profile} bgCard={bgCard} textPrimary={textPrimary} textSecondary={textSecondary} borderColor={borderColor} />
+        )}
+
+        {activeTab === 'mcp' && (
+          <McpSettingsTab
+            bgCard={bgCard}
+            bgSecondary={bgSecondary}
+            bgInput={isDark ? 'bg-[#09090b]' : 'bg-white'}
+            textPrimary={textPrimary}
+            textSecondary={textSecondary}
+            borderColor={borderColor}
+          />
         )}
 
         {activeTab === 'security' && (
