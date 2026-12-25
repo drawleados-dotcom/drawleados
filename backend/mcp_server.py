@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from datetime import datetime, timezone
 import secrets
 import json
+import logging
 
 import ai_engine
 import mcp_oauth
@@ -187,8 +188,11 @@ async def _handle_rpc(method: str, params: dict, req_id, user: dict):
         try:
             result = await handler(tool_args)
         except Exception as e:
+            import traceback
+            logging.getLogger("mcp").error("tool %s failed: %s\n%s", tool_name, e, traceback.format_exc())
             return _rpc_result(req_id, {
-                "content": [{"type": "text", "text": json.dumps({"error": str(e)})}],
+                "content": [{"type": "text", "text": json.dumps(
+                    {"error": f"{type(e).__name__}: {e}"})}],
                 "isError": True,
             })
         is_error = isinstance(result, dict) and "error" in result
