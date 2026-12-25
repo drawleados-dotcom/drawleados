@@ -1,18 +1,22 @@
 """
-Drawlead MCP server — lets you connect Drawlead OS to Claude Desktop (or any MCP
-client) over HTTP and ask it to read AND update your CRM using your own Claude
-subscription. No per-token API billing: the model is Claude Desktop's, this
-server just exposes Drawlead's data and actions as MCP tools.
+Drawlead MCP server — connect Drawlead OS to Claude Desktop, ChatGPT, or any MCP
+client over HTTP, using your own Claude/ChatGPT subscription (no per-token API
+billing). This server exposes Drawlead's data and actions as MCP tools.
 
-Transport: MCP "streamable HTTP" — a single POST endpoint speaking JSON-RPC 2.0
-(initialize / tools/list / tools/call). Auth: a bearer token stored in
-db.settings; only a client that sends it may call tools. Read tools come from
-ai_engine.TOOLS; write tools (ai_engine.WRITE_TOOLS) change data and each needs
-a confirm=true second call, so nothing changes without an explicit go-ahead.
+PER-USER & ROLE-SCOPED. Every user (any role) generates their OWN token from
+Profile → MCP. A request is identified by its token → the user → and the tools
+it may call are limited to that user's portal access (access.py predicates):
+a salesperson sees leads tools, finance sees finance tools, an admin sees all.
+Writes are attributed to that user. So the MCP connection can never do more than
+the person could do in the portal itself.
 
-Connect in Claude Desktop → Settings → Connectors → Add custom connector:
+Transport: MCP "streamable HTTP" — one POST endpoint speaking JSON-RPC 2.0
+(initialize / tools/list / tools/call). Auth: the per-user bearer token.
+
+Connect (Claude Desktop → Settings → Connectors → Add custom connector, or the
+equivalent in ChatGPT):
   URL:  https://os.drawlead.com/api/mcp
-  with the Authorization header "Bearer <token>" (token from /api/mcp/admin/token).
+  Header: Authorization: Bearer <your token from Profile → MCP>
 """
 from fastapi import APIRouter, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -25,10 +29,10 @@ import ai_engine
 mcp_router = APIRouter(prefix="/mcp", tags=["MCP"])
 db = None
 
-MCP_SETTINGS_KEY = "mcp_server"      # db.settings doc: { token, enabled, created_at }
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "drawlead-os"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "2.0.0"
+PUBLIC_URL = "https://os.drawlead.com/api/mcp"
 
 
 def init_mcp(database):
@@ -37,79 +41,76 @@ def init_mcp(database):
 
 
 # --------------------------------------------------------------------------- auth
-async def _get_mcp_settings() -> dict:
-    return await db.settings.find_one({"key": MCP_SETTINGS_KEY}, {"_id": 0}) or {}
+async def _current_user(request: Request):
+    """Portal session auth (cookie or Bearer session token) — for the token-admin
+    endpoints the Profile tab calls."""
+    from ai_routes import get_current_user
+    return await get_current_user(request)
 
 
-async def _require_token(request: Request):
-    """The MCP client must present the stored bearer token."""
-    cfg = await _get_mcp_settings()
-    token = (cfg.get("token") or "").strip()
-    if not token or not cfg.get("enabled", True):
-        raise HTTPException(status_code=503, detail="MCP server is not enabled")
+async def _user_from_mcp_token(request: Request) -> dict:
+    """Identify the connecting MCP client by its per-user token, and return that
+    user's full doc (role + module_access) so tools can be scoped."""
     auth = request.headers.get("Authorization", "")
     presented = auth[7:].strip() if auth.startswith("Bearer ") else ""
-    if not presented or not secrets.compare_digest(presented, token):
+    if not presented:
+        raise HTTPException(status_code=401, detail="Missing MCP token")
+    rec = await db.mcp_tokens.find_one({"token": presented, "enabled": {"$ne": False}}, {"_id": 0})
+    if not rec:
         raise HTTPException(status_code=401, detail="Invalid MCP token")
-    # The actor whose name/id stamps any writes this session makes.
-    return {
-        "_actor_id": cfg.get("actor_user_id"),
-        "_actor_name": cfg.get("actor_user_name") or "Claude (MCP)",
-    }
-
-
-# --------------------------------------------------------------------------- admin
-async def _require_admin(request: Request):
-    # Reuse the AI routes' session auth so this is gated the same way as the app.
-    from ai_routes import get_current_user
-    user = await get_current_user(request)
-    if user.get("role") not in ("super_admin", "admin"):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    user = await db.users.find_one({"user_id": rec["user_id"]}, {"_id": 0, "password_hash": 0})
+    if not user or user.get("is_active") is False:
+        raise HTTPException(status_code=401, detail="User is inactive")
+    # best-effort last-used stamp
+    await db.mcp_tokens.update_one({"token": presented}, {"$set": {"last_used_at": datetime.now(timezone.utc)}})
     return user
 
 
-@mcp_router.get("/admin/token")
-async def get_mcp_token(request: Request):
-    """Admin: view the current MCP connection token and status (full token, so
-    it can be pasted into Claude Desktop)."""
-    user = await _require_admin(request)
-    cfg = await _get_mcp_settings()
+# --------------------------------------------------------------------------- token admin (per-user)
+@mcp_router.get("/token")
+async def get_my_token(request: Request):
+    """The current user's own MCP token + which tools their role unlocks."""
+    user = await _current_user(request)
+    rec = await db.mcp_tokens.find_one({"user_id": user["user_id"]}, {"_id": 0})
+    schemas, _ = ai_engine.tools_for_user(user)
     return {
-        "enabled": cfg.get("enabled", bool(cfg.get("token"))),
-        "token": cfg.get("token"),
-        "has_token": bool(cfg.get("token")),
-        "url": "https://os.drawlead.com/api/mcp",
-        "actor_user_name": cfg.get("actor_user_name") or user.get("name"),
+        "has_token": bool(rec and rec.get("token")),
+        "token": rec.get("token") if rec else None,
+        "enabled": (rec.get("enabled", True) if rec else False),
+        "url": PUBLIC_URL,
+        "allowed_tools": [s["name"] for s in schemas],
+        "role": user.get("role"),
     }
 
 
-@mcp_router.post("/admin/token")
-async def rotate_mcp_token(request: Request):
-    """Admin: generate (or regenerate) the MCP token and enable the server.
-    Writes made through MCP are attributed to the admin who generates it."""
-    user = await _require_admin(request)
+@mcp_router.post("/token")
+async def create_my_token(request: Request):
+    """Generate (or regenerate) the current user's MCP token. Any role may create
+    their own; it is scoped to their portal access."""
+    user = await _current_user(request)
     token = "dlmcp_" + secrets.token_urlsafe(32)
-    await db.settings.update_one(
-        {"key": MCP_SETTINGS_KEY},
+    await db.mcp_tokens.update_one(
+        {"user_id": user["user_id"]},
         {"$set": {
-            "key": MCP_SETTINGS_KEY,
+            "user_id": user["user_id"],
+            "user_name": user.get("name"),
             "token": token,
             "enabled": True,
-            "actor_user_id": user.get("user_id"),
-            "actor_user_name": user.get("name"),
             "updated_at": datetime.now(timezone.utc),
         }},
         upsert=True,
     )
-    return {"token": token, "url": "https://os.drawlead.com/api/mcp", "enabled": True}
+    schemas, _ = ai_engine.tools_for_user(user)
+    return {"token": token, "url": PUBLIC_URL, "enabled": True,
+            "allowed_tools": [s["name"] for s in schemas]}
 
 
-@mcp_router.post("/admin/disable")
-async def disable_mcp(request: Request):
-    """Admin: turn the MCP server off (token kept, but all calls refused)."""
-    await _require_admin(request)
-    await db.settings.update_one(
-        {"key": MCP_SETTINGS_KEY}, {"$set": {"enabled": False, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
+@mcp_router.delete("/token")
+async def revoke_my_token(request: Request):
+    """Disable the current user's MCP token (connections refused until regenerated)."""
+    user = await _current_user(request)
+    await db.mcp_tokens.update_one(
+        {"user_id": user["user_id"]}, {"$set": {"enabled": False, "updated_at": datetime.now(timezone.utc)}})
     return {"enabled": False}
 
 
@@ -122,36 +123,43 @@ def _rpc_error(req_id, code, message):
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-async def _handle_rpc(method: str, params: dict, req_id, actor: dict):
+async def _handle_rpc(method: str, params: dict, req_id, user: dict):
+    schemas, handlers = ai_engine.tools_for_user(user)
+
     if method == "initialize":
         return _rpc_result(req_id, {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": (
-                "Drawlead OS — agency operating system. Read tools cover leads/sales, projects & tasks, "
-                "finance (invoices, expenses, summary), HR (attendance, leave, employees), clients and BNI. "
-                "Write tools (update_lead_stage, add_lead_remark, create_lead, update_task_status, "
-                "add_task_comment) change data: call once to preview, then again with confirm=true to apply. "
-                "Always show the preview to the user and get a yes before confirming."
+                f"Drawlead OS — agency operating system. You are connected as {user.get('name')} "
+                f"(role: {user.get('role')}); you can only see and change what this person can in the "
+                "portal. Read tools answer questions; write tools change data and must be called once to "
+                "preview, then again with confirm=true to apply — always show the preview and get a yes first."
             ),
         })
 
     if method in ("notifications/initialized", "notifications/cancelled", "ping"):
-        return None  # notifications / ping: no response body needed
+        return None
 
     if method == "tools/list":
-        return _rpc_result(req_id, {"tools": ai_engine.MCP_TOOL_SCHEMAS})
+        return _rpc_result(req_id, {"tools": schemas})
 
     if method == "tools/call":
         tool_name = params.get("name")
         tool_args = dict(params.get("arguments") or {})
-        handler = ai_engine.MCP_TOOL_HANDLERS.get(tool_name)
+        handler = handlers.get(tool_name)
         if not handler:
+            # Either unknown, or not permitted for this user's role.
+            if tool_name in ai_engine.MCP_TOOL_HANDLERS:
+                return _rpc_result(req_id, {
+                    "content": [{"type": "text", "text": json.dumps(
+                        {"error": "Your role does not have access to this tool."})}],
+                    "isError": True,
+                })
             return _rpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
-        # Stamp writes with the connecting admin's identity (not model-supplied).
-        tool_args["_actor_id"] = actor.get("_actor_id")
-        tool_args["_actor_name"] = actor.get("_actor_name")
+        tool_args["_actor_id"] = user.get("user_id")
+        tool_args["_actor_name"] = user.get("name")
         try:
             result = await handler(tool_args)
         except Exception as e:
@@ -172,22 +180,21 @@ async def _handle_rpc(method: str, params: dict, req_id, actor: dict):
 @mcp_router.post("/")
 async def mcp_endpoint(request: Request):
     """The MCP streamable-HTTP entrypoint. One JSON-RPC request (or a batch) per POST."""
-    actor = await _require_token(request)
+    user = await _user_from_mcp_token(request)
     try:
         body = await request.json()
     except Exception:
         return JSONResponse(_rpc_error(None, -32700, "Parse error"), status_code=400)
 
-    # Support a JSON-RPC batch (array) as well as a single object.
     if isinstance(body, list):
         responses = []
         for msg in body:
-            r = await _handle_rpc(msg.get("method"), msg.get("params") or {}, msg.get("id"), actor)
+            r = await _handle_rpc(msg.get("method"), msg.get("params") or {}, msg.get("id"), user)
             if r is not None:
                 responses.append(r)
         return JSONResponse(responses or [])
 
-    resp = await _handle_rpc(body.get("method"), body.get("params") or {}, body.get("id"), actor)
+    resp = await _handle_rpc(body.get("method"), body.get("params") or {}, body.get("id"), user)
     if resp is None:
-        return JSONResponse({}, status_code=202)  # notification: accepted, no body
+        return JSONResponse({}, status_code=202)
     return JSONResponse(resp)

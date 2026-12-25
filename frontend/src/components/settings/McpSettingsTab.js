@@ -38,13 +38,15 @@ export default function McpSettingsTab({
     has_token: false,
     token: null,
     url: 'https://os.drawlead.com/api/mcp',
+    allowed_tools: [],
+    role: '',
   });
 
   const load = async () => {
     try {
       setLoading(true);
-      const { data } = await api.get('/mcp/admin/token');
-      setState(data);
+      const { data } = await api.get('/mcp/token');
+      setState((s) => ({ ...s, ...data }));
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to load MCP settings');
     } finally {
@@ -58,12 +60,12 @@ export default function McpSettingsTab({
 
   const generate = async () => {
     const warn = state.has_token
-      ? 'Regenerate the token? The old token stops working immediately — any connected Claude Desktop must be updated.'
-      : 'Generate an MCP connection token? Anyone with this token can read and update your CRM.';
+      ? 'Regenerate your token? The old token stops working immediately — update it in any connected Claude Desktop / ChatGPT.'
+      : 'Generate your personal MCP token? It only unlocks what your own portal role can access.';
     if (!window.confirm(warn)) return;
     try {
       setBusy(true);
-      const { data } = await api.post('/mcp/admin/token');
+      const { data } = await api.post('/mcp/token');
       setState((s) => ({ ...s, ...data, has_token: true }));
       setShowToken(true);
       toast.success('MCP token generated');
@@ -75,12 +77,12 @@ export default function McpSettingsTab({
   };
 
   const disable = async () => {
-    if (!window.confirm('Disable the MCP server? All connections will be refused until you generate a token again.')) return;
+    if (!window.confirm('Disable your MCP token? Your connections will be refused until you generate a new one.')) return;
     try {
       setBusy(true);
-      await api.post('/mcp/admin/disable');
+      await api.delete('/mcp/token');
       setState((s) => ({ ...s, enabled: false }));
-      toast.success('MCP server disabled');
+      toast.success('MCP token disabled');
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Failed to disable');
     } finally {
@@ -111,37 +113,66 @@ export default function McpSettingsTab({
             <Plug className="h-5 w-5 text-[#6366f1]" />
           </div>
           <div>
-            <h3 className={`font-semibold ${textPrimary}`}>MCP — Connect to Claude Desktop</h3>
+            <h3 className={`font-semibold ${textPrimary}`}>MCP — Connect Claude or ChatGPT</h3>
             <p className={`text-sm ${textSecondary}`}>
-              Chat in your own Claude Desktop and let it read &amp; update Drawlead OS. Uses your
-              Claude subscription — no extra API billing.
+              Chat in your own Claude Desktop or ChatGPT and let it read &amp; update Drawlead OS —
+              using your own subscription, no extra billing. Your token only unlocks what your portal
+              role can access.
             </p>
           </div>
         </div>
       </div>
 
+      {/* Access scope */}
+      {state.has_token && (
+        <div className={`rounded-xl border ${borderColor} ${bgCard} p-5`}>
+          <div className="flex items-center justify-between mb-2">
+            <h4 className={`font-semibold ${textPrimary}`}>What this token can access</h4>
+            {state.role && (
+              <Badge style={{ background: '#6366f120', color: '#6366f1' }} className="capitalize">
+                {String(state.role).replace(/_/g, ' ')}
+              </Badge>
+            )}
+          </div>
+          <p className={`text-xs ${textSecondary} mb-3`}>
+            Scoped to your portal permissions. Changing your role changes this list.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {(state.allowed_tools || []).length === 0 ? (
+              <span className={`text-sm ${textSecondary}`}>No tools — your role has no connected data access.</span>
+            ) : (
+              (state.allowed_tools || []).map((t) => (
+                <span key={t} className={`text-xs px-2 py-1 rounded-md ${bgSecondary} ${textSecondary}`}>
+                  {t.replace(/_/g, ' ')}
+                </span>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Status */}
       <div className={header}>
         <div className="flex items-center gap-2">
-          {state.enabled ? (
+          {state.enabled && state.has_token ? (
             <>
               <CheckCircle2 className="h-5 w-5 text-[#10b981]" />
-              <span className={textPrimary}>MCP server is <b>enabled</b></span>
+              <span className={textPrimary}>Your MCP connection is <b>active</b></span>
             </>
           ) : (
             <>
               <AlertCircle className="h-5 w-5 text-[#f59e0b]" />
-              <span className={textPrimary}>MCP server is <b>off</b> — generate a token to enable it</span>
+              <span className={textPrimary}>Not connected yet — generate your token below</span>
             </>
           )}
         </div>
         <Badge
           style={{
-            background: state.enabled ? '#10b98120' : '#71717a20',
-            color: state.enabled ? '#10b981' : '#a1a1aa',
+            background: state.enabled && state.has_token ? '#10b98120' : '#71717a20',
+            color: state.enabled && state.has_token ? '#10b981' : '#a1a1aa',
           }}
         >
-          {state.enabled ? 'Active' : 'Inactive'}
+          {state.enabled && state.has_token ? 'Active' : 'Inactive'}
         </Badge>
       </div>
 
@@ -183,10 +214,10 @@ export default function McpSettingsTab({
             <RefreshCw className={`h-4 w-4 mr-2 ${busy ? 'animate-spin' : ''}`} />
             {state.has_token ? 'Regenerate token' : 'Generate token'}
           </Button>
-          {state.enabled && (
+          {state.has_token && state.enabled && (
             <Button onClick={disable} disabled={busy} variant="outline" className="text-[#ef4444] border-[#ef4444]/40">
               <Power className="h-4 w-4 mr-2" />
-              Disable MCP
+              Disable my token
             </Button>
           )}
         </div>
@@ -196,21 +227,21 @@ export default function McpSettingsTab({
       <div className={`rounded-xl border ${borderColor} ${bgSecondary} p-4 flex gap-3`}>
         <ShieldCheck className="h-5 w-5 text-[#10b981] shrink-0 mt-0.5" />
         <p className={`text-sm ${textSecondary}`}>
-          Reads are free. Updates (move a lead's stage, add a remark, create a lead) always ask Claude
-          to <b>confirm before applying</b>, and every change is recorded under your name. Keep the token
+          Your token can do only what <b>you</b> can in the portal — nothing more. Updates always ask for
+          <b> confirmation before applying</b>, and every change is recorded under your name. Keep the token
           secret — treat it like a password.
         </p>
       </div>
 
       {/* How to connect */}
       <div className={`rounded-xl border ${borderColor} ${bgCard} p-5`}>
-        <h4 className={`font-semibold ${textPrimary} mb-3`}>How to connect Claude Desktop</h4>
+        <h4 className={`font-semibold ${textPrimary} mb-3`}>How to connect (Claude Desktop or ChatGPT)</h4>
         <ol className={`text-sm ${textSecondary} space-y-2 list-decimal list-inside`}>
-          <li>Generate a token above and copy it.</li>
-          <li>Open <b>Claude Desktop → Settings → Connectors → Add custom connector</b>.</li>
-          <li>Paste the <b>Connection URL</b> above.</li>
-          <li>Set the header <code className={`px-1 ${bgInput} rounded`}>Authorization: Bearer &lt;token&gt;</code>.</li>
-          <li>Save, then ask Claude e.g. <i>“What does my leads pipeline look like?”</i> or <i>“Move Rajesh to Appointment.”</i></li>
+          <li>Generate your token above and copy it (and the Connection URL).</li>
+          <li><b>Claude Desktop:</b> Settings → Connectors → Add custom connector. <b>ChatGPT:</b> Settings → Connectors → Add (needs a plan that allows custom connectors).</li>
+          <li>Paste the <b>Connection URL</b>.</li>
+          <li>Add the header <code className={`px-1 ${bgInput} rounded`}>Authorization: Bearer &lt;your token&gt;</code>.</li>
+          <li>Save, then ask e.g. <i>“What does my pipeline look like?”</i> (what you can ask depends on your role).</li>
         </ol>
       </div>
     </div>

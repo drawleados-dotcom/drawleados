@@ -689,10 +689,56 @@ WRITE_TOOLS = [
 _TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for t in TOOLS]
 _TOOL_HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
 
-# MCP (Claude Desktop): read + write tools.
+# MCP (Claude Desktop / ChatGPT): read + write tools.
 ALL_TOOLS = TOOLS + WRITE_TOOLS
 MCP_TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
+
+# ------------------------------------------------------------------ per-user access
+# Each MCP tool belongs to an access "area". A connecting user only sees the tools
+# their portal role / module_access allow (access.py predicates). Admins get all.
+import access  # centralised RBAC predicates (role + module_access)
+
+TOOL_AREA = {
+    # leads / sales
+    "search_leads": "leads", "get_lead": "leads", "leads_pipeline_stats": "leads",
+    "create_lead": "leads", "update_lead_stage": "leads", "add_lead_remark": "leads",
+    # operations / tasks / projects
+    "list_projects": "operations", "list_tasks": "operations",
+    "update_task_status": "operations", "add_task_comment": "operations",
+    # finance
+    "finance_summary": "finance", "list_invoices": "finance", "list_expenses": "finance",
+    # hr
+    "attendance_report": "hr", "list_leave_requests": "hr", "list_employees": "hr",
+    # client-facing (leads OR operations may see)
+    "list_clients": "clients", "bni_summary": "clients",
+}
+
+_AREA_PREDICATE = {
+    "leads": access.has_leads_access,
+    "operations": access.has_operations_access,
+    "finance": access.has_finance_access,
+    "hr": access.has_hr_access,
+    "clients": lambda u: access.has_leads_access(u) or access.has_operations_access(u),
+}
+
+
+def user_can_use_tool(user: dict, tool_name: str) -> bool:
+    if access.is_admin(user):
+        return True
+    area = TOOL_AREA.get(tool_name)
+    if area is None:
+        return False
+    pred = _AREA_PREDICATE.get(area)
+    return bool(pred and pred(user))
+
+
+def tools_for_user(user: dict):
+    """(schemas, handlers) limited to what this user's portal role allows."""
+    allowed = [t for t in ALL_TOOLS if user_can_use_tool(user, t["name"])]
+    schemas = [{k: t[k] for k in ("name", "description", "input_schema")} for t in allowed]
+    handlers = {t["name"]: t["handler"] for t in allowed}
+    return schemas, handlers
 
 
 # --------------------------------------------------------------------------- system prompt
