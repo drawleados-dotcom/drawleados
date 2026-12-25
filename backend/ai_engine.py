@@ -690,8 +690,16 @@ _TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for 
 _TOOL_HANDLERS = {t["name"]: t["handler"] for t in TOOLS}
 
 # MCP (Claude Desktop / ChatGPT): read + write tools.
+# NOTE: the MCP spec names the schema field "inputSchema" (camelCase). Our tool
+# defs use Anthropic's "input_schema" (snake_case) for the in-app chat, so for
+# MCP we translate. Strict MCP clients (ChatGPT) ignore tools without
+# "inputSchema", which is why they saw zero tools before this.
+def _mcp_schema(t: dict) -> dict:
+    return {"name": t["name"], "description": t["description"], "inputSchema": t["input_schema"]}
+
+
 ALL_TOOLS = TOOLS + WRITE_TOOLS
-MCP_TOOL_SCHEMAS = [{k: t[k] for k in ("name", "description", "input_schema")} for t in ALL_TOOLS]
+MCP_TOOL_SCHEMAS = [_mcp_schema(t) for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 
 # ------------------------------------------------------------------ per-user access
@@ -734,9 +742,9 @@ def user_can_use_tool(user: dict, tool_name: str) -> bool:
 
 
 def tools_for_user(user: dict):
-    """(schemas, handlers) limited to what this user's portal role allows."""
+    """(MCP schemas, handlers) limited to what this user's portal role allows."""
     allowed = [t for t in ALL_TOOLS if user_can_use_tool(user, t["name"])]
-    schemas = [{k: t[k] for k in ("name", "description", "input_schema")} for t in allowed]
+    schemas = [_mcp_schema(t) for t in allowed]
     handlers = {t["name"]: t["handler"] for t in allowed}
     return schemas, handlers
 
