@@ -70,6 +70,7 @@ class TaskCreate(BaseModel):
     voice_note: Optional[str] = None         # data: URI of a recorded voice note, if attached
     design_file: Optional[str] = None        # data: URI of an uploaded design file (Section's Design tab)
     design_file_name: Optional[str] = None   # original filename, for display/download
+    completed_on: Optional[str] = None       # YYYY-MM-DD: work finished on a past day (see _completed_on_fields)
 
 class TaskUpdate(BaseModel):
     task_name: Optional[str] = None
@@ -118,6 +119,7 @@ class TaskUpdate(BaseModel):
     voice_note: Optional[str] = None
     design_file: Optional[str] = None
     design_file_name: Optional[str] = None
+    completed_on: Optional[str] = None  # YYYY-MM-DD, completed tasks only (see _completed_on_fields)
 
 class StatusUpdate(BaseModel):
     status: str
@@ -312,6 +314,27 @@ async def get_tasks(request: Request):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _completed_on_fields(completed_on: str, status: Optional[str], recorded_at: str) -> dict:
+    """Dates for work that was finished on an earlier day and is only being
+    recorded now: the task shows that day as its created / updated date.
+    `recorded_at` keeps the moment it was really entered. Completed tasks only,
+    never a future day."""
+    if status != "completed":
+        raise HTTPException(status_code=400, detail="completed_on can only be set on a completed task")
+    try:
+        day = datetime.strptime(completed_on, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="completed_on must be a date like 2026-12-18")
+    if day.date() > datetime.now(_IST).date():
+        raise HTTPException(status_code=400, detail="completed_on can't be in the future")
+    # Noon IST, so the calendar day reads the same in UTC and in India.
+    at = day.replace(hour=12, tzinfo=_IST).astimezone(timezone.utc).isoformat()
+    return {"completed_on": day.strftime("%Y-%m-%d"), "created_at": at, "updated_at": at, "recorded_at": recorded_at}
+
+
 # Create a task
 @our_tasks_router.post("/tasks")
 async def create_task(task_data: TaskCreate, request: Request):
@@ -383,6 +406,9 @@ async def create_task(task_data: TaskCreate, request: Request):
             }
         }
         
+        if task_data.completed_on:
+            task.update(_completed_on_fields(task_data.completed_on, task_data.status, now.isoformat()))
+
         await db.our_tasks.insert_one(task)
         task.pop("_id", None)
         # Logged explicitly (not just synthesised from created_at) so the
@@ -461,6 +487,8 @@ async def create_task(task_data: TaskCreate, request: Request):
             task["created_by_name"] = creator.get("name") if creator else "Unknown"
         
         return task
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -781,6 +809,7 @@ async def get_task(task_id: str, request: Request):
 # used in the event's summary/details. Anything not listed here (e.g.
 # internal bookkeeping fields) is silently skipped.
 TRACKED_TASK_FIELDS = {
+    "completed_on": "Completed on",
     "task_name": "Task name", "description": "Description", "due_date": "Due date",
     "due_time": "Due time", "priority": "Priority", "status": "Status",
     "work_link": "Work link", "assigned_to": "Assigned to",
@@ -862,6 +891,14 @@ async def update_task(task_id: str, task_data: TaskUpdate, request: Request):
 
         update_dict = {k: v for k, v in task_data.dict().items() if v is not None}
         update_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if task_data.completed_on:
+            if not (is_admin or is_creator):
+                raise HTTPException(status_code=403, detail="Only the creator or an admin can set completed_on.")
+            update_dict.update(_completed_on_fields(
+                task_data.completed_on,
+                update_dict.get("status") or task.get("status"),
+                task.get("recorded_at") or task.get("created_at") or update_dict["updated_at"],
+            ))
         if update_dict.get("status") == "completed":
             # Free up storage: a pasted reference screenshot is only useful
             # while the task is still being worked, not once it's done —
