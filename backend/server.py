@@ -31,6 +31,7 @@ from notion_routes import notion_router, init_notion_db
 from chat_routes import chat_router, init_chat_db
 from ai_routes import ai_router, init_ai_db
 from mcp_server import mcp_router, init_mcp
+from mcp_oauth import init_mcp_oauth, register_oauth_routes
 from sop_routes import sop_router, init_sop_db
 from website_projects_routes import website_projects_router, init_website_projects_db
 from expense_routes import expense_router, set_expense_db
@@ -108,6 +109,7 @@ init_notion_db(db)
 init_chat_db(db)
 init_ai_db(db)
 init_mcp(db)
+init_mcp_oauth(db)
 init_automation_db(db)
 init_recruitment_db(db)
 init_sales_kit_db(db)
@@ -3096,6 +3098,9 @@ api_router.include_router(notion_router)
 api_router.include_router(chat_router)
 api_router.include_router(ai_router)
 api_router.include_router(mcp_router)
+# OAuth 2.1 for MCP (ChatGPT): well-known discovery on the app root + flow routes
+# on api_router. Must run before app.include_router(api_router) below.
+register_oauth_routes(app, api_router)
 api_router.include_router(sop_router)
 api_router.include_router(website_projects_router)
 api_router.include_router(expense_router)

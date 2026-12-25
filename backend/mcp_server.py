@@ -25,9 +25,16 @@ import secrets
 import json
 
 import ai_engine
+import mcp_oauth
 
 mcp_router = APIRouter(prefix="/mcp", tags=["MCP"])
 db = None
+
+# 401s on the MCP endpoint point OAuth clients at the resource metadata (RFC 9728).
+_WWW_AUTH = (
+    'Bearer resource_metadata='
+    '"https://os.drawlead.com/.well-known/oauth-protected-resource"'
+)
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "drawlead-os"
@@ -48,21 +55,38 @@ async def _current_user(request: Request):
     return await get_current_user(request)
 
 
+def _unauthorized(detail: str):
+    # Include WWW-Authenticate so OAuth clients (ChatGPT) can discover how to sign in.
+    return HTTPException(status_code=401, detail=detail, headers={"WWW-Authenticate": _WWW_AUTH})
+
+
 async def _user_from_mcp_token(request: Request) -> dict:
-    """Identify the connecting MCP client by its per-user token, and return that
-    user's full doc (role + module_access) so tools can be scoped."""
+    """Identify the connecting MCP client and return the user's full doc
+    (role + module_access) so tools can be scoped. Accepts EITHER an OAuth 2.1
+    access token (JWT, used by ChatGPT) OR a legacy per-user token (used by
+    Claude Desktop's API-key connector)."""
     auth = request.headers.get("Authorization", "")
     presented = auth[7:].strip() if auth.startswith("Bearer ") else ""
     if not presented:
-        raise HTTPException(status_code=401, detail="Missing MCP token")
-    rec = await db.mcp_tokens.find_one({"token": presented, "enabled": {"$ne": False}}, {"_id": 0})
-    if not rec:
-        raise HTTPException(status_code=401, detail="Invalid MCP token")
-    user = await db.users.find_one({"user_id": rec["user_id"]}, {"_id": 0, "password_hash": 0})
+        raise _unauthorized("Missing MCP token")
+
+    user_id = None
+    # 1) OAuth access token (JWT)
+    if presented.count(".") == 2:
+        user_id = await mcp_oauth.verify_access_token(presented)
+    # 2) legacy per-user token
+    if not user_id:
+        rec = await db.mcp_tokens.find_one({"token": presented, "enabled": {"$ne": False}}, {"_id": 0})
+        if rec:
+            user_id = rec["user_id"]
+            await db.mcp_tokens.update_one(
+                {"token": presented}, {"$set": {"last_used_at": datetime.now(timezone.utc)}})
+    if not user_id:
+        raise _unauthorized("Invalid MCP token")
+
+    user = await db.users.find_one({"user_id": user_id}, {"_id": 0, "password_hash": 0})
     if not user or user.get("is_active") is False:
-        raise HTTPException(status_code=401, detail="User is inactive")
-    # best-effort last-used stamp
-    await db.mcp_tokens.update_one({"token": presented}, {"$set": {"last_used_at": datetime.now(timezone.utc)}})
+        raise _unauthorized("User is inactive")
     return user
 
 
