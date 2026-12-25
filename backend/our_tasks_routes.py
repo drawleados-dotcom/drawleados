@@ -10,6 +10,7 @@ import uuid
 import asyncio
 
 from access import has_hr_access, has_operations_access
+from internal_request import InternalRequest
 from ad_tasks_routes import AdFilePayload, parse_image
 
 our_tasks_router = APIRouter(prefix="/our-tasks", tags=["Our Tasks"])
@@ -396,9 +397,9 @@ async def create_task(task_data: TaskCreate, request: Request):
             "created_by": user.user_id,
             "created_at": now.isoformat(),
             "updated_at": now.isoformat(),
-            # Created from the OS UI (as opposed to "mcp" = via the Claude/ChatGPT
-            # connector). Drives the Source filter / badge on the Our Tasks page.
-            "source": "manual",
+            # "manual" = created in the OS UI, "mcp" = via the Claude/ChatGPT
+            # connector. Drives the Source filter / badge on the Our Tasks page.
+            "source": "mcp" if isinstance(request, InternalRequest) else "manual",
             "time_tracking": {
                 "total_seconds": 0,
                 "status": "not_started",

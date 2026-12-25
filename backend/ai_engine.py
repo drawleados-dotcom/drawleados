@@ -9,6 +9,7 @@ The tools query the live collections (leads_v2 / lead_stages, projects, finance)
 directly, so answers reflect current app data.
 """
 import os
+import re
 import json
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -115,9 +116,8 @@ async def _tool_get_lead(args: dict) -> dict:
 
 async def _tool_list_projects(args: dict) -> dict:
     limit = min(int(args.get("limit") or 20), 50)
-    projs = await _db.projects.find({"is_deleted": {"$ne": True}}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
-    if not projs:  # fall back to the legacy collection name if present
-        projs = await _db.notion_projects.find({}, {"_id": 0}).limit(limit).to_list(limit)
+    q = await _project_scope_query(args.get("_actor") or {})
+    projs = await _db.projects.find(q, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
     out = [_clean(p, ["name", "status", "client", "client_name", "start_date", "end_date", "owner_name"]) for p in projs]
     return {"count": len(out), "projects": out}
 
@@ -169,27 +169,66 @@ def _ymd(v):
     return str(v) if v else None
 
 
+async def _visible_tasks_query(user: dict) -> dict:
+    """Tasks this user can see in the portal's My Tasks / Assign to Team tabs
+    (mirrors `taskPasses` in OurTasksPage.js)."""
+    uid = user.get("user_id")
+    role = str(user.get("role") or "").lower().strip()
+    desg_title = (user.get("designation") or "").strip()
+    own = [{"assigned_to": uid}, {"created_by": uid}]
+    if role == "super_admin":
+        return {}
+    if role == "admin" or "operation" in desg_title.lower():
+        # Management tasks stay private to super admin + the people on them.
+        return {"$or": own + [{"department": {"$ne": "management"}}]}
+    depts = []
+    if desg_title:
+        desg = await _db.designations.find_one(
+            {"title": {"$regex": f"^\\s*{re.escape(desg_title)}\\s*$", "$options": "i"}},
+            {"_id": 0, "operations_departments": 1})
+        depts = [d for d in ((desg or {}).get("operations_departments") or []) if d != "management"]
+        if desg:
+            own.append({"department": {"$in": depts + ["all"]}})
+    return {"$or": own}
+
+
 async def _tool_list_tasks(args: dict) -> dict:
+    user = args.get("_actor") or {}
     limit = min(int(args.get("limit") or 20), 50)
     status = (args.get("status") or "").strip().lower()
     assignee = (args.get("assignee") or "").strip()
-    mongo = {"is_deleted": {"$ne": True}}
-    if status in ("open", "pending", "todo", "incomplete"):
-        mongo["completed"] = {"$ne": True}
-    elif status in ("done", "completed", "complete"):
-        mongo["completed"] = True
+    query = (args.get("query") or "").strip()
+    due = (args.get("due_date") or "").strip()
+    names = await _user_names()
+
+    conds = [{"is_deleted": {"$ne": True}}, await _visible_tasks_query(user)]
+    if status in ("open", "todo", "incomplete"):
+        conds.append({"status": {"$ne": "completed"}})
+    elif status:
+        conds.append({"status": _STATUS_MAP.get(status, status)})
     if assignee:
-        mongo["$or"] = [
-            {"assigned_to_name": {"$regex": assignee, "$options": "i"}},
-            {"assigned_to": {"$regex": assignee, "$options": "i"}},
-        ]
-    tasks = await _db.our_tasks.find(mongo, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+        if assignee.lower() in ("me", "myself", "mine"):
+            ids = [user.get("user_id")]
+        else:
+            ids = [uid for uid, n in names.items() if assignee.lower() in (n or "").lower()] + [assignee]
+        conds.append({"assigned_to": {"$in": ids}})
+    if query:
+        conds.append({"task_name": {"$regex": re.escape(query), "$options": "i"}})
+    if due:
+        conds.append({"due_date": due})
+
+    tasks = await _db.our_tasks.find({"$and": conds}, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
     out = []
     for t in tasks:
-        row = _clean(t, ["title", "category", "assigned_to_name", "client_name", "status", "priority"])
-        row["done"] = bool(t.get("completed"))
-        if t.get("due_date"):
-            row["due"] = _ymd(t.get("due_date"))
+        row = _clean(t, ["task_id", "task_name", "type", "category", "project_name", "status",
+                         "priority", "due_date", "due_time"])
+        row["assigned_to"] = names.get(t.get("assigned_to"))
+        row["created_by"] = names.get(t.get("created_by"))
+        tt = t.get("time_tracking") or {}
+        row["timer"] = tt.get("status") or "not_started"
+        row["worked_minutes"] = int(tt.get("total_seconds") or 0) // 60
+        if (t.get("approval_request") or {}).get("status"):
+            row["approval"] = t["approval_request"]["status"]
         out.append(row)
     return {"count": len(out), "tasks": out}
 
@@ -433,52 +472,288 @@ async def _tool_create_lead(args: dict) -> dict:
     return {"ok": True, "created_lead": name, "lead_id": lead_id}
 
 
-async def _resolve_task(title: str) -> dict | None:
-    title = (title or "").strip()
-    if not title:
-        return None
-    return await _db.our_tasks.find_one(
-        {"is_deleted": {"$ne": True}, "title": {"$regex": title, "$options": "i"}}, {"_id": 0})
+# Normalise whatever status word the model sends to the OS status strings.
+_STATUS_MAP = {
+    "done": "completed", "complete": "completed", "completed": "completed",
+    "finish": "completed", "finished": "completed", "close": "completed", "closed": "completed",
+    "true": "completed", "yes": "completed",
+    "open": "pending", "pending": "pending", "todo": "pending", "to_do": "pending",
+    "not started": "pending", "reopen": "pending",
+    "in progress": "in_progress", "in_progress": "in_progress", "progress": "in_progress",
+    "working": "in_progress", "start": "in_progress", "started": "in_progress",
+    "hold": "on_hold", "on hold": "on_hold", "on_hold": "on_hold", "paused": "on_hold",
+}
+
+
+def _is_admin(user: dict) -> bool:
+    return str((user or {}).get("role") or "").lower() in ("super_admin", "admin")
+
+
+async def _resolve_task_for_user(ref: str, user: dict) -> tuple[dict | None, list[dict]]:
+    """Find the task the user means (task_id or name), restricted to tasks they
+    may act on: assigned to them, created by them, or any task for admins (the
+    portal's own rule). Returns (task, candidates)."""
+    ref = (ref or "").strip()
+    if not ref:
+        return None, []
+    scope = {"is_deleted": {"$ne": True}}
+    if not _is_admin(user):
+        uid = user.get("user_id")
+        scope["$or"] = [{"assigned_to": uid}, {"created_by": uid}]
+    by_id = await _db.our_tasks.find_one({**scope, "task_id": ref}, {"_id": 0})
+    if by_id:
+        return by_id, [by_id]
+    cands = await _db.our_tasks.find(
+        {**scope, "task_name": {"$regex": re.escape(ref), "$options": "i"}},
+        {"_id": 0}).sort("created_at", -1).limit(10).to_list(10)
+    if len(cands) == 1:
+        return cands[0], cands
+    # Several hits: an exact name wins, then the only one still open.
+    exact = [c for c in cands if (c.get("task_name") or "").strip().lower() == ref.lower()]
+    for group in (exact, [c for c in (exact or cands) if c.get("status") != "completed"]):
+        if len(group) == 1:
+            return group[0], cands
+    return None, cands
+
+
+def _task_not_found(ref: str, cands: list[dict], user: dict) -> dict:
+    if not cands:
+        return {"error": f"No task matches '{ref}' among the tasks you can change "
+                         "(assigned to you or created by you)."}
+    return {"error": f"'{ref}' matches {len(cands)} tasks. Ask which one, then call again with its task_id.",
+            "candidates": [_clean(c, ["task_id", "task_name", "status", "due_date", "project_name"])
+                           for c in cands]}
+
+
+def _preview(action: str) -> dict:
+    return {"confirm_required": True, "action": action,
+            "note": "Nothing changed yet. Show this to the user; after they agree, call again with confirm=true."}
+
+
+async def _portal(fn, *a, user: dict) -> dict:
+    """Run one of the portal's endpoint functions as this user. Its own rules,
+    audit log, notifications and meeting sync all apply; a refusal comes back
+    as a readable error."""
+    from fastapi import HTTPException
+    from internal_request import InternalRequest
+    try:
+        return {"result": await fn(*a, InternalRequest(user.get("user_id")))}
+    except HTTPException as e:
+        return {"error": str(e.detail)}
+
+
+def _locked_reason(task: dict) -> str | None:
+    st = (task.get("approval_request") or {}).get("status")
+    if st == "pending":
+        return "This task is waiting for approval, so it can't be changed until it is reviewed."
+    if st == "approved":
+        return "This task is already approved, so it can't be changed."
+    return None
+
+
+def _needs_panel(task: dict) -> str | None:
+    if task.get("ad_field") or task.get("content_calendar_field"):
+        return ("This is a Meta Ads / Content Calendar task. It is completed by submitting it "
+                "from its own panel in the portal, not from here.")
+    return None
 
 
 async def _tool_update_task_status(args: dict) -> dict:
-    task = await _resolve_task(args.get("task"))
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
     if not task:
-        return {"error": f"No task found matching '{args.get('task')}'"}
-    done = str(args.get("status") or "").strip().lower() in ("done", "completed", "complete", "true", "yes")
-    label = "Completed" if done else "Open"
+        return _task_not_found(args.get("task"), cands, user)
+    new_status = _STATUS_MAP.get(str(args.get("status") or "").strip().lower())
+    if not new_status:
+        return {"error": f"Unknown status '{args.get('status')}'. Use completed, in_progress, pending or on_hold."}
+    if _locked_reason(task):
+        return {"error": _locked_reason(task)}
+    if new_status == "completed":
+        if _needs_panel(task):
+            return {"error": _needs_panel(task)}
+        # Same as the portal's Complete button: only a super admin completes
+        # directly, everyone else's work goes to an approver.
+        if str(user.get("role") or "").lower() != "super_admin":
+            return {"error": "Your finished tasks go through approval. Use send_task_for_approval "
+                             "with an approver (pm, operations, marketing_head or hr) and a work link."}
+    label = new_status.replace("_", " ")
     if not args.get("confirm"):
-        return {"confirm_required": True,
-                "action": f"Mark task '{task.get('title')}' as {label}",
-                "note": "Call again with confirm=true to apply."}
-    await _db.our_tasks.update_one(
-        {"task_id": task.get("task_id")} if task.get("task_id") else {"title": task.get("title")},
-        {"$set": {"completed": done, "updated_at": datetime.now(timezone.utc)}})
-    return {"ok": True, "task": task.get("title"), "status": label}
+        return _preview(f"Mark task '{task.get('task_name')}' as {label}")
+    r = await _portal(R.update_task_status, task["task_id"], R.StatusUpdate(status=new_status), user=user)
+    return r if "error" in r else {"ok": True, "task": task.get("task_name"), "status": label}
+
+
+_APPROVERS = {"pm": "pm", "project manager": "pm", "operations": "operations", "operation": "operations",
+              "ops": "operations", "marketing_head": "marketing_head", "marketing head": "marketing_head",
+              "marketing": "marketing_head", "hr": "hr"}
+
+
+async def _tool_send_task_for_approval(args: dict) -> dict:
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
+    if not task:
+        return _task_not_found(args.get("task"), cands, user)
+    if task.get("status") == "completed":
+        return {"error": "This task is already completed."}
+    if _locked_reason(task) or _needs_panel(task):
+        return {"error": _locked_reason(task) or _needs_panel(task)}
+    approver = _APPROVERS.get(str(args.get("approver") or "").strip().lower())
+    if not approver:
+        return {"error": "Choose an approver: pm, operations, marketing_head or hr."}
+    link = (args.get("work_link") or task.get("work_link") or "").strip()
+    if not link:
+        return {"error": "A work link is required to send for approval. Ask the user for it."}
+    if not args.get("confirm"):
+        return _preview(f"Send '{task.get('task_name')}' to {approver.replace('_', ' ')} for approval, work link {link}")
+    r = await _portal(R.request_task_approval, task["task_id"], R.ApprovalRequestPayload(
+        approver_role=approver, work_link=link, note=(args.get("note") or "").strip() or None), user=user)
+    return r if "error" in r else {"ok": True, "task": task.get("task_name"), "sent_to": approver}
+
+
+async def _tool_task_timer(args: dict) -> dict:
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
+    if not task:
+        return _task_not_found(args.get("task"), cands, user)
+    action = str(args.get("action") or "").strip().lower()
+    action = {"stop": "finish", "end": "finish", "begin": "start", "continue": "resume"}.get(action, action)
+    if action not in ("start", "pause", "resume", "finish"):
+        return {"error": "action must be start, pause, resume or finish"}
+    if _locked_reason(task):
+        return {"error": _locked_reason(task)}
+    state = (task.get("time_tracking") or {}).get("status") or "not_started"
+    allowed = {"start": ("not_started",), "pause": ("running",), "resume": ("paused",),
+               "finish": ("running", "paused")}[action]
+    if state not in allowed:
+        return {"error": f"Can't {action} the timer: it is currently {state.replace('_', ' ')}."}
+    if not args.get("confirm"):
+        return _preview(f"{action.capitalize()} the timer on '{task.get('task_name')}'")
+    r = await _portal(R.time_tracking_action, task["task_id"], R.TimeTrackingAction(action=action), user=user)
+    if "error" in r:
+        return r
+    tt = (r["result"] or {}).get("time_tracking") or {}
+    return {"ok": True, "task": task.get("task_name"), "timer": tt.get("status"),
+            "worked_minutes": int(tt.get("total_seconds") or 0) // 60}
+
+
+async def _tool_set_task_time(args: dict) -> dict:
+    """Record worked time: a start plus an end or a duration, in IST."""
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
+    if not task:
+        return _task_not_found(args.get("task"), cands, user)
+    if _locked_reason(task):
+        return {"error": _locked_reason(task)}
+    if len((task.get("time_tracking") or {}).get("sessions") or []) > 1:
+        return {"error": "This task has several timer sessions. Edit its time in the portal so none are overwritten."}
+    now = datetime.now(IST)
+    day = (args.get("date") or "").strip() or now.date().isoformat()
+    try:
+        start = datetime.strptime(f"{day} {str(args.get('start_time') or '').strip()}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+        if args.get("end_time"):
+            end = datetime.strptime(f"{day} {str(args['end_time']).strip()}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+        else:
+            end = start + timedelta(minutes=int(args.get("duration_minutes") or 0))
+    except (ValueError, TypeError):
+        return {"error": "Give date as YYYY-MM-DD, start_time/end_time as 24h HH:MM, duration_minutes as a number."}
+    if end <= start:
+        return {"error": "Give an end_time after start_time, or a duration_minutes above 0."}
+    if end > now + timedelta(minutes=1):
+        return {"error": "Worked time can't end in the future. To plan a task, set due_date/due_time with edit_task."}
+    mins = int((end - start).total_seconds() // 60)
+    if not args.get("confirm"):
+        return _preview(f"Set worked time on '{task.get('task_name')}' to {day} {start:%H:%M}-{end:%H:%M} ({mins} min)")
+    r = await _portal(R.edit_time_tracking, task["task_id"], R.TimeEditPayload(
+        start_time=start.astimezone(timezone.utc).isoformat(),
+        end_time=end.astimezone(timezone.utc).isoformat(), date=day), user=user)
+    return r if "error" in r else {"ok": True, "task": task.get("task_name"), "worked_minutes": mins}
+
+
+def _bad_due(due_date: str, due_time: str) -> dict | None:
+    try:
+        if due_date:
+            datetime.strptime(due_date, "%Y-%m-%d")
+        if due_time:
+            datetime.strptime(due_time, "%H:%M")
+    except ValueError:
+        return {"error": "due_date must be YYYY-MM-DD and due_time must be 24h HH:MM."}
+    return None
+
+
+def _edit_refusal(task: dict, user: dict) -> dict | None:
+    """Portal pencil-edit rule: creator or admin, and not while in approval."""
+    if not (_is_admin(user) or task.get("created_by") == user.get("user_id")):
+        return {"error": "Only the person who created this task (or an admin) can edit or reassign it."}
+    if _locked_reason(task):
+        return {"error": _locked_reason(task)}
+    return None
+
+
+async def _tool_edit_task(args: dict) -> dict:
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
+    if not task:
+        return _task_not_found(args.get("task"), cands, user)
+    refusal = _edit_refusal(task, user)
+    if refusal:
+        return refusal
+    changes = {}
+    for arg, field in (("new_name", "task_name"), ("description", "description"),
+                       ("due_date", "due_date"), ("due_time", "due_time"),
+                       ("category", "category"), ("work_link", "work_link")):
+        v = str(args.get(arg) or "").strip()
+        if v:
+            changes[field] = v
+    if args.get("priority"):
+        p = _PRIORITY_WORDS.get(str(args["priority"]).strip().lower())
+        if not p:
+            return {"error": "priority must be low, medium or high"}
+        changes["priority"] = p
+    if not changes:
+        return {"error": "Nothing to change. Give at least one field to update."}
+    bad = _bad_due(changes.get("due_date", ""), changes.get("due_time", ""))
+    if bad:
+        return bad
+    shown = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in changes.items())
+    if not args.get("confirm"):
+        return _preview(f"Edit task '{task.get('task_name')}': {shown}")
+    if changes.get("due_time"):
+        changes["all_day"] = False
+    r = await _portal(R.update_task, task["task_id"], R.TaskUpdate(**changes), user=user)
+    return r if "error" in r else {"ok": True, "task": task.get("task_name"), "changed": changes}
 
 
 async def _tool_add_task_comment(args: dict) -> dict:
-    task = await _resolve_task(args.get("task"))
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
     if not task:
-        return {"error": f"No task found matching '{args.get('task')}'"}
+        return _task_not_found(args.get("task"), cands, user)
     content = (args.get("content") or "").strip()
     if not content:
         return {"error": "content is required"}
+    tname = task.get("task_name")
     if not args.get("confirm"):
-        return {"confirm_required": True,
-                "action": f"Add comment to task '{task.get('title')}': {content[:120]}",
-                "note": "Call again with confirm=true to apply."}
-    comment = {
-        "comment_id": f"cmt_{uuid.uuid4().hex[:12]}",
-        "by": args.get("_actor_id"),
-        "by_name": args.get("_actor_name") or "Claude (MCP)",
-        "content": content,
-        "at": datetime.now(timezone.utc),
-    }
+        return _preview(f"Add comment to task '{tname}': {content[:120]}")
+    now_iso = datetime.now(timezone.utc).isoformat()
     await _db.our_tasks.update_one(
-        {"task_id": task.get("task_id")} if task.get("task_id") else {"title": task.get("title")},
-        {"$push": {"comments": comment}, "$set": {"updated_at": datetime.now(timezone.utc)}})
-    return {"ok": True, "task": task.get("title"), "comment_added": content}
+        {"task_id": task["task_id"]},
+        {"$push": {"comments": {
+            "comment_id": f"cmt_{uuid.uuid4().hex[:12]}",
+            "by": user.get("user_id"), "by_name": user.get("name"),
+            "content": content, "at": now_iso}},
+         "$set": {"updated_at": now_iso}})
+    # Our Tasks has no comment list; the timeline is where this can be read.
+    from types import SimpleNamespace
+    await R._log_task_event(task["task_id"], "commented",
+                            SimpleNamespace(user_id=user.get("user_id"), name=user.get("name")),
+                            f"Comment: {content}")
+    return {"ok": True, "task": tname, "comment_added": content}
 
 
 # -------------------------------------------------- project scoping (mirror portal)
@@ -492,22 +767,25 @@ async def _mcp_is_ops_admin(user: dict) -> bool:
     desg_title = (user.get("designation") or "").strip()
     if not desg_title:
         return False
-    import re as _re
     desg = await _db.designations.find_one(
-        {"title": {"$regex": f"^\\s*{_re.escape(desg_title)}\\s*$", "$options": "i"}},
+        {"title": {"$regex": f"^\\s*{re.escape(desg_title)}\\s*$", "$options": "i"}},
         {"_id": 0, "operations_projects": 1})
     return bool(desg and (desg.get("operations_projects") or "none") == "edit")
 
 
-async def _accessible_projects(user: dict) -> list:
-    """Projects this user may see/write: all for ops-admins, else member/created."""
-    if await _mcp_is_ops_admin(user):
-        q = {"is_deleted": {"$ne": True}}
-    else:
+async def _project_scope_query(user: dict) -> dict:
+    """Projects this user may see: all for ops-admins, else member/creator."""
+    q = {"is_deleted": {"$ne": True}}
+    if not await _mcp_is_ops_admin(user):
         uid = user.get("user_id")
-        q = {"is_deleted": {"$ne": True}, "$or": [{"members": uid}, {"created_by": uid}]}
-    return await _db.projects.find(q, {"_id": 0, "project_id": 1, "name": 1,
-                                       "members": 1, "created_by": 1}).to_list(300)
+        q["$or"] = [{"members": uid}, {"created_by": uid}]
+    return q
+
+
+async def _accessible_projects(user: dict) -> list:
+    return await _db.projects.find(
+        await _project_scope_query(user),
+        {"_id": 0, "project_id": 1, "name": 1, "members": 1, "created_by": 1}).to_list(300)
 
 
 async def _tool_my_projects(args: dict) -> dict:
@@ -515,6 +793,37 @@ async def _tool_my_projects(args: dict) -> dict:
     projs = await _accessible_projects(user)
     return {"count": len(projs),
             "projects": [{"project_id": p.get("project_id"), "name": p.get("name")} for p in projs]}
+
+
+async def _resolve_user(ref: str) -> tuple[dict | None, list[dict]]:
+    """Resolve a person by user_id or (partial) name to an active user.
+
+    Returns (user, candidates). user is the unique active match, else None
+    with the candidate list (zero or several)."""
+    ref = (ref or "").strip()
+    if not ref:
+        return None, []
+    # Exact user_id first.
+    u = await _db.users.find_one({"user_id": ref, "is_active": {"$ne": False}},
+                                 {"_id": 0, "user_id": 1, "name": 1})
+    if u:
+        return u, [u]
+    cands = await _db.users.find(
+        {"is_active": {"$ne": False}, "name": {"$regex": re.escape(ref), "$options": "i"}},
+        {"_id": 0, "user_id": 1, "name": 1}).limit(10).to_list(10)
+    if len(cands) == 1:
+        return cands[0], cands
+    exact = [c for c in cands if (c.get("name") or "").strip().lower() == ref.lower()]
+    if len(exact) == 1:
+        return exact[0], cands
+    return None, cands
+
+
+_PRIORITY_WORDS = {"high": "high", "urgent": "high", "medium": "medium", "normal": "medium",
+                   "low": "low"}
+_TYPE_WORDS = {"general": "general", "task": "general", "meeting": "meeting",
+               "follow_up": "follow_up", "follow up": "follow_up", "followup": "follow_up",
+               "proposal": "proposal", "call": "call"}
 
 
 async def _tool_create_task(args: dict) -> dict:
@@ -535,51 +844,76 @@ async def _tool_create_task(args: dict) -> dict:
         if not project:
             # Does the project exist at all? Distinguish "no access" from "not found".
             exists = await _db.projects.find_one(
-                {"$or": [{"project_id": proj_ref}, {"name": {"$regex": f"^{proj_ref}$", "$options": "i"}}]},
+                {"$or": [{"project_id": proj_ref}, {"name": {"$regex": f"^{re.escape(proj_ref)}$", "$options": "i"}}]},
                 {"_id": 0, "name": 1})
             if exists:
                 return {"error": f"You don't have access to the project '{proj_ref}'."}
             names = [p.get("name") for p in accessible]
             return {"error": f"No accessible project matching '{proj_ref}'.", "your_projects": names}
 
-    assigned_to = (args.get("assigned_to") or "").strip() or user.get("user_id")
+    # Assignee: default to self; a name/id can hand the task to a teammate.
+    assignee_ref = (args.get("assigned_to") or args.get("assignee") or "").strip()
+    assignee = None
+    if assignee_ref:
+        assignee, acands = await _resolve_user(assignee_ref)
+        if not assignee:
+            if not acands:
+                return {"error": f"No active teammate matches '{assignee_ref}'."}
+            return {"error": f"'{assignee_ref}' matches {len(acands)} people — be more specific.",
+                    "candidates": [c.get("name") for c in acands]}
+    assigned_to = assignee.get("user_id") if assignee else user.get("user_id")
+    assignee_name = assignee.get("name") if assignee else "you"
+
     category = (args.get("category") or "").strip()
     due_date = (args.get("due_date") or "").strip()
-    priority = (args.get("priority") or "medium").strip()
+    due_time = (args.get("due_time") or "").strip()
+    bad = _bad_due(due_date, due_time)
+    if bad:
+        return bad
+    priority = _PRIORITY_WORDS.get((args.get("priority") or "medium").strip().lower(), "medium")
+    ttype = _TYPE_WORDS.get((args.get("type") or "general").strip().lower(), "general")
 
     if not args.get("confirm"):
         where = f" in project '{project.get('name')}'" if project else ""
-        return {"confirm_required": True,
-                "action": f"Create task '{name}'{where}"
-                          + (f", due {due_date}" if due_date else ""),
-                "note": "Call again with confirm=true to apply."}
+        when = (f", due {due_date}" if due_date else "") + (f" at {due_time}" if due_time else "")
+        return _preview(f"Create task '{name}'{where}{when}, assigned to {assignee_name}")
 
-    task_id = f"ot_{uuid.uuid4().hex[:12]}"
-    now = datetime.now(timezone.utc)
-    await _db.our_tasks.insert_one({
-        "task_id": task_id,
-        "task_name": name,
-        "description": (args.get("description") or "").strip(),
-        "priority": priority,
-        "assigned_to": assigned_to,
-        "assigned_by": user.get("user_id"),
-        "due_date": due_date or None,
-        "status": "pending",
-        "project_id": project.get("project_id") if project else None,
-        "project_name": project.get("name") if project else None,
-        "category": category or None,
-        "created_by": user.get("user_id"),
-        "created_at": now.isoformat(),
-        "updated_at": now.isoformat(),
-        "is_deleted": False,
-        # Provenance: this task was created over MCP (Claude / ChatGPT via the
-        # connector), not from the OS UI. The Our Tasks page shows a "Claude"
-        # chip and a Source filter for these.
-        "source": "mcp",
-        "source_label": "Claude",
-    })
+    import our_tasks_routes as R
+    r = await _portal(R.create_task, R.TaskCreate(
+        task_name=name, description=(args.get("description") or "").strip(),
+        priority=priority, type=ttype, assigned_to=assigned_to,
+        due_date=due_date or None, due_time=due_time or None, all_day=not due_time,
+        project_id=project.get("project_id") if project else None,
+        project_name=project.get("name") if project else None,
+        category=category or None), user=user)
+    if "error" in r:
+        return r
     return {"ok": True, "created_task": name,
-            "project": project.get("name") if project else None, "task_id": task_id}
+            "project": project.get("name") if project else None,
+            "assigned_to": assignee_name, "task_id": r["result"].get("task_id")}
+
+
+async def _tool_assign_task(args: dict) -> dict:
+    """Hand a task to a teammate (confirm-gated)."""
+    import our_tasks_routes as R
+    user = args.get("_actor") or {}
+    task, cands = await _resolve_task_for_user(args.get("task"), user)
+    if not task:
+        return _task_not_found(args.get("task"), cands, user)
+    refusal = _edit_refusal(task, user)
+    if refusal:
+        return refusal
+    ref = args.get("assignee") or args.get("assigned_to")
+    assignee, acands = await _resolve_user(ref)
+    if not assignee:
+        if not acands:
+            return {"error": f"No active teammate matches '{ref}'."}
+        return {"error": f"'{ref}' matches {len(acands)} people. Ask which one.",
+                "candidates": [c.get("name") for c in acands]}
+    if not args.get("confirm"):
+        return _preview(f"Reassign task '{task.get('task_name')}' to {assignee.get('name')}")
+    r = await _portal(R.update_task, task["task_id"], R.TaskUpdate(assigned_to=assignee["user_id"]), user=user)
+    return r if "error" in r else {"ok": True, "task": task.get("task_name"), "assigned_to": assignee.get("name")}
 
 
 TOOLS = [
@@ -635,12 +969,14 @@ TOOLS = [
     },
     {
         "name": "list_tasks",
-        "description": "List operations/team tasks (Our Tasks) with assignee, status (open vs done), due date and client.",
+        "description": "List the Our Tasks tasks the user can see, with task_id, assignee, status, due date/time, timer and approval state.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "status": {"type": "string", "description": "Filter: 'open' or 'done'"},
-                "assignee": {"type": "string", "description": "Filter by assignee name"},
+                "query": {"type": "string", "description": "Words in the task name"},
+                "status": {"type": "string", "description": "open, completed, pending, in_progress or on_hold"},
+                "due_date": {"type": "string", "description": "Only tasks due on YYYY-MM-DD"},
+                "assignee": {"type": "string", "description": "Assignee name, or 'me'"},
                 "limit": {"type": "integer", "description": "Max tasks (default 20, cap 50)"},
             },
         },
@@ -773,12 +1109,12 @@ WRITE_TOOLS = [
     },
     {
         "name": "update_task_status",
-        "description": "Mark a task (by title) as done or open. Call once to preview, then again with confirm=true to apply.",
+        "description": "Change a task's status (tasks assigned to or created by the user; admins: any). Only a super admin can mark a task completed directly; for everyone else use send_task_for_approval. Call once to preview, then again with confirm=true to apply.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Task title or part of it"},
-                "status": {"type": "string", "description": "'done' or 'open'"},
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "status": {"type": "string", "description": "New status: completed, in_progress, pending, or on_hold (words like done/open/start also work)."},
                 "confirm": {"type": "boolean"},
             },
             "required": ["task", "status"],
@@ -787,11 +1123,11 @@ WRITE_TOOLS = [
     },
     {
         "name": "add_task_comment",
-        "description": "Add a comment to a task (by title). Call once to preview, then again with confirm=true to apply.",
+        "description": "Add a comment to a task's timeline (tasks assigned to or created by the user; admins: any). Call once to preview, then again with confirm=true to apply.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "task": {"type": "string", "description": "Task title or part of it"},
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
                 "content": {"type": "string", "description": "The comment text"},
                 "confirm": {"type": "boolean"},
             },
@@ -801,22 +1137,105 @@ WRITE_TOOLS = [
     },
     {
         "name": "create_task",
-        "description": "Create a new task, optionally in one of your projects (give the project name or id — only projects you can access are allowed). Call my_projects first to see valid projects. Call once to preview, then again with confirm=true to apply.",
+        "description": "Create a new task, optionally in one of your projects (give the project name or id — only projects you can access are allowed). Call my_projects first to see valid projects. You can assign it to a teammate by name and set a due date/time. Call once to preview, then again with confirm=true to apply.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "task_name": {"type": "string", "description": "The task title"},
                 "project": {"type": "string", "description": "Project name or id (must be one you can access)"},
-                "category": {"type": "string", "description": "Task category/type"},
-                "assigned_to": {"type": "string", "description": "user_id to assign to (defaults to you)"},
+                "category": {"type": "string", "description": "Task category (e.g. Marketing, Meeting)"},
+                "assigned_to": {"type": "string", "description": "Teammate's name (or user_id) to assign to. Defaults to you."},
                 "due_date": {"type": "string", "description": "Due date YYYY-MM-DD"},
-                "priority": {"type": "string", "description": "low / medium / high"},
+                "due_time": {"type": "string", "description": "Due time of day HH:MM (24h). Omit for an all-day task."},
+                "priority": {"type": "string", "description": "low / medium / high (urgent = high)"},
+                "type": {"type": "string", "description": "general / meeting / follow_up / proposal / call"},
                 "description": {"type": "string"},
                 "confirm": {"type": "boolean"},
             },
             "required": ["task_name"],
         },
         "handler": _tool_create_task,
+    },
+    {
+        "name": "assign_task",
+        "description": "Assign a task to a teammate by name (only the task's creator or an admin can). Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "assignee": {"type": "string", "description": "Teammate's name (or user_id) to hand the task to."},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "assignee"],
+        },
+        "handler": _tool_assign_task,
+    },
+    {
+        "name": "edit_task",
+        "description": "Edit a task's name, description, due date/time, priority, category or work link (only its creator or an admin can). Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "new_name": {"type": "string", "description": "New task name"},
+                "description": {"type": "string", "description": "New description"},
+                "due_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "due_time": {"type": "string", "description": "24h HH:MM, IST"},
+                "priority": {"type": "string", "description": "low / medium / high"},
+                "category": {"type": "string", "description": "Task category"},
+                "work_link": {"type": "string", "description": "Link to the work"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task"],
+        },
+        "handler": _tool_edit_task,
+    },
+    {
+        "name": "task_timer",
+        "description": "Start, pause, resume or finish a task's live timer. Finishing the timer does not complete the task. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "action": {"type": "string", "description": "start, pause, resume or finish"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "action"],
+        },
+        "handler": _tool_task_timer,
+    },
+    {
+        "name": "set_task_time",
+        "description": "Record time already worked on a task: a start time plus an end time or a duration, in IST. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "date": {"type": "string", "description": "YYYY-MM-DD, default today"},
+                "start_time": {"type": "string", "description": "24h HH:MM"},
+                "end_time": {"type": "string", "description": "24h HH:MM"},
+                "duration_minutes": {"type": "integer", "description": "Use instead of end_time"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "start_time"],
+        },
+        "handler": _tool_set_task_time,
+    },
+    {
+        "name": "send_task_for_approval",
+        "description": "Finish a task by sending it to an approver, like the portal's Complete button. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
+                "approver": {"type": "string", "description": "pm, operations, marketing_head or hr"},
+                "work_link": {"type": "string", "description": "Link to the finished work (required unless the task already has one)"},
+                "note": {"type": "string", "description": "Optional note for the approver"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task", "approver"],
+        },
+        "handler": _tool_send_task_for_approval,
     },
 ]
 
@@ -1035,7 +1454,9 @@ TOOL_MODULE = {
     # operations / tasks / projects
     "list_projects": "operations", "list_tasks": "operations", "my_projects": "operations",
     "update_task_status": "operations", "add_task_comment": "operations",
-    "create_task": "operations",
+    "create_task": "operations", "assign_task": "operations",
+    "edit_task": "operations", "task_timer": "operations", "set_task_time": "operations",
+    "send_task_for_approval": "operations",
     # finance
     "finance_summary": "finance", "list_invoices": "finance", "list_expenses": "finance",
     # hr (managing others' attendance/leave/employees = the hr_admin module)
@@ -1156,7 +1577,7 @@ async def run_chat(user: dict, history: list[dict], user_text: str) -> str:
                 if block.type == "tool_use":
                     handler = _TOOL_HANDLERS.get(block.name)
                     try:
-                        result = await handler(block.input or {}) if handler else {"error": "unknown tool"}
+                        result = await handler({**(block.input or {}), "_actor": user}) if handler else {"error": "unknown tool"}
                     except Exception as e:  # tool failure shouldn't crash the chat
                         result = {"error": str(e)}
                     tool_results.append({

@@ -41,6 +41,7 @@ from leads_v2_routes import leads_v2_router, init_leads_v2_db, backfill_boss2026
 from quotation_routes import quotation_router, init_quotation_db
 from documentation_routes import documentation_router, init_documentation_db
 from designation_routes import designation_router
+from internal_request import InternalRequest
 from bde_routes import bde_router
 from our_tasks_routes import our_tasks_router
 from google_calendar_routes import calendar_router, init_calendar_db
@@ -671,8 +672,39 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, hashed: str) -> bool:
     return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
 
+async def _load_active_user(user_id: str) -> User:
+    # Get user
+    user_doc = await db.users.find_one(
+        {"user_id": user_id},
+        {"_id": 0}
+    )
+    
+    if not user_doc:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    # Deactivated/relieved employees lose access immediately, even on a
+    # session created before they were deactivated — both fields are
+    # checked since some employees were relieved before is_active was
+    # synced to status (see /auth/login and /users/basic).
+    if user_doc.get("is_active") is False or user_doc.get("status") == "inactive":
+        raise HTTPException(status_code=401, detail="Your account has been deactivated. Please contact HR/Admin.")
+
+    # Convert datetime strings to datetime objects if present
+    if user_doc.get('created_at'):
+        if isinstance(user_doc['created_at'], str):
+            user_doc['created_at'] = datetime.fromisoformat(user_doc['created_at'])
+    else:
+        user_doc['created_at'] = datetime.now(timezone.utc)
+    
+    return User(**user_doc)
+
 async def get_current_user(request: Request) -> User:
     # REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+    # MCP tools call endpoint functions in-process for a user the MCP layer has
+    # already authenticated (see internal_request.py). Not reachable over HTTP.
+    if type(request) is InternalRequest:
+        return await _load_active_user(request.user_id)
+
     session_token = None
     
     # Check cookie first
@@ -706,30 +738,7 @@ async def get_current_user(request: Request) -> User:
     if expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=401, detail="Session expired")
     
-    # Get user
-    user_doc = await db.users.find_one(
-        {"user_id": session_doc["user_id"]},
-        {"_id": 0}
-    )
-    
-    if not user_doc:
-        raise HTTPException(status_code=401, detail="User not found")
-
-    # Deactivated/relieved employees lose access immediately, even on a
-    # session created before they were deactivated — both fields are
-    # checked since some employees were relieved before is_active was
-    # synced to status (see /auth/login and /users/basic).
-    if user_doc.get("is_active") is False or user_doc.get("status") == "inactive":
-        raise HTTPException(status_code=401, detail="Your account has been deactivated. Please contact HR/Admin.")
-
-    # Convert datetime strings to datetime objects if present
-    if user_doc.get('created_at'):
-        if isinstance(user_doc['created_at'], str):
-            user_doc['created_at'] = datetime.fromisoformat(user_doc['created_at'])
-    else:
-        user_doc['created_at'] = datetime.now(timezone.utc)
-    
-    return User(**user_doc)
+    return await _load_active_user(session_doc["user_id"])
 
 # ============== AUTH ROUTES ==============
 
