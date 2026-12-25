@@ -373,7 +373,7 @@ async def _tool_list_employees(args: dict) -> dict:
             {"role": {"$regex": q, "$options": "i"}},
         ]
     users = await _db.users.find(mongo, {"_id": 0, "password_hash": 0}).limit(limit).to_list(limit)
-    out = [_clean(u, ["name", "email", "role", "designation", "department", "joining_date"]) for u in users]
+    out = [_clean(u, ["user_id", "name", "email", "role", "designation", "department", "joining_date"]) for u in users]
     return {"count": len(out), "employees": out}
 
 
@@ -795,28 +795,57 @@ async def _tool_my_projects(args: dict) -> dict:
             "projects": [{"project_id": p.get("project_id"), "name": p.get("name")} for p in projs]}
 
 
-async def _resolve_user(ref: str) -> tuple[dict | None, list[dict]]:
-    """Resolve a person by user_id or (partial) name to an active user.
+_HONORIFICS = {"mr", "mrs", "ms", "miss", "dr", "sir", "madam", "mam"}
 
-    Returns (user, candidates). user is the unique active match, else None
-    with the candidate list (zero or several)."""
+
+def _name_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"\w+", (text or "").lower()) if w not in _HONORIFICS]
+
+
+async def _resolve_user(ref: str, me: dict | None = None) -> tuple[dict | None, list[dict]]:
+    """Resolve a person by user_id, email or name to an active user. Names may
+    carry a title or a nickname: "Mr. Anbarasan (Anbu)".
+
+    Returns (user, candidates). Only a unique match is returned as user; near
+    misses come back as candidates so the caller can ask, never guess."""
     ref = (ref or "").strip()
     if not ref:
         return None, []
-    # Exact user_id first.
-    u = await _db.users.find_one({"user_id": ref, "is_active": {"$ne": False}},
-                                 {"_id": 0, "user_id": 1, "name": 1})
-    if u:
-        return u, [u]
-    cands = await _db.users.find(
-        {"is_active": {"$ne": False}, "name": {"$regex": re.escape(ref), "$options": "i"}},
-        {"_id": 0, "user_id": 1, "name": 1}).limit(10).to_list(10)
-    if len(cands) == 1:
-        return cands[0], cands
-    exact = [c for c in cands if (c.get("name") or "").strip().lower() == ref.lower()]
-    if len(exact) == 1:
-        return exact[0], cands
-    return None, cands
+    if me and ref.lower() in ("me", "myself", "self"):
+        return me, [me]
+    people = await _db.users.find(
+        {"is_active": {"$ne": False}, "status": {"$ne": "inactive"}},
+        {"_id": 0, "user_id": 1, "name": 1, "email": 1}).to_list(1000)
+
+    for p in people:
+        if p.get("user_id") == ref or (p.get("email") or "").lower() == ref.lower():
+            return p, [p]
+
+    nick = _name_words(" ".join(re.findall(r"\(([^)]*)\)", ref)))
+    main = _name_words(re.sub(r"\([^)]*\)", " ", ref))
+    for words in (main, nick):
+        if not words:
+            continue
+        exact = [p for p in people if _name_words(p.get("name")) == words]
+        if len(exact) == 1:
+            return exact[0], exact
+        # Every word given starts one of the person's name words.
+        hits = exact or [p for p in people
+                         if all(any(n.startswith(w) for n in _name_words(p.get("name"))) for w in words)]
+        if len(hits) == 1:
+            return hits[0], hits
+        if hits:
+            return None, hits[:10]
+    near = [p for p in people
+            if any(len(w) >= 3 and n.startswith(w[:3]) for w in main + nick for n in _name_words(p.get("name")))]
+    return None, near[:10]
+
+
+def _person_not_found(ref: str, cands: list[dict]) -> dict:
+    if not cands:
+        return {"error": f"No active teammate matches '{ref}'. Ask the user for the full name or email."}
+    return {"error": f"Not sure who '{ref}' is. Ask the user which of these people they mean, then call again with that user_id.",
+            "candidates": [_clean(c, ["user_id", "name"]) for c in cands]}
 
 
 _PRIORITY_WORDS = {"high": "high", "urgent": "high", "medium": "medium", "normal": "medium",
@@ -842,6 +871,14 @@ async def _tool_create_task(args: dict) -> dict:
                 project = p
                 break
         if not project:
+            # Part of a name is enough when it points to one accessible project.
+            part = [p for p in accessible if proj_ref.lower() in (p.get("name") or "").lower()]
+            if len(part) == 1:
+                project = part[0]
+            elif part:
+                return {"error": f"'{proj_ref}' matches several of your projects. Ask which one.",
+                        "candidates": [_clean(p, ["project_id", "name"]) for p in part[:10]]}
+        if not project:
             # Does the project exist at all? Distinguish "no access" from "not found".
             exists = await _db.projects.find_one(
                 {"$or": [{"project_id": proj_ref}, {"name": {"$regex": f"^{re.escape(proj_ref)}$", "$options": "i"}}]},
@@ -855,12 +892,9 @@ async def _tool_create_task(args: dict) -> dict:
     assignee_ref = (args.get("assigned_to") or args.get("assignee") or "").strip()
     assignee = None
     if assignee_ref:
-        assignee, acands = await _resolve_user(assignee_ref)
+        assignee, acands = await _resolve_user(assignee_ref, user)
         if not assignee:
-            if not acands:
-                return {"error": f"No active teammate matches '{assignee_ref}'."}
-            return {"error": f"'{assignee_ref}' matches {len(acands)} people — be more specific.",
-                    "candidates": [c.get("name") for c in acands]}
+            return _person_not_found(assignee_ref, acands)
     assigned_to = assignee.get("user_id") if assignee else user.get("user_id")
     assignee_name = assignee.get("name") if assignee else "you"
 
@@ -904,12 +938,9 @@ async def _tool_assign_task(args: dict) -> dict:
     if refusal:
         return refusal
     ref = args.get("assignee") or args.get("assigned_to")
-    assignee, acands = await _resolve_user(ref)
+    assignee, acands = await _resolve_user(ref, user)
     if not assignee:
-        if not acands:
-            return {"error": f"No active teammate matches '{ref}'."}
-        return {"error": f"'{ref}' matches {len(acands)} people. Ask which one.",
-                "candidates": [c.get("name") for c in acands]}
+        return _person_not_found(ref, acands)
     if not args.get("confirm"):
         return _preview(f"Reassign task '{task.get('task_name')}' to {assignee.get('name')}")
     r = await _portal(R.update_task, task["task_id"], R.TaskUpdate(assigned_to=assignee["user_id"]), user=user)
@@ -1144,7 +1175,7 @@ WRITE_TOOLS = [
                 "task_name": {"type": "string", "description": "The task title"},
                 "project": {"type": "string", "description": "Project name or id (must be one you can access)"},
                 "category": {"type": "string", "description": "Task category (e.g. Marketing, Meeting)"},
-                "assigned_to": {"type": "string", "description": "Teammate's name (or user_id) to assign to. Defaults to you."},
+                "assigned_to": {"type": "string", "description": "Teammate's name, email or user_id. Defaults to you."},
                 "due_date": {"type": "string", "description": "Due date YYYY-MM-DD"},
                 "due_time": {"type": "string", "description": "Due time of day HH:MM (24h). Omit for an all-day task."},
                 "priority": {"type": "string", "description": "low / medium / high (urgent = high)"},
@@ -1163,7 +1194,7 @@ WRITE_TOOLS = [
             "type": "object",
             "properties": {
                 "task": {"type": "string", "description": "Task name, part of it, or its task_id"},
-                "assignee": {"type": "string", "description": "Teammate's name (or user_id) to hand the task to."},
+                "assignee": {"type": "string", "description": "Teammate's name, email or user_id."},
                 "confirm": {"type": "boolean"},
             },
             "required": ["task", "assignee"],
