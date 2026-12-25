@@ -563,6 +563,11 @@ async def _tool_create_task(args: dict) -> dict:
         "created_at": now.isoformat(),
         "updated_at": now.isoformat(),
         "is_deleted": False,
+        # Provenance: this task was created over MCP (Claude / ChatGPT via the
+        # connector), not from the OS UI. The Our Tasks page shows a "Claude"
+        # chip and a Source filter for these.
+        "source": "mcp",
+        "source_label": "Claude",
     })
     return {"ok": True, "created_task": name,
             "project": project.get("name") if project else None, "task_id": task_id}

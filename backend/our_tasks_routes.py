@@ -373,6 +373,9 @@ async def create_task(task_data: TaskCreate, request: Request):
             "created_by": user.user_id,
             "created_at": now.isoformat(),
             "updated_at": now.isoformat(),
+            # Created from the OS UI (as opposed to "mcp" = via the Claude/ChatGPT
+            # connector). Drives the Source filter / badge on the Our Tasks page.
+            "source": "manual",
             "time_tracking": {
                 "total_seconds": 0,
                 "status": "not_started",

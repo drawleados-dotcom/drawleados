@@ -17,7 +17,7 @@ import {
   Plus, Calendar, Clock, User, CheckCircle2, Circle,
   MoreHorizontal, Trash2, Edit2, X, AlertCircle, Briefcase, Building2,
   Play, Pause, Square, Timer, Eye, FileText, Tag, Users, Link, Filter, CalendarDays,
-  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock
+  Repeat, Video, ListChecks, ShieldCheck, Crown, Check, History, BarChart3, Pin, PinOff, ChevronDown, Megaphone, Lock, Sparkles
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -201,7 +201,8 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     project: 'all', // all or project_id
     category: 'all', // all or category name (depends on selected department)
     priority: 'all', // all, high, medium, low
-    relation: 'all' // all, created_by_me, assigned_to_me — narrows My Tasks' created-OR-assigned union
+    relation: 'all', // all, created_by_me, assigned_to_me — narrows My Tasks' created-OR-assigned union
+    source: 'all' // all, manual (created in the OS UI), mcp (created via Claude/ChatGPT connector)
   });
   
   const token = localStorage.getItem('session_token');
@@ -1746,6 +1747,13 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     // Priority filter
     if (filters.priority !== 'all' && (task.priority || 'medium') !== filters.priority) return false;
 
+    // Source filter — manual (OS UI) vs Claude/MCP connector. Tasks created
+    // before this feature have no `source` field; treat them as manual.
+    if (filters.source !== 'all') {
+      const src = task.source === 'mcp' ? 'mcp' : 'manual';
+      if (src !== filters.source) return false;
+    }
+
     return true;
   }, [mainTab, filter, filters, user, myDesignation, isHiddenProjectTaskForAssignee, statusFilterBypassIds, myDeptAccessErpUserIds]);
 
@@ -1886,7 +1894,8 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
       project: 'all',
       category: 'all',
       priority: 'all',
-      relation: 'all'
+      relation: 'all',
+      source: 'all'
     });
   };
 
@@ -2330,6 +2339,19 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                 <SelectItem value="high">🔴 Urgent</SelectItem>
                 <SelectItem value="medium">🟡 Medium</SelectItem>
                 <SelectItem value="low">🟢 Low</SelectItem>
+              </SelectContent>
+            </Select>
+
+            {/* Source — manual (created in the OS) vs Claude/MCP connector */}
+            <Select value={filters.source} onValueChange={(v) => setFilters({...filters, source: v})}>
+              <SelectTrigger className={`h-9 w-[150px] ${bgSecondary} border ${borderColor}`} data-testid="filter-source">
+                <Sparkles className="h-3.5 w-3.5 mr-1 opacity-60" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={bgCard}>
+                <SelectItem value="all">All Sources</SelectItem>
+                <SelectItem value="manual">✍️ Manual</SelectItem>
+                <SelectItem value="mcp">✨ Claude</SelectItem>
               </SelectContent>
             </Select>
 
@@ -2827,6 +2849,15 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                         )}
                         <div className={`text-xs ${textSecondary} mt-1 flex flex-wrap gap-1`}>
                           <Badge className="text-xs" variant="outline">{task.type || 'General'}</Badge>
+                          {task.source === 'mcp' && (
+                            <Badge
+                              className="text-xs bg-[#8b5cf6]/20 text-[#8b5cf6] border border-[#8b5cf6]/40 font-medium"
+                              data-testid={`mcp-task-badge-${task.task_id}`}
+                              title="Created via Claude (MCP connector)"
+                            >
+                              <Sparkles className="h-3 w-3 mr-1" />{task.source_label || 'Claude'}
+                            </Badge>
+                          )}
                           {task.sub_department_name && (() => {
                             const c = subDeptColor(task.sub_department_id || task.sub_department_name);
                             return (
