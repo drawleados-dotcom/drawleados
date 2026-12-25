@@ -277,7 +277,18 @@ async def get_tasks(request: Request):
     
     try:
         # All authenticated users can see all team tasks
-        tasks = await db.our_tasks.find({}, {"_id": 0}).sort("created_at", -1).to_list(2000)
+        # Past work recorded later (recorded_at, see _completed_on_fields) carries
+        # an old created date, so it is loaded separately: it neither falls off
+        # the newest-2000 list nor pushes other people's tasks off it. Everyone
+        # gets their own; admins get all of it.
+        tasks = await db.our_tasks.find(
+            {"recorded_at": {"$exists": False}}, {"_id": 0}
+        ).sort("created_at", -1).to_list(2000)
+        past_query = {"recorded_at": {"$exists": True}}
+        if user.role not in ("super_admin", "admin"):
+            past_query["$or"] = [{"assigned_to": user.user_id}, {"created_by": user.user_id}]
+        tasks += await db.our_tasks.find(past_query, {"_id": 0}).sort("created_at", -1).to_list(5000)
+        tasks.sort(key=lambda t: str(t.get("created_at") or ""), reverse=True)
         
         # Collect unique user_ids referenced by any task and batch-fetch their names
         # ONCE instead of N+1 queries (this was the major slowness).
