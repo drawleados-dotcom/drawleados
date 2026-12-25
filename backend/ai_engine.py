@@ -472,6 +472,102 @@ async def _tool_add_task_comment(args: dict) -> dict:
     return {"ok": True, "task": task.get("title"), "comment_added": content}
 
 
+# -------------------------------------------------- project scoping (mirror portal)
+# Replicates projects_routes._is_operation_head_or_admin and _visible_projects_query
+# against the MCP user dict, so an MCP user can only create/edit tasks in projects
+# they can actually open in the portal — never anyone else's.
+async def _mcp_is_ops_admin(user: dict) -> bool:
+    role = str((user or {}).get("role") or "").lower()
+    if role in ("super_admin", "admin"):
+        return True
+    desg_title = (user.get("designation") or "").strip()
+    if not desg_title:
+        return False
+    import re as _re
+    desg = await _db.designations.find_one(
+        {"title": {"$regex": f"^\\s*{_re.escape(desg_title)}\\s*$", "$options": "i"}},
+        {"_id": 0, "operations_projects": 1})
+    return bool(desg and (desg.get("operations_projects") or "none") == "edit")
+
+
+async def _accessible_projects(user: dict) -> list:
+    """Projects this user may see/write: all for ops-admins, else member/created."""
+    if await _mcp_is_ops_admin(user):
+        q = {"is_deleted": {"$ne": True}}
+    else:
+        uid = user.get("user_id")
+        q = {"is_deleted": {"$ne": True}, "$or": [{"members": uid}, {"created_by": uid}]}
+    return await _db.projects.find(q, {"_id": 0, "project_id": 1, "name": 1,
+                                       "members": 1, "created_by": 1}).to_list(300)
+
+
+async def _tool_my_projects(args: dict) -> dict:
+    user = args.get("_actor") or {}
+    projs = await _accessible_projects(user)
+    return {"count": len(projs),
+            "projects": [{"project_id": p.get("project_id"), "name": p.get("name")} for p in projs]}
+
+
+async def _tool_create_task(args: dict) -> dict:
+    user = args.get("_actor") or {}
+    name = (args.get("task_name") or args.get("title") or "").strip()
+    if not name:
+        return {"error": "task_name is required"}
+
+    # Resolve the target project (by id or name) and enforce access.
+    proj_ref = (args.get("project") or args.get("project_id") or args.get("project_name") or "").strip()
+    project = None
+    if proj_ref:
+        accessible = await _accessible_projects(user)
+        for p in accessible:
+            if p.get("project_id") == proj_ref or (p.get("name") or "").lower() == proj_ref.lower():
+                project = p
+                break
+        if not project:
+            # Does the project exist at all? Distinguish "no access" from "not found".
+            exists = await _db.projects.find_one(
+                {"$or": [{"project_id": proj_ref}, {"name": {"$regex": f"^{proj_ref}$", "$options": "i"}}]},
+                {"_id": 0, "name": 1})
+            if exists:
+                return {"error": f"You don't have access to the project '{proj_ref}'."}
+            names = [p.get("name") for p in accessible]
+            return {"error": f"No accessible project matching '{proj_ref}'.", "your_projects": names}
+
+    assigned_to = (args.get("assigned_to") or "").strip() or user.get("user_id")
+    category = (args.get("category") or "").strip()
+    due_date = (args.get("due_date") or "").strip()
+    priority = (args.get("priority") or "medium").strip()
+
+    if not args.get("confirm"):
+        where = f" in project '{project.get('name')}'" if project else ""
+        return {"confirm_required": True,
+                "action": f"Create task '{name}'{where}"
+                          + (f", due {due_date}" if due_date else ""),
+                "note": "Call again with confirm=true to apply."}
+
+    task_id = f"ot_{uuid.uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
+    await _db.our_tasks.insert_one({
+        "task_id": task_id,
+        "task_name": name,
+        "description": (args.get("description") or "").strip(),
+        "priority": priority,
+        "assigned_to": assigned_to,
+        "assigned_by": user.get("user_id"),
+        "due_date": due_date or None,
+        "status": "pending",
+        "project_id": project.get("project_id") if project else None,
+        "project_name": project.get("name") if project else None,
+        "category": category or None,
+        "created_by": user.get("user_id"),
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+        "is_deleted": False,
+    })
+    return {"ok": True, "created_task": name,
+            "project": project.get("name") if project else None, "task_id": task_id}
+
+
 TOOLS = [
     {
         "name": "search_leads",
@@ -516,6 +612,12 @@ TOOLS = [
         "description": "Get a finance summary: number of sales/invoice records, how many are pending vs paid, and amount totals by status.",
         "input_schema": {"type": "object", "properties": {}},
         "handler": _tool_finance_summary,
+    },
+    {
+        "name": "my_projects",
+        "description": "List the projects you have access to (member of or created; all for ops/admin). Use this to get a valid project before creating a task.",
+        "input_schema": {"type": "object", "properties": {}},
+        "handler": _tool_my_projects,
     },
     {
         "name": "list_tasks",
@@ -683,6 +785,25 @@ WRITE_TOOLS = [
         },
         "handler": _tool_add_task_comment,
     },
+    {
+        "name": "create_task",
+        "description": "Create a new task, optionally in one of your projects (give the project name or id — only projects you can access are allowed). Call my_projects first to see valid projects. Call once to preview, then again with confirm=true to apply.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "task_name": {"type": "string", "description": "The task title"},
+                "project": {"type": "string", "description": "Project name or id (must be one you can access)"},
+                "category": {"type": "string", "description": "Task category/type"},
+                "assigned_to": {"type": "string", "description": "user_id to assign to (defaults to you)"},
+                "due_date": {"type": "string", "description": "Due date YYYY-MM-DD"},
+                "priority": {"type": "string", "description": "low / medium / high"},
+                "description": {"type": "string"},
+                "confirm": {"type": "boolean"},
+            },
+            "required": ["task_name"],
+        },
+        "handler": _tool_create_task,
+    },
 ]
 
 # In-app chat: read-only tools only.
@@ -715,8 +836,9 @@ TOOL_MODULE = {
     "search_leads": "leads", "get_lead": "leads", "leads_pipeline_stats": "leads",
     "create_lead": "leads", "update_lead_stage": "leads", "add_lead_remark": "leads",
     # operations / tasks / projects
-    "list_projects": "operations", "list_tasks": "operations",
+    "list_projects": "operations", "list_tasks": "operations", "my_projects": "operations",
     "update_task_status": "operations", "add_task_comment": "operations",
+    "create_task": "operations",
     # finance
     "finance_summary": "finance", "list_invoices": "finance", "list_expenses": "finance",
     # hr (managing others' attendance/leave/employees = the hr_admin module)

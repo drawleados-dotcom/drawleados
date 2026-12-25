@@ -185,6 +185,7 @@ async def _handle_rpc(method: str, params: dict, req_id, user: dict):
             return _rpc_error(req_id, -32602, f"Unknown tool: {tool_name}")
         tool_args["_actor_id"] = user.get("user_id")
         tool_args["_actor_name"] = user.get("name")
+        tool_args["_actor"] = user   # full user doc (role, designation, module_access) for scoping
         try:
             result = await handler(tool_args)
         except Exception as e:
