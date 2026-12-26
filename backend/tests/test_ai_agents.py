@@ -18,6 +18,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_agents_routes as agents
+import ai_analytics
 import ai_comments
 import ai_engine
 import leads_v2_routes
@@ -61,6 +62,7 @@ def env(monkeypatch):
     app = FastAPI()
     app.include_router(agents.ai_agents_router)
     app.include_router(ai_comments.ai_comments_router)
+    app.include_router(ai_analytics.ai_analytics_router)
     ai_engine.init_ai_engine(db)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("AI_AGENTS_MODEL", raising=False)
@@ -68,7 +70,7 @@ def env(monkeypatch):
 
 
 def tool(name, user=BOSS, **args):
-    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS if t["name"] == name)
+    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS if t["name"] == name)
     return run(handler({**args, "_actor": user}))
 
 
@@ -535,7 +537,7 @@ def ai_says(env, comments, stop="end_turn", tokens=(1000, 500)):
         async def create(self, **kw):
             sent.append(kw)
             return SimpleNamespace(stop_reason=stop, usage=SimpleNamespace(input_tokens=tokens[0], output_tokens=tokens[1]),
-                                   content=[SimpleNamespace(type="text", text=json.dumps({"comments": comments}))])
+                                   content=[SimpleNamespace(type="text", text=json.dumps(comments if isinstance(comments, dict) else {"comments": comments}))])
     env.monkeypatch.setattr(anthropic, "AsyncAnthropic", Client)
     env.monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     return sent
@@ -660,3 +662,200 @@ def test_linkedin_returns_to_the_live_app_even_if_cors_lists_localhost_first():
     out = subprocess.run([sys.executable, "-c", "import linkedin_routes as l; print(l.FRONTEND_URL)"],
                          cwd=os.path.dirname(linkedin_routes.__file__), env=env, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "https://os.drawlead.com"
+
+
+def test_calendar_wants_every_day_with_weekends(env):
+    month = next_month()
+    before = tool("ai_agents_calendar", month=month)["days_without_post"]
+    start, end = agents._month_range(month)
+    assert len(before) == (end - start).days
+    # A post at any time fills its day, also when it is not one of the usual times.
+    saved = tool("ai_agents_save_posts", posts=[cal_post(1, time="17:45")])["saved"]
+    assert len(saved) == 1
+    after = tool("ai_agents_calendar", month=month)
+    assert after["days_without_post"] == before[1:]
+    assert any("Saturdays and Sundays" in line for line in after["how_to_work"])
+
+
+# ---- analytics
+
+NOW = datetime.now(agents.IST)
+MONTH = NOW.strftime("%Y-%m")
+REVIEW = {"summary": "A quiet month.", "worked": ["The question post"], "did_not_work": [], "comment_themes": ["Spreadsheets"], "next_month": ["Write about spreadsheets"]}
+
+
+def li_id(at):
+    return str((int(at.timestamp() * 1000) << 22) + 7)
+
+
+def us(day):
+    return f"{day.month}/{day.day}/{day.year}"
+
+
+def export(days=(), posts=(), extra=None):
+    """A workbook laid out like the one LinkedIn exports."""
+    import io
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.title = "DISCOVERY"
+    wb.active.append(["Overall Performance", "a range"])
+    wb.active.append(["Impressions", 999999])
+    wb.active.append(["Members reached", 640])
+    ws = wb.create_sheet("ENGAGEMENT")
+    ws.append(["Date", "Impressions", "Engagements"])
+    for d, i, e in days:
+        ws.append([d, i, e])
+    ws = wb.create_sheet("TOP POSTS")
+    ws.append(["Maximum of 50 posts available to include in this list"])
+    ws.append([])
+    ws.append(["Post URL", "Post publish date", "Engagements", None, "Post URL", "Post publish date", "Impressions"])
+    for url, i, e in posts:
+        ws.append([url, "x", e, None, url, "x", i])
+    ws = wb.create_sheet("FOLLOWERS")
+    ws.append(["Total followers on 12/26/2026:", 1234])
+    ws.append([])
+    ws.append(["Date", "New followers"])
+    for d, _, _ in days:
+        ws.append([d, 2])
+    ws = wb.create_sheet("DEMOGRAPHICS")
+    ws.append(["Top Demographics", "Value", "Percentage"])
+    ws.append(["Job titles", "Founder", 0.125])
+    ws.append(["Industries", "Software", "< 1%"])
+    for row in extra or []:
+        ws.append(row)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def upload(env, data):
+    return env.api.post("/ai-agents/analytics/import", files={"file": ("x.xlsx", data)})
+
+
+def stats(env, start=MONTH, end=MONTH):
+    r = env.api.get("/ai-agents/analytics", params={"start": start, "end": end})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_file_fills_the_dashboard(env):
+    pid = posted(env)
+    at = datetime.now(timezone.utc)
+    run(env.db.ai_posts.update_one({"post_id": pid}, {"$set": {"linkedin_urn": f"urn:li:share:{li_id(at)}"}}))
+    ours = f"https://www.linkedin.com/feed/update/urn:li:activity:{li_id(at + timedelta(milliseconds=900))}"
+    other = f"https://www.linkedin.com/posts/me_hello-activity-{li_id(at + timedelta(seconds=-900))}-AbCd"
+    fake = f"https://evil.example/urn:li:activity:{li_id(at)}"
+    data = export([(us(NOW), "1,000", 50)], [(ours, 800, 40), (other, 100, 1), (fake, 9, 9)])
+    assert upload(env, data).json()["posts"] == 2
+    assert upload(env, data).json()["days"] == 1  # again: nothing doubles
+    d = stats(env)
+    assert d["totals"] == {"impressions": 1000, "engagements": 50, "new_followers": 2, "rate": 5.0}
+    assert d["reach"]["reached"] == 640 and d["followers"]["total"] == 1234 and d["before"] is None
+    assert [r["value"] for r in d["audience"]["rows"]] == ["Founder"]
+    mine = next(p for p in d["posts"] if p["post_id"] == pid)
+    assert (mine["impressions"], mine["engagements"], mine["rate"]) == (800, 40, 5.0) and "body" not in mine
+    assert len([p for p in d["posts"] if p["post_id"] is None]) == (1 if (NOW - timedelta(seconds=900)).strftime("%Y-%m") == MONTH else 0)
+    assert d["formats"] == [{"format": "text", "posts": 1, "avg_impressions": 800, "rate": 5.0}]
+    # A later file about a shorter period has smaller counts; the fuller ones stay.
+    upload(env, export([(us(NOW), 1100, 55)], [(ours, 300, 10)]))
+    d = stats(env)
+    assert d["totals"]["impressions"] == 1100 and next(p for p in d["posts"] if p["post_id"] == pid)["impressions"] == 800
+
+
+@pytest.mark.parametrize("day_first", [True, False])
+def test_date_order_is_worked_out(day_first):
+    days = [datetime(2026, 3, d) for d in range(1, 8)]
+    text = [f"{d.day}/{d.month}/{d.year}" if day_first else us(d) for d in days]
+    found = ai_analytics.read_export(export([(t, 5, 1) for t in text]))
+    assert sorted(found["days"]) == [d.strftime("%Y-%m-%d") for d in days]
+
+
+def test_file_about_one_post():
+    import io
+    import openpyxl
+    wb = openpyxl.Workbook()
+    key = li_id(datetime(2026, 11, 5, tzinfo=timezone.utc))
+    for row in (["Post URL", f"https://www.linkedin.com/feed/update/urn:li:activity:{key}"], ["Impressions", "2,000"], ["Members reached", 900],
+                ["Reactions", 12], ["Comments", 3], ["Reposts", 1], ["Top demographics", "Value", "Percentage"], ["Job titles", "Founder", 0.5]):
+        wb.active.append(row)
+    out = io.BytesIO()
+    wb.save(out)
+    found = ai_analytics.read_export(out.getvalue())
+    p = found["posts"][0]
+    assert (p["impressions"], p["reached"], p["reactions"], p["comments"], p["reposts"]) == (2000, 900, 12, 3, 1)
+    assert found["audience"] == [] and found["reached"] is None
+
+
+def test_bad_files_are_refused(env):
+    import io
+    import openpyxl
+    empty = io.BytesIO()
+    openpyxl.Workbook().save(empty)
+    assert upload(env, b"hello").status_code == 400
+    assert upload(env, empty.getvalue()).status_code == 400
+    assert upload(env, b"x" * (ai_analytics.FILE_MAX + 1)).status_code == 413
+    assert stats(env)["days"] == []
+
+
+def test_compares_with_the_same_days_before(env):
+    async def fill():
+        for m, top, views in (("2026-03", 31, 10), ("2026-04", 10, 20)):
+            await env.db.ai_linkedin_days.insert_many([{"date": f"{m}-{d:02d}", "impressions": views, "engagements": 1, "updated_at": utc()} for d in range(1, top + 1)])
+    run(fill())
+    before = stats(env, "2026-04", "2026-04")["before"]
+    assert (before["impressions"], before["start"], before["end"]) == (100, "2026-03-01", "2026-03-10")
+    assert stats(env, "2026-03", "2026-04")["before"] is None
+    for start, end in (("2026-05", "2026-04"), ("2024-01", "2026-01"), ("x", "2026-01")):
+        assert env.api.get("/ai-agents/analytics", params={"start": start, "end": end}).status_code == 400
+
+
+def test_typed_numbers(env):
+    pid = posted(env)
+    url = f"/ai-agents/posts/{pid}/numbers"
+    assert env.api.put(url, json={"impressions": -1}).status_code == 422
+    assert env.api.put(url, json={"impressions": 200, "reactions": 6, "comments": 4}).status_code == 200
+    p = stats(env)["posts"][0]
+    assert (p["engagements"], p["rate"], p["reposts"]) == (10, 5.0, None)
+    env.api.put(url, json={})
+    assert stats(env)["posts"][0]["impressions"] is None
+
+
+def test_month_review_reads_comments_and_feeds_the_next_month(env):
+    pid = posted(env)
+    ai_says(env, [said()])
+    env.api.post(f"/ai-agents/posts/{pid}/comments", json={"text": PASTE})
+    sent = ai_says(env, REVIEW)
+    r = env.api.post(f"/ai-agents/analytics/{MONTH}/review")
+    assert r.status_code == 200 and r.json()["created_by"] == "AI"
+    asked = sent[0]["messages"][0]["content"]
+    assert "We use three spreadsheets" in asked and "Which one is hardest?" in asked and "tools" not in sent[0]
+    assert sent[0]["extra_body"]["output_config"]["format"]["schema"] == ai_analytics.REVIEW_SCHEMA
+    assert not stats(env)["months"][0]["newer_data"]
+    env.api.put(f"/ai-agents/posts/{pid}/numbers", json={"impressions": 5})
+    assert stats(env)["months"][0]["newer_data"]
+
+    # Again, this time by Claude: it replaces the first one.
+    facts = tool("ai_agents_analytics", month=MONTH)
+    assert facts["posts"][0]["impressions"] == 5 and facts["comments_and_our_replies"][0]["our_reply"]
+    assert "saved" in tool("ai_agents_save_month_review", month=MONTH, **{**REVIEW, "summary": "Second look."})
+    assert stats(env)["months"][0]["review"]["summary"] == "Second look."
+    assert run(env.db.ai_month_reviews.count_documents({})) == 1
+
+    plan = tool("ai_agents_calendar", month=ai_analytics._add_months(MONTH, 1))["learnings"]
+    assert plan["month_analyses"][0]["next_month"] == REVIEW["next_month"]
+    assert plan["most_seen_posts"][0]["impressions"] == 5
+    assert plan["comments_and_our_replies"][0]["comment"].startswith("We use three")
+
+
+def test_review_limits(env):
+    ai_says(env, REVIEW)
+    assert env.api.post(f"/ai-agents/analytics/{MONTH}/review").status_code == 409  # nothing to analyse
+    posted(env)
+    env.api.put("/ai-agents/settings", json={"daily_ai_limit_usd": 0})
+    assert env.api.post(f"/ai-agents/analytics/{MONTH}/review").status_code == 429
+    assert "error" in tool("ai_agents_save_month_review", month=MONTH, summary="Only this")
+    env.who["user"] = {**BOSS, "role": "admin"}
+    assert env.api.get("/ai-agents/analytics", params={"start": MONTH, "end": MONTH}).status_code == 403
+    assert upload(env, b"x").status_code == 403
+    assert env.api.post(f"/ai-agents/analytics/{MONTH}/review").status_code == 403
+    assert "error" in tool("ai_agents_analytics", user=env.who["user"], month=MONTH)

@@ -2,11 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
-  Sparkles, ListTodo, Building2, FileText, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
+  BarChart3, Sparkles, ListTodo, Building2, FileText, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
   ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, MessageSquareReply, Search,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import api from '../utils/api';
+import Analytics from '../components/aiAgents/Analytics';
 import ContentCalendar from '../components/aiAgents/ContentCalendar';
 import { copyText, errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
@@ -19,6 +20,7 @@ const TABS = [
   { key: 'today', label: 'Today', icon: ListTodo },
   { key: 'prospects', label: 'Prospects', icon: Building2 },
   { key: 'posts', label: 'LinkedIn Posts', icon: FileText },
+  { key: 'analytics', label: 'Analytics', icon: BarChart3 },
   { key: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 const STAGES = ['New', 'Researched', 'Drafted', 'Contacted', 'Replied', 'Booked', 'Not fit', 'Opted out'];
@@ -637,6 +639,7 @@ const MyAIAgentsPage = () => {
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}
             {tab === 'prospects' && <ProspectsTab counts={data.counts} version={version} openProspect={(id, added) => { setOpenId(id); if (added) load(); }} />}
             {tab === 'posts' && <ContentCalendar data={data} onChanged={load} />}
+            {tab === 'analytics' && <Analytics />}
             {tab === 'settings' && <SettingsTab linkedin={data.linkedin} onChanged={load} />}
           </>
         )}

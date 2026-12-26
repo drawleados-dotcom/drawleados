@@ -48,8 +48,10 @@ const addMonths = (month, n) => {
 };
 const byTime = (a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
 
+const fillPrompt = (month, dates) => `Use the Drawlead tools to complete my LinkedIn content calendar for ${monthText(month)}.
+Call ai_agents_calendar for ${month} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts. Then check that no day is left empty.`;
 const claudePrompt = (month) => `Use the Drawlead tools to write my LinkedIn content calendar for ${monthText(month)}.
-Call ai_agents_calendar for ${month} first. Then ask me your questions in one message, show me the plan, and after I say yes write every post (text, images and carousels) and save them all with ai_agents_save_posts. I will approve them in Drawlead OS.`;
+Call ai_agents_calendar for ${month} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (text, images and carousels) and save them all with ai_agents_save_posts. I will approve them in Drawlead OS.`;
 
 // The server draws the slide; it needs our login, so it can't be a plain <img src>.
 const SlideImage = ({ post, index = 0, width, className = '' }) => {
@@ -92,7 +94,7 @@ const toForm = (post, month) => {
   const first = month > today.slice(0, 7) ? `${month}-01` : tomorrow;
   return {
     topic: post.topic || '', body: post.body || '', format: post.format || 'text', theme: post.theme || 'dark',
-    date: post.post_id ? post.date || '' : first, time: post.time || '09:30',
+    date: post.post_id ? post.date || '' : post.date || first, time: post.time || '09:30',
     slides: (post.slides || []).map((x) => ({ ...x, points: (x.points || []).join('\n') })),
   };
 };
@@ -293,13 +295,18 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
   );
 };
 
-const MonthGrid = ({ month, posts, onOpen }) => {
+const datesOf = (month) => {
+  const first = utcDay(`${month}-01`);
+  const n = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return Array.from({ length: n }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+};
+
+const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
   const s = useStyles();
   const first = utcDay(`${month}-01`);
   const lead = (first.getUTCDay() + 6) % 7; // weeks start on Monday
-  const days = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
   const today = istNow().slice(0, 10);
-  const cells = [...Array(lead).fill(null), ...Array.from({ length: days }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`)];
+  const cells = [...Array(lead).fill(null), ...datesOf(month)];
   while (cells.length % 7) cells.push(null);
   return (
     <div className="overflow-x-auto">
@@ -315,6 +322,10 @@ const MonthGrid = ({ month, posts, onOpen }) => {
                 <span className="tabular-nums shrink-0">{p.time}</span><span className="truncate">{p.topic || p.body}</span>
               </button>
             ))}
+            {empty.includes(date) && (
+              <button type="button" onClick={() => onAdd(date)} className={`flex items-center gap-1 w-full text-left text-xs rounded border border-dashed px-1.5 py-1 ${s.border} ${s.muted}`} aria-label={`No post on ${date}. Add one`}>
+                <Plus className="h-3 w-3" />No post</button>
+            )}
           </div>
         ))}
       </div>
@@ -401,7 +412,7 @@ const ContentCalendar = ({ data, onChanged }) => {
     }
   };
   const askClaude = () => {
-    const text = claudePrompt(month);
+    const text = dated.length ? fillPrompt(month, empty) : claudePrompt(month);
     navigator.clipboard?.writeText(text).catch(() => {});
     window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
     toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -412,7 +423,10 @@ const ContentCalendar = ({ data, onChanged }) => {
       onCheck={(v) => setPicked((ids) => (v ? [...ids, p.post_id] : ids.filter((x) => x !== p.post_id)))} />
   );
   const isPast = month < istNow().slice(0, 7);
-  const days = [...new Set(shown.map((p) => p.date))];
+  // Every day should have a post, so the ones without are listed too.
+  const today = istNow().slice(0, 10);
+  const empty = dated.length ? datesOf(month).filter((d) => d > today && !dated.some((p) => p.date === d)) : [];
+  const days = [...new Set([...shown.map((p) => p.date), ...(filter === 'all' ? empty : [])])].sort();
 
   return (
     <div className="space-y-4">
@@ -422,7 +436,10 @@ const ContentCalendar = ({ data, onChanged }) => {
         <Button variant="outline" size="icon" className={s.outline} aria-label="Next month" onClick={() => goMonth(addMonths(month, 1))}><ChevronRight className="h-4 w-4" /></Button>
         <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button variant="outline" className={s.outline} onClick={() => setEditing({})}><Plus className="h-4 w-4 mr-1.5" />New post</Button>
-          {!isPast && <Button className={PRIMARY} onClick={askClaude}><Sparkles className="h-4 w-4 mr-1.5" />Write {dayText(`${month}-01`, { month: 'long' })} with Claude</Button>}
+          {!isPast && posts !== null && (!dated.length || empty.length > 0) && (
+            <Button className={PRIMARY} onClick={askClaude}><Sparkles className="h-4 w-4 mr-1.5" />
+              {dated.length ? `Write ${empty.length} empty ${empty.length === 1 ? 'day' : 'days'} with Claude` : `Write ${dayText(`${month}-01`, { month: 'long' })} with Claude`}</Button>
+          )}
         </div>
       </div>
 
@@ -480,13 +497,19 @@ const ContentCalendar = ({ data, onChanged }) => {
               {shownUndated.map(row)}
             </section>
           )}
-          {view === 'month' ? <MonthGrid month={month} posts={shown} onOpen={setOpenId} /> : days.map((date) => (
+          {view === 'month' ? <MonthGrid month={month} posts={shown} empty={filter === 'all' ? empty : []} onOpen={setOpenId} onAdd={(date) => setEditing({ date })} /> : days.map((date) => (
             <section key={date} className={`rounded-xl border px-4 py-1 sm:flex sm:gap-5 ${s.card}`} data-testid={`day-${date}`}>
               <h3 className={`shrink-0 sm:w-16 pt-3 ${s.text}`}>
                 <span className="text-2xl font-semibold tabular-nums leading-none">{Number(date.slice(8))}</span>
                 <span className={`text-xs ml-1.5 sm:ml-0 sm:block sm:mt-1 ${s.muted}`}>{dayText(date, { weekday: 'long' })}</span>
               </h3>
-              <div className="min-w-0 flex-1">{shown.filter((p) => p.date === date).map(row)}</div>
+              <div className="min-w-0 flex-1">
+                {shown.filter((p) => p.date === date).map(row)}
+                {filter === 'all' && empty.includes(date) && (
+                  <div className={`flex items-center justify-between gap-3 py-3 text-sm ${s.muted}`}>No post yet
+                    <Button size="sm" variant="outline" className={s.outline} onClick={() => setEditing({ date })}><Plus className="h-4 w-4 mr-1.5" />Add post</Button></div>
+                )}
+              </div>
             </section>
           ))}
           {inOrder.length === 0 && <Empty title="No posts here">Choose another filter.</Empty>}
