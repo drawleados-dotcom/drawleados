@@ -282,7 +282,7 @@ async def _posts(start: datetime, end: datetime) -> List[dict]:
     db, taken, out = agents.db, set(), []
     files = await db.ai_linkedin_posts.find({}, {"_id": 0}).to_list(5000)
     by_key = {f["key"]: f for f in files}
-    ours = await db.ai_posts.find({"status": "published"}, {"_id": 0}).to_list(5000)
+    ours = await db.ai_posts.find({**agents._on("linkedin"), "status": "published"}, {"_id": 0}).to_list(5000)
     comments: Dict[str, List[dict]] = {}
     async for c in db.ai_comments.find({}, {"_id": 0}).sort("created_at", 1):
         comments.setdefault(c["post_id"], []).append(c)

@@ -2,13 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
-  BarChart3, Sparkles, ListTodo, Building2, FileText, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
+  Sparkles, ListTodo, Building2, Instagram, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
   ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, MessageSquareReply, Search,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import api from '../utils/api';
-import Analytics from '../components/aiAgents/Analytics';
-import ContentCalendar from '../components/aiAgents/ContentCalendar';
+import ListEditor from '../components/aiAgents/ListEditor';
+import SocialAgent from '../components/aiAgents/SocialAgent';
 import { copyText, errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -19,8 +19,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 const TABS = [
   { key: 'today', label: 'Today', icon: ListTodo },
   { key: 'prospects', label: 'Prospects', icon: Building2 },
-  { key: 'posts', label: 'LinkedIn Posts', icon: FileText },
-  { key: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { key: 'linkedin', label: 'LinkedIn Agent', icon: Linkedin },
+  { key: 'instagram', label: 'Instagram Agent', icon: Instagram },
   { key: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 const STAGES = ['New', 'Researched', 'Drafted', 'Contacted', 'Replied', 'Booked', 'Not fit', 'Opted out'];
@@ -34,10 +34,11 @@ const KIND = {
   comment: { label: 'Comment', max: 1200 },
   reply: { label: 'Reply', max: 1900 },
 };
-const LINKEDIN_ERRORS = {
-  denied: 'LinkedIn sign-in was cancelled',
+const SIGN_IN_ERRORS = {
+  denied: 'The sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
 };
+const OLD_TABS = { posts: 'linkedin', analytics: 'linkedin' }; // links from before the agents had their own tabs
 
 // ============== DRAFT (used in Today and in the company window) ==============
 
@@ -125,18 +126,21 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
         ))}
       </div>
 
-      {(data.posts_to_review > 0 || data.posts_problem > 0) && (
-        <button type="button" onClick={() => goTo('posts')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
-          {data.posts_problem > 0 && <span className="text-red-500 font-medium">{data.posts_problem} post(s) need attention. </span>}
-          {data.posts_to_review > 0 && <span>{data.posts_to_review} post(s) waiting for your approval. </span>}
-          <span className="text-[#6366f1] font-medium">Open posts</span>
-        </button>
-      )}
+      {[['linkedin', 'LinkedIn'], ['instagram', 'Instagram']].map(([key, name]) => {
+        const c = data.channels[key];
+        return (c.to_review > 0 || c.problem > 0) && (
+          <button key={key} type="button" onClick={() => goTo(key)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+            {c.problem > 0 && <span className="text-red-500 font-medium">{c.problem} {name} {c.problem === 1 ? 'post needs' : 'posts need'} attention. </span>}
+            {c.to_review > 0 && <span>{c.to_review} {name} {c.to_review === 1 ? 'post is' : 'posts are'} waiting for your approval. </span>}
+            <span className="text-[#6366f1] font-medium">Open calendar</span>
+          </button>
+        );
+      })}
 
       {data.comments_waiting > 0 && (
-        <button type="button" onClick={() => goTo('posts', data.comments_month)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+        <button type="button" onClick={() => goTo('linkedin', 'comments')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
           <span>{data.comments_waiting} {data.comments_waiting === 1 ? 'comment is' : 'comments are'} waiting for your reply on LinkedIn. </span>
-          <span className="text-[#6366f1] font-medium">Open posts</span>
+          <span className="text-[#6366f1] font-medium">Open comments</span>
         </button>
       )}
 
@@ -419,40 +423,7 @@ const ProspectsTab = ({ counts, openProspect, version }) => {
 
 // ============== SETTINGS ==============
 
-// A list the owner can add to, edit and remove from.
-const ListEditor = ({ label, hint, items, onChange, placeholder, multiline }) => {
-  const s = useStyles();
-  const [text, setText] = useState('');
-  const add = () => {
-    const v = text.trim();
-    if (v && !items.includes(v)) onChange([...items, v]);
-    setText('');
-  };
-  const Field = multiline ? Textarea : Input;
-  return (
-    <div>
-      <p className={`text-sm font-medium ${s.text}`}>{label}</p>
-      {hint && <p className={`text-xs ${s.muted}`}>{hint}</p>}
-      <div className={`mt-2 gap-2 ${multiline ? 'grid' : 'grid sm:grid-cols-2'}`}>
-        {items.map((item, i) => (
-          <div key={i} className="flex gap-1 items-start">
-            <Field aria-label={`${label} ${i + 1}`} value={item} rows={multiline ? 2 : undefined} className={s.input}
-              onChange={(e) => onChange(items.map((x, j) => (j === i ? e.target.value : x)))} />
-            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${item || 'entry'}`} className={`shrink-0 ${s.muted}`}
-              onClick={() => onChange(items.filter((_, j) => j !== i))}><X className="h-4 w-4" /></Button>
-          </div>
-        ))}
-      </div>
-      <div className="flex gap-2 mt-2">
-        <Input aria-label={`Add to ${label}`} placeholder={placeholder} value={text} className={s.input} onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} />
-        <Button type="button" variant="outline" className={s.outline} onClick={add} disabled={!text.trim()}><Plus className="h-4 w-4 mr-1" />Add</Button>
-      </div>
-    </div>
-  );
-};
-
-const SettingsTab = ({ linkedin, onChanged }) => {
+const SettingsTab = ({ onChanged }) => {
   const s = useStyles();
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -476,35 +447,17 @@ const SettingsTab = ({ linkedin, onChanged }) => {
       setBusy(false);
     }
   };
-  // The switches save at once and leave unsaved text below alone.
-  const toggle = async (key, value, done) => {
-    if (key === 'live_posting' && value && !window.confirm('Turn on live posting? Posts you approve will really go out on your LinkedIn profile.')) return;
-    const saved = await save({ [key]: value }, done);
-    if (saved) setForm((f) => ({ ...f, [key]: saved[key], test_mode: saved.test_mode }));
+  // The switch saves at once and leaves unsaved text below alone.
+  const toggle = async (value) => {
+    const saved = await save({ agents_enabled: value }, value ? 'Agents are on' : 'Agents are off');
+    if (saved) setForm((f) => ({ ...f, agents_enabled: saved.agents_enabled }));
   };
   const saveAll = async () => {
-    const { agents_enabled, live_posting, test_mode, ...rest } = form;
-    const saved = await save({ ...rest, daily_prospect_limit: Number(rest.daily_prospect_limit) || 0, daily_ai_limit_usd: Number(rest.daily_ai_limit_usd) || 0 }, 'Settings saved');
+    const own = ['services', 'business_info', 'industries', 'company_size', 'countries', 'proof_points', 'voice', 'booking_url', 'alert_email'];
+    const saved = await save({
+      ...Object.fromEntries(own.map((k) => [k, form[k]])),
+      daily_prospect_limit: Number(form.daily_prospect_limit) || 0, daily_ai_limit_usd: Number(form.daily_ai_limit_usd) || 0 }, 'Settings saved');
     if (saved) setForm(saved);
-  };
-  const connect = async () => {
-    try {
-      const res = await api.get('/oauth/linkedin/connect', { params: { return_to: 'my-ai-agents' } });
-      window.location.href = res.data.authorization_url;
-    } catch (e) {
-      toast.error(errorText(e, 'Could not start the LinkedIn sign-in'));
-    }
-  };
-
-  const disconnect = async () => {
-    if (!window.confirm('Disconnect LinkedIn? Scheduled posts cannot go out until you connect again.')) return;
-    try {
-      await api.post('/oauth/linkedin/disconnect');
-      toast.success('LinkedIn disconnected');
-      onChanged();
-    } catch (e) {
-      toast.error(errorText(e, 'Could not disconnect'));
-    }
   };
 
   const box = `rounded-xl border p-5 space-y-5 ${s.card}`;
@@ -521,30 +474,12 @@ const SettingsTab = ({ linkedin, onChanged }) => {
   return (
     <div className="space-y-5 max-w-3xl">
       <div className={box}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className={`text-sm font-medium ${s.text}`}>LinkedIn account</p>
-            <p className={`text-sm ${s.muted}`}>{linkedin.connected ? `Connected as ${linkedin.name} until ${when(linkedin.expires_at)}` : 'Not connected'}</p>
-          </div>
-          <div className="flex gap-2">
-            {linkedin.connected && <Button variant="outline" className={s.outline} onClick={disconnect}>Disconnect</Button>}
-            <Button className={PRIMARY} onClick={connect}><Linkedin className="h-4 w-4 mr-1.5" />{linkedin.connected ? 'Reconnect' : 'Connect LinkedIn'}</Button>
-          </div>
-        </div>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <p id="live-posting" className={`text-sm font-medium ${s.text}`}>Live posting</p>
-            <p className={`text-sm ${s.muted}`}>Off means test mode: approved posts do not reach LinkedIn.</p>
-            {form.live_posting && form.test_mode && <p className="text-sm text-red-500">The server is holding everything in test mode.</p>}
-          </div>
-          <Switch aria-labelledby="live-posting" checked={form.live_posting} disabled={busy} onCheckedChange={(v) => toggle('live_posting', v, v ? 'Live posting is on' : 'Test mode is on')} />
-        </div>
         <div className="flex items-center justify-between gap-3">
           <div>
             <p id="agents-on" className={`text-sm font-medium ${s.text}`}>Agents</p>
             <p className={`text-sm ${s.muted}`}>Off means Claude cannot add companies or drafts.</p>
           </div>
-          <Switch aria-labelledby="agents-on" checked={form.agents_enabled} disabled={busy} onCheckedChange={(v) => toggle('agents_enabled', v, v ? 'Agents are on' : 'Agents are off')} />
+          <Switch aria-labelledby="agents-on" checked={form.agents_enabled} disabled={busy} onCheckedChange={toggle} />
         </div>
       </div>
 
@@ -557,13 +492,6 @@ const SettingsTab = ({ linkedin, onChanged }) => {
         <ListEditor label="Countries" items={form.countries} onChange={set('countries')} placeholder="Add a country" />
         <ListEditor multiline label="Client results" hint="Only real results you can stand behind. If this is empty, Claude makes no claims about results."
           items={form.proof_points} onChange={set('proof_points')} placeholder="Add a client result" />
-      </div>
-
-      <div className={box}>
-        <h2 className={`text-base font-semibold ${s.text}`}>LinkedIn posts</h2>
-        <ListEditor label="Posting times" hint="India time, 24-hour, such as 09:30. Two times means two posts a day."
-          items={form.post_times} onChange={set('post_times')} placeholder="Add a time" />
-        {area('content_plan', 'What to post about')}
       </div>
 
       <div className={box}>
@@ -584,8 +512,9 @@ const SettingsTab = ({ linkedin, onChanged }) => {
 const MyAIAgentsPage = () => {
   const s = useStyles();
   const [params, setParams] = useSearchParams();
-  const tab = TABS.some((t) => t.key === params.get('tab')) ? params.get('tab') : 'today';
-  const goTo = useCallback((key, month) => setParams(month ? { tab: key, month } : { tab: key }), [setParams]);
+  const asked = OLD_TABS[params.get('tab')] || params.get('tab');
+  const tab = TABS.some((t) => t.key === asked) ? asked : 'today';
+  const goTo = useCallback((key, view, month) => setParams({ tab: key, ...(view && { view }), ...(month && { month }) }), [setParams]);
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [version, setVersion] = useState(0);
@@ -599,11 +528,14 @@ const MyAIAgentsPage = () => {
 
   // Back from the LinkedIn sign-in.
   useEffect(() => {
-    const err = params.get('linkedin_error');
-    if (!err && !params.get('linkedin_connected')) return;
-    if (err) toast.error(LINKEDIN_ERRORS[err] || 'LinkedIn sign-in failed. Please try again.');
-    else toast.success('LinkedIn connected');
-    setParams({ tab: 'settings' }, { replace: true });
+    ['linkedin', 'instagram'].forEach((key) => {
+      const err = params.get(`${key}_error`);
+      if (!err && !params.get(`${key}_connected`)) return;
+      const name = key === 'linkedin' ? 'LinkedIn' : 'Instagram';
+      if (err) toast.error(SIGN_IN_ERRORS[err] || `${name} sign-in failed. Please try again.`);
+      else toast.success(`${name} connected`);
+      setParams({ tab: key, view: 'account' }, { replace: true });
+    });
   }, [params, setParams]);
 
   return (
@@ -630,17 +562,16 @@ const MyAIAgentsPage = () => {
           : <Loader2 className={`h-6 w-6 animate-spin mx-auto my-16 ${s.muted}`} />
         ) : (
           <>
-            {(!data.agents_enabled || data.test_mode) && (
+            {(!data.agents_enabled || data.channels[tab]?.test_mode) && (
               <div className={`flex items-center gap-2 text-sm rounded-lg px-3 py-2 mb-5 ${s.soft} ${s.text}`}>
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-                <span>{[!data.agents_enabled && 'Agents are switched off.', data.test_mode && 'Test mode: approved posts do not reach LinkedIn.'].filter(Boolean).join(' ')}</span>
+                <span>{[!data.agents_enabled && 'Agents are switched off.', data.channels[tab]?.test_mode && `Test mode: approved posts do not reach ${tab === 'linkedin' ? 'LinkedIn' : 'Instagram'}. Turn on Live posting in Account.`].filter(Boolean).join(' ')}</span>
               </div>
             )}
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}
             {tab === 'prospects' && <ProspectsTab counts={data.counts} version={version} openProspect={(id, added) => { setOpenId(id); if (added) load(); }} />}
-            {tab === 'posts' && <ContentCalendar data={data} onChanged={load} />}
-            {tab === 'analytics' && <Analytics />}
-            {tab === 'settings' && <SettingsTab linkedin={data.linkedin} onChanged={load} />}
+            {data.channels[tab] && <SocialAgent key={tab} channel={tab} data={data} onChanged={load} />}
+            {tab === 'settings' && <SettingsTab onChanged={load} />}
           </>
         )}
       </div>

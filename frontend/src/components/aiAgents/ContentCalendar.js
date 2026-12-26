@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import {
   AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, List, Loader2, Pencil, Plus, Sparkles, Trash2, X,
 } from 'lucide-react';
-import api from '../../utils/api';
+import api, { API_BASE } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
@@ -15,7 +15,11 @@ import { Empty, errorText, PRIMARY, Tag, useStyles } from './shared';
 
 // Dates and times here are always India time, the same as the server's.
 
-const POST_MAX = 3000;
+const CHANNEL = {
+  linkedin: { name: 'LinkedIn', max: 3000, formats: ['text', 'image', 'carousel'] },
+  instagram: { name: 'Instagram', max: 2200, formats: ['image', 'carousel', 'reel'] },
+};
+const VIDEO_MAX = 300 * 1024 * 1024;
 const STATUS = {
   draft: { label: 'Needs approval', color: '#b45309' },
   scheduled: { label: 'Approved', color: '#2563eb' },
@@ -23,7 +27,7 @@ const STATUS = {
   published: { label: 'Posted', color: '#15803d' },
   tested: { label: 'Test only, not posted', color: '#71717a' },
   failed: { label: 'Failed', color: '#dc2626' },
-  check: { label: 'Check LinkedIn', color: '#dc2626' },
+  check: { label: 'Check your profile', color: '#dc2626' },
 };
 const FILTERS = [
   { key: 'all', label: 'All', test: () => true },
@@ -32,7 +36,7 @@ const FILTERS = [
   { key: 'published', label: 'Posted', test: (p) => p.status === 'published' },
   { key: 'problem', label: 'Problems', test: (p) => ['failed', 'check', 'tested'].includes(p.status) },
 ];
-const FORMAT = { text: 'Text', image: 'Image', carousel: 'Carousel' };
+const FORMAT = { text: 'Text', image: 'Image', carousel: 'Carousel', reel: 'Reel' };
 const THEMES = { dark: 'Dark', light: 'Light', green: 'Green' };
 const EDITABLE = ['draft', 'scheduled', 'failed', 'tested'];
 
@@ -48,10 +52,11 @@ const addMonths = (month, n) => {
 };
 const byTime = (a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
 
-const fillPrompt = (month, dates) => `Use the Drawlead tools to complete my LinkedIn content calendar for ${monthText(month)}.
-Call ai_agents_calendar for ${month} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts. Then check that no day is left empty.`;
-const claudePrompt = (month) => `Use the Drawlead tools to write my LinkedIn content calendar for ${monthText(month)}.
-Call ai_agents_calendar for ${month} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (text, images and carousels) and save them all with ai_agents_save_posts. I will approve them in Drawlead OS.`;
+const reelNote = (channel) => (channel === 'instagram' ? ' For each reel write the caption and a video script. If you can make the video, save its direct link as video_url; otherwise I will upload the video.' : '');
+const fillPrompt = (channel, month, dates) => `Use the Drawlead tools to complete my ${CHANNEL[channel].name} content calendar for ${monthText(month)}.
+Call ai_agents_calendar for ${month} with channel ${channel} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts, channel ${channel}.${reelNote(channel)} Then check that no day is left empty.`;
+const claudePrompt = (channel, month) => `Use the Drawlead tools to write my ${CHANNEL[channel].name} content calendar for ${monthText(month)}.
+Call ai_agents_calendar for ${month} with channel ${channel} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, channel ${channel}.${reelNote(channel)} I will approve them in Drawlead OS.`;
 
 // The server draws the slide; it needs our login, so it can't be a plain <img src>.
 const SlideImage = ({ post, index = 0, width, className = '' }) => {
@@ -88,34 +93,85 @@ const SlideImage = ({ post, index = 0, width, className = '' }) => {
 // ============== EDIT ==============
 
 const blankSlide = () => ({ heading: '', text: '', points: '' });
-const toForm = (post, month) => {
+const toForm = (post, month, channel) => {
   const today = istNow().slice(0, 10);
   const tomorrow = new Date(utcDay(today).getTime() + 86400000).toISOString().slice(0, 10);
   const first = month > today.slice(0, 7) ? `${month}-01` : tomorrow;
   return {
-    topic: post.topic || '', body: post.body || '', format: post.format || 'text', theme: post.theme || 'dark',
+    topic: post.topic || '', body: post.body || '', format: post.format || CHANNEL[channel].formats[0], theme: post.theme || 'dark',
     date: post.post_id ? post.date || '' : post.date || first, time: post.time || '09:30',
-    slides: (post.slides || []).map((x) => ({ ...x, points: (x.points || []).join('\n') })),
+    video: post.video || null, script: post.video_script || '',
+    slides: (post.slides || (channel === 'instagram' ? [blankSlide()] : [])).map((x) => ({ ...x, points: (x.points || []).join('\n') })),
   };
 };
 
-const PostEditor = ({ post, month, onClose, onSaved }) => {
+// A file can be larger than one request may be, so it goes up in pieces.
+const uploadVideo = async (file, onProgress) => {
+  const { data: m } = await api.post('/ai-agents/media', { name: file.name, size: file.size });
+  const count = Math.ceil(file.size / m.chunk);
+  for (let n = 0; n < count; n += 1) {
+    const send = () => api.put(`/ai-agents/media/${m.media_id}/${n}`, file.slice(n * m.chunk, (n + 1) * m.chunk), { headers: { 'Content-Type': 'application/octet-stream' } });
+    try {
+      await send();
+    } catch (e) {
+      if (e.response && e.response.status < 500) throw e;
+      await send(); // the same piece again does no harm
+    }
+    onProgress(Math.round((100 * (n + 1)) / count));
+  }
+  const { data: video } = await api.post(`/ai-agents/media/${m.media_id}/finish`);
+  return { ...video, media_id: m.media_id };
+};
+
+const VideoField = ({ video, onChange, onBusy }) => {
   const s = useStyles();
-  const [form, setForm] = useState(() => toForm(post, month));
+  const [progress, setProgress] = useState(null);
+  const pick = async (file) => {
+    if (!file) return;
+    if (file.size > VIDEO_MAX) { toast.error('The video can have at most 300 MB'); return; }
+    setProgress(0);
+    onBusy(true);
+    try {
+      onChange(await uploadVideo(file, setProgress));
+    } catch (e) {
+      toast.error(errorText(e, 'The upload stopped. Please try again.'));
+    } finally {
+      setProgress(null);
+      onBusy(false);
+    }
+  };
+  return (
+    <div className={`rounded-lg border p-3 ${s.border}`}>
+      <p className="text-sm font-medium">Video</p>
+      <p className={`text-sm mt-0.5 break-words ${s.muted}`}>
+        {progress !== null ? `Uploading ${progress}%` : video?.status === 'ready' ? `${video.name} (${Math.max(1, Math.round(video.size / 1048576))} MB)`
+          : video?.status === 'fetching' ? 'Getting the video from the link Claude gave' : video?.status === 'failed' ? video.error : 'MP4 or MOV, 3 seconds to 15 minutes, at most 300 MB. Upright 9:16 looks best.'}</p>
+      {progress !== null ? <div className={`h-1.5 rounded mt-2 ${s.soft}`}><div className="h-1.5 rounded bg-[#6366f1]" style={{ width: `${progress}%` }} /></div> : (
+        <input type="file" accept="video/mp4,video/quicktime,.mp4,.mov" aria-label="Video file" className="mt-2 text-sm max-w-full" onChange={(e) => pick(e.target.files[0])} />
+      )}
+    </div>
+  );
+};
+
+const PostEditor = ({ post, month, channel, onClose, onSaved }) => {
+  const s = useStyles();
+  const [form, setForm] = useState(() => toForm(post, month, channel));
+  const POST_MAX = CHANNEL[channel].max;
   const [busy, setBusy] = useState(false);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const setFormat = (format) => {
-    const need = { text: 0, image: 1, carousel: 2 }[format];
+    const need = { image: 1, carousel: 2 }[format] || 0;
     const slides = [...form.slides];
     while (slides.length < need) slides.push(blankSlide());
     set({ format, slides });
   };
   const setSlide = (i, patch) => set({ slides: form.slides.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
-  const shown = form.format === 'text' ? [] : form.format === 'image' ? form.slides.slice(0, 1) : form.slides;
+  const shown = ['text', 'reel'].includes(form.format) ? [] : form.format === 'image' ? form.slides.slice(0, 1) : form.slides;
   const save = async () => {
     setBusy(true);
     const data = {
-      topic: form.topic, body: form.body, format: form.format, theme: form.theme,
+      channel, topic: form.topic, body: form.body, format: form.format, theme: form.theme,
+      ...(form.format === 'reel' && { video_script: form.script, ...(form.video?.media_id && { video_id: form.video.media_id }) }),
       planned_at: form.date ? toInstant(form.date, form.time || '09:30') : null,
       slides: shown.map((x) => ({ ...x, points: x.points.split('\n').map((t) => t.trim()).filter(Boolean) })),
     };
@@ -144,18 +200,23 @@ const PostEditor = ({ post, month, onClose, onSaved }) => {
             <Input type="time" className={`mt-1 ${s.input}`} value={form.time} onChange={(e) => set({ time: e.target.value })} /></label>
           <label className={label}>Format
             <select className={select} value={form.format} onChange={(e) => setFormat(e.target.value)}>
-              {Object.entries(FORMAT).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              {CHANNEL[channel].formats.map((k) => <option key={k} value={k}>{FORMAT[k]}</option>)}
             </select></label>
-          {form.format !== 'text' && (
+          {shown.length > 0 && (
             <label className={label}>Colour
               <select className={select} value={form.theme} onChange={(e) => set({ theme: e.target.value })}>
                 {Object.entries(THEMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select></label>
           )}
         </div>
-        <label className={label}>Post
+        {form.format === 'reel' && <VideoField video={form.video} onBusy={setBusy} onChange={(video) => set({ video })} />}
+        <label className={label}>{channel === 'instagram' ? 'Caption' : 'Post'}
           <Textarea rows={10} className={`mt-1 ${s.input}`} value={form.body} onChange={(e) => set({ body: e.target.value })} /></label>
         <p className={`text-xs ${form.body.length > POST_MAX ? 'text-red-500' : s.muted}`}>{form.body.length} / {POST_MAX}</p>
+        {form.format === 'reel' && (
+          <label className={label}>Video script (only for you)
+            <Textarea rows={5} className={`mt-1 ${s.input}`} value={form.script} onChange={(e) => set({ script: e.target.value })} /></label>
+        )}
         {shown.map((slide, i) => (
           <div key={i} className={`rounded-lg border p-3 space-y-2 ${s.border}`}>
             <div className="flex items-center justify-between">
@@ -181,6 +242,26 @@ const PostEditor = ({ post, month, onClose, onSaved }) => {
 
 // ============== VIEW ==============
 
+const VideoPlayer = ({ post }) => {
+  const s = useStyles();
+  const status = post.video?.status;
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let gone = false;
+    setSrc('');
+    if (status === 'ready') {
+      api.post(`/ai-agents/posts/${post.post_id}/video-link`).then((r) => !gone && setSrc(new URL(r.data.path, API_BASE.startsWith('http') ? API_BASE : window.location.origin).href)).catch(() => {});
+    }
+    return () => { gone = true; };
+  }, [post.post_id, post.rev, status]);
+  const note = { ready: 'Loading the video', fetching: 'Getting the video', failed: post.video?.error, removed: 'The video is on Instagram' }[status] || 'No video yet';
+  return (
+    <div className={`aspect-[9/16] w-full max-w-[260px] mx-auto rounded-md overflow-hidden flex items-center justify-center ${s.soft}`}>
+      {src ? <video src={src} controls playsInline preload="metadata" className="w-full h-full object-contain" /> : <span className={`text-sm p-4 text-center ${s.muted}`}>{note}</span>}
+    </div>
+  );
+};
+
 const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload }) => {
   const s = useStyles();
   const [slide, setSlide] = useState(0);
@@ -204,6 +285,8 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
     }
   };
   const canApprove = ['draft', 'failed', 'tested'].includes(post.status);
+  const { name } = CHANNEL[post.channel];
+  const noVideo = post.format === 'reel' && post.video?.status !== 'ready';
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className={`${s.card} ${s.text} max-w-4xl max-h-[92vh] overflow-y-auto`} aria-describedby={undefined} data-testid="post-viewer">
@@ -216,7 +299,8 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
           <span className={s.muted}>{FORMAT[post.format]}</span>
         </div>
         {post.error && <p className="text-sm text-red-500 break-words">{post.error}</p>}
-        <div className={count ? 'grid md:grid-cols-[320px_1fr] gap-5' : ''}>
+        <div className={count || post.format === 'reel' ? 'grid md:grid-cols-[320px_1fr] gap-5' : ''}>
+          {post.format === 'reel' && <VideoPlayer post={post} />}
           {count > 0 && (
             <div>
               <SlideImage post={post} index={index} width={720} className="w-full max-w-[320px] mx-auto" />
@@ -229,11 +313,18 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
               )}
             </div>
           )}
-          <p className="text-sm whitespace-pre-wrap break-words min-w-0 max-w-[68ch]">{post.body}</p>
+          <div className="min-w-0 max-w-[68ch] text-sm">
+            <p className="whitespace-pre-wrap break-words">{post.body}</p>
+            {post.video_script && (
+              <details className="mt-4" open={noVideo}><summary className="cursor-pointer font-medium">Video script</summary>
+                <p className={`mt-1 whitespace-pre-wrap break-words ${s.muted}`}>{post.video_script}</p></details>
+            )}
+          </div>
         </div>
-        {post.status === 'published' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
+        {post.status === 'published' && post.channel === 'linkedin' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
         <div className={`flex flex-wrap items-center gap-2 border-t pt-4 ${s.border}`}>
-          {canApprove && (isFuture(post)
+          {canApprove && noVideo && post.video?.status !== 'fetching' && <Button size="sm" className={PRIMARY} onClick={() => onEdit(post)}>Add the video</Button>}
+          {canApprove && !noVideo && (isFuture(post)
             ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />Approve</Button>
             : <Button size="sm" className={PRIMARY} onClick={() => onEdit(post)}>{post.date ? 'Choose a new date' : 'Choose a date'}</Button>)}
           {post.status === 'scheduled' && <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/unschedule`), 'Approval removed')}>Remove approval</Button>}
@@ -246,13 +337,13 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
           )}
           {post.status === 'check' && (
             <>
-              <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: true }), 'Marked as posted')}>It is on LinkedIn</Button>
+              <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: true }), 'Marked as posted')}>It is on {name}</Button>
               <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: false }), 'Moved back to drafts')}>It is not there</Button>
             </>
           )}
-          {post.linkedin_urn && (
+          {post.link && (
             <Button size="sm" variant="outline" className={s.outline} asChild>
-              <a href={`https://www.linkedin.com/feed/update/${encodeURIComponent(post.linkedin_urn)}/`} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4 mr-1.5" />View on LinkedIn</a>
+              <a href={post.link} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4 mr-1.5" />View on {name}</a>
             </Button>
           )}
           <div className="flex items-center gap-1 ml-auto">
@@ -268,6 +359,8 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
 
 // ============== LIST AND MONTH ==============
 
+const canApproveNow = (p) => p.status === 'draft' && isFuture(p) && (p.format !== 'reel' || p.video?.status === 'ready');
+
 const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
   const s = useStyles();
   const st = STATUS[post.status] || STATUS.draft;
@@ -281,13 +374,18 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
             {post.time && <span className="tabular-nums">{post.time}</span>}
             <Tag color={st.color}>{st.label}</Tag>
             <span>{FORMAT[post.format]}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
+            {post.format === 'reel' && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : 'Needs a video'}</span>}
             {post.comments_waiting > 0 && <span className="text-[#6366f1] font-medium">{post.comments_waiting} to reply</span>}
           </span>
           <span className={`block text-sm font-medium mt-1 break-words ${s.text}`}>{post.topic || 'Post without a title'}</span>
           <span className={`text-sm line-clamp-2 break-words ${s.muted}`}>{post.body}</span>
         </span>
       </button>
-      {post.status === 'draft' && isFuture(post) && (
+      {post.link && (
+        <a href={post.link} target="_blank" rel="noopener noreferrer" className="shrink-0 inline-flex items-center gap-1.5 text-sm text-[#6366f1] py-1">
+          <ExternalLink className="h-4 w-4" /><span className="sr-only sm:not-sr-only">Open post</span></a>
+      )}
+      {canApproveNow(post) && (
         <Button size="sm" variant="outline" className={`shrink-0 ${s.outline}`} disabled={busy} onClick={onApprove}>
           <Check className="h-4 w-4 sm:mr-1.5" /><span className="sr-only sm:not-sr-only">Approve</span></Button>
       )}
@@ -335,10 +433,10 @@ const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
 
 // ============== TAB ==============
 
-const ContentCalendar = ({ data, onChanged }) => {
+const ContentCalendar = ({ channel, data, onChanged }) => {
   const s = useStyles();
   const [params, setParams] = useSearchParams();
-  const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(params.get('month') || '') ? params.get('month') : data.posts_month;
+  const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(params.get('month') || '') ? params.get('month') : data.channels[channel].month;
   const [posts, setPosts] = useState(null);
   const [filter, setFilter] = useState('all');
   const [view, setView] = useState('list');
@@ -350,10 +448,10 @@ const ContentCalendar = ({ data, onChanged }) => {
   wanted.current = month;
 
   const load = useCallback(() => {
-    api.get('/ai-agents/posts', { params: { month } })
+    api.get('/ai-agents/posts', { params: { month, channel } })
       .then((r) => { if (wanted.current === month) setPosts(r.data); })
       .catch((e) => { if (wanted.current === month) { setPosts((p) => p || []); toast.error(errorText(e, 'Could not load the posts')); } });
-  }, [month]);
+  }, [month, channel]);
   useEffect(() => { setPosts(null); setPicked([]); load(); }, [load]);
   // Claude saves posts from another tab: show them when the user comes back.
   useEffect(() => {
@@ -361,8 +459,14 @@ const ContentCalendar = ({ data, onChanged }) => {
     document.addEventListener('visibilitychange', back);
     return () => document.removeEventListener('visibilitychange', back);
   }, [load]);
+  const fetching = !!posts?.some((p) => p.video?.status === 'fetching');
+  useEffect(() => {
+    if (!fetching) return undefined;
+    const timer = setInterval(load, 10000);
+    return () => clearInterval(timer);
+  }, [fetching, load]);
   const reload = () => { load(); onChanged(); };
-  const goMonth = (m) => setParams({ tab: 'posts', month: m });
+  const goMonth = (m) => setParams({ tab: channel, view: 'calendar', month: m });
 
   const dated = useMemo(() => (posts || []).filter((p) => p.date).sort(byTime), [posts]);
   const undated = useMemo(() => (posts || []).filter((p) => !p.date), [posts]);
@@ -371,10 +475,10 @@ const ContentCalendar = ({ data, onChanged }) => {
   const shownUndated = undated.filter(test);
   const inOrder = [...shownUndated, ...shown];
   const all = [...undated, ...dated];
-  const waiting = dated.filter((p) => p.status === 'draft' && isFuture(p));
+  const waiting = dated.filter(canApproveNow);
   const selected = all.filter((p) => picked.includes(p.post_id) && EDITABLE.includes(p.status));
   const selectable = inOrder.filter((p) => EDITABLE.includes(p.status));
-  const lateForLogin = data.linkedin.connected
+  const lateForLogin = channel === 'linkedin' && data.linkedin.connected // Instagram renews by itself
     ? dated.filter((p) => ['draft', 'scheduled'].includes(p.status) && new Date(toInstant(p.date, p.time)) > new Date(data.linkedin.expires_at)).length : 0;
   const open = all.find((p) => p.post_id === openId);
   const at = inOrder.findIndex((p) => p.post_id === openId);
@@ -394,7 +498,8 @@ const ContentCalendar = ({ data, onChanged }) => {
     }
   };
   const approveMany = (list) => {
-    const what = data.test_mode ? 'Test mode is on, so they will not reach LinkedIn.' : 'Each one goes out on your LinkedIn profile at its date and time.';
+    const { name } = CHANNEL[channel];
+    const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on your ${name} profile at its date and time.`;
     if (window.confirm(`Approve ${list.length} ${list.length === 1 ? 'post' : 'posts'}? ${what}`)) approve(list);
   };
   const deletePicked = async () => {
@@ -412,7 +517,7 @@ const ContentCalendar = ({ data, onChanged }) => {
     }
   };
   const askClaude = () => {
-    const text = dated.length ? fillPrompt(month, empty) : claudePrompt(month);
+    const text = dated.length ? fillPrompt(channel, month, empty) : claudePrompt(channel, month);
     navigator.clipboard?.writeText(text).catch(() => {});
     window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
     toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -446,7 +551,7 @@ const ContentCalendar = ({ data, onChanged }) => {
       {lateForLogin > 0 && (
         <div className={`flex items-start gap-2 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
-          <span>{lateForLogin} {lateForLogin === 1 ? 'post is' : 'posts are'} planned after your LinkedIn sign-in ends on {new Date(data.linkedin.expires_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' })}. Reconnect in Settings before that day, or they will fail.</span>
+          <span>{lateForLogin} {lateForLogin === 1 ? 'post is' : 'posts are'} planned after your LinkedIn sign-in ends on {new Date(data.linkedin.expires_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', timeZone: 'Asia/Kolkata' })}. Reconnect in Account before that day, or they will fail.</span>
         </div>
       )}
 
@@ -521,7 +626,7 @@ const ContentCalendar = ({ data, onChanged }) => {
           position={{ n: at + 1 || 1, total: Math.max(inOrder.length, 1), prev: inOrder[at - 1]?.post_id, next: at >= 0 ? inOrder[at + 1]?.post_id : undefined }} />
       )}
       {editing && (
-        <PostEditor key={editing.post_id || 'new'} post={editing} month={month} onClose={() => setEditing(null)}
+        <PostEditor key={editing.post_id || 'new'} post={editing} month={month} channel={channel} onClose={() => setEditing(null)}
           onSaved={(p) => { setEditing(null); if (p.date && p.date.slice(0, 7) !== month) { setOpenId(null); goMonth(p.date.slice(0, 7)); } reload(); }} />
       )}
     </div>

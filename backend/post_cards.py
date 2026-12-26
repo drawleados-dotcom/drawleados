@@ -155,3 +155,10 @@ def carousel_pdf(slides: List[dict], theme: str) -> bytes:
     out = io.BytesIO()
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=144, quality=92)
     return out.getvalue()
+
+
+def slide_jpeg(slides: List[dict], index: int, theme: str) -> bytes:
+    """Instagram takes only JPEG."""
+    out = io.BytesIO()
+    draw_slide(slides, index, theme).save(out, "JPEG", quality=93)
+    return out.getvalue()
