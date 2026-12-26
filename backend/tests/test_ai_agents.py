@@ -21,6 +21,7 @@ import ai_agents_routes as agents
 import ai_analytics
 import ai_comments
 import ai_engine
+import ai_instagram
 import leads_v2_routes
 import linkedin_routes
 import post_cards
@@ -57,12 +58,14 @@ def env(monkeypatch):
 
     async def seed():
         await agents.ensure_indexes()
+        await ai_instagram.ensure_indexes()
         await db.users.insert_one(dict(BOSS))
     run(seed())
     app = FastAPI()
     app.include_router(agents.ai_agents_router)
     app.include_router(ai_comments.ai_comments_router)
     app.include_router(ai_analytics.ai_analytics_router)
+    app.include_router(ai_instagram.ai_instagram_router)
     ai_engine.init_ai_engine(db)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("AI_AGENTS_MODEL", raising=False)
@@ -859,3 +862,226 @@ def test_review_limits(env):
     assert upload(env, b"x").status_code == 403
     assert env.api.post(f"/ai-agents/analytics/{MONTH}/review").status_code == 403
     assert "error" in tool("ai_agents_analytics", user=env.who["user"], month=MONTH)
+
+
+# ---- Instagram
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 40
+
+
+def insta_live(env):
+    run(env.db.instagram_accounts.insert_one({
+        "user_id": "u1", "is_active": True, "ig_id": "77", "username": "drawlead", "access_token": "SECRET", "token_expiry": utc(days=50), "refreshed_at": utc()}))
+    assert env.api.put("/ai-agents/settings", json={"instagram_live_posting": True}).status_code == 200
+
+
+def fake_meta(env, **answers):
+    """Stands in for Instagram. `answers` replaces one step: publish, status, permalink."""
+    calls = []
+
+    def request(method, url, token="", **kw):
+        calls.append((method, url.split(".com/")[1], kw.get("json") or kw.get("params")))
+        step = "publish" if url.endswith("media_publish") else "create" if url.endswith("/media") and method == "POST" else \
+            "status" if "status_code" in str(kw.get("params")) else "permalink"
+        answer = answers.get(step, {"publish": {"id": "900"}, "create": {"id": f"c{len(calls)}"}, "status": {"status_code": "FINISHED"},
+                                    "permalink": {"permalink": "https://www.instagram.com/reel/abc/"}}[step])
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+    env.monkeypatch.setattr(ai_instagram, "POLL", 0)
+    return calls
+
+
+def upload_video(env, data=MP4):
+    m = env.api.post("/ai-agents/media", json={"name": "a.mp4", "size": len(data)}).json()
+    for n in range(0, -(-len(data) // m["chunk"])):
+        r = env.api.put(f"/ai-agents/media/{m['media_id']}/{n}", content=data[n * m["chunk"]:(n + 1) * m["chunk"]])
+        assert r.status_code == 200, r.text
+    assert env.api.post(f"/ai-agents/media/{m['media_id']}/finish").json()["status"] == "ready"
+    return m["media_id"]
+
+
+def insta_due(env, **post):
+    p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "Hello", "topic": "T", **post})
+    assert p.status_code == 200, p.text
+    p = p.json()
+    r = env.api.post(f"/ai-agents/posts/{p['post_id']}/schedule", json={"scheduled_at": utc(seconds=-5).isoformat(), "rev": p["rev"]})
+    assert r.status_code == 200, r.text
+    return p["post_id"]
+
+
+def insta_posts(env, **params):
+    return env.api.get("/ai-agents/posts", params={"channel": "instagram", **params}).json()
+
+
+def test_reel_goes_out_once_with_its_link(env):
+    insta_live(env)
+    calls = fake_meta(env)
+    pid = insta_due(env, format="reel", video_id=upload_video(env))
+    run(agents.publish_due_posts())  # the LinkedIn round leaves it alone
+    assert not calls
+    run(ai_instagram.publish_instagram_due())
+    run(ai_instagram.publish_instagram_due())
+    assert [c[1].split("/")[-1] for c in calls].count("media_publish") == 1
+    made = calls[0][2]
+    assert made["media_type"] == "REELS" and made["caption"] == "Hello" and made["video_url"].startswith("https://os.drawlead.com/api/ai-agents/public/")
+    p = insta_posts(env)[0]
+    assert (p["post_id"], p["status"], p["link"]) == (pid, "published", "https://www.instagram.com/reel/abc/")
+    assert env.api.get("/ai-agents/posts").json() == []  # not in the LinkedIn calendar
+    assert run(env.db.ai_public_links.count_documents({})) == 0
+
+
+def test_carousel_container_order(env):
+    insta_live(env)
+    calls = fake_meta(env)
+    insta_due(env, format="carousel", slides=[{"heading": "A"}, {"heading": "B"}])
+    run(ai_instagram.publish_instagram_due())
+    made = [c[2] for c in calls if c[0] == "POST"]
+    assert made[0]["is_carousel_item"] and "caption" not in made[0]
+    assert made[2]["media_type"] == "CAROUSEL" and len(made[2]["children"].split(",")) == 2 and made[3] == {"creation_id": insta_id(calls)}
+
+
+def insta_id(calls):
+    return [f"c{i}" for i, c in enumerate(calls, 1) if c[0] == "POST" and c[1].endswith("/media")][-1]
+
+
+@pytest.mark.parametrize("answers,status", [
+    ({"publish": ai_instagram.InstagramUnclear("Timeout")}, "check"),
+    ({"publish": ai_instagram.InstagramUnclear("Timeout"), "status": {"status_code": "PUBLISHED"}}, None),
+    ({"publish": HTTPException(502, "Instagram said no: limit")}, "failed"),
+    ({"create": ai_instagram.InstagramUnclear("Timeout")}, "failed"),
+    ({"status": {"status_code": "ERROR", "status": "bad codec"}}, "failed"),
+    ({"permalink": ai_instagram.InstagramUnclear("Timeout")}, "published"),
+])
+def test_instagram_answers(env, answers, status):
+    if status is None:  # prepared first, then the unclear answer, then "it is live"
+        answers, status = {"publish": answers["publish"]}, "published"
+        insta_live(env)
+        fake_meta(env, **answers)
+        inner, seen = ai_instagram._request, []
+
+        def request(method, url, token="", **kw):
+            if "status_code" in str(kw.get("params")):
+                seen.append(1)
+                return {"status_code": "FINISHED" if len(seen) == 1 else "PUBLISHED"}
+            return inner(method, url, token, **kw)
+        env.monkeypatch.setattr(ai_instagram, "_request", request)
+    else:
+        insta_live(env)
+        fake_meta(env, **answers)
+    insta_due(env, format="image", slides=[{"heading": "A"}])
+    run(ai_instagram.publish_instagram_due())
+    assert insta_posts(env)[0]["status"] == status
+
+
+def test_instagram_has_its_own_test_mode(env):
+    go_live(env)  # LinkedIn only
+    calls = fake_meta(env)
+    insta_due(env, format="image", slides=[{"heading": "A"}])
+    run(ai_instagram.publish_instagram_due())
+    assert not calls and insta_posts(env)[0]["status"] == "tested"
+
+
+def test_reel_needs_its_video(env):
+    p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_script": "Hook"}).json()
+    approve = lambda q: env.api.post(f"/ai-agents/posts/{q['post_id']}/schedule", json={"scheduled_at": utc(hours=1).isoformat(), "rev": q["rev"]})
+    assert approve(p).status_code == 400
+    q = env.api.put(f"/ai-agents/posts/{p['post_id']}", json={"body": "x", "video_id": upload_video(env)}).json()
+    assert q["video"]["status"] == "ready" and q["video_script"] == "Hook" and q["rev"] != p["rev"]
+    assert approve(p).status_code == 409 and approve(q).status_code == 200
+    for bad in ({"format": "text"}, {"format": "reel", "body": "x" * 2201}, {"format": "reel", "body": "#a " * 31}, {"format": "reel", "video_id": "nope"}):
+        assert env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "x", **bad}).status_code == 400
+    assert env.api.post("/ai-agents/posts", json={"body": "x", "format": "reel"}).status_code == 400
+
+
+def test_video_upload_and_player(env, monkeypatch):
+    monkeypatch.setattr(ai_instagram, "CHUNK", 4000)
+    p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_id": upload_video(env)}).json()
+    path = env.api.post(f"/ai-agents/posts/{p['post_id']}/video-link").json()["path"].removeprefix("/api")
+    env.who["user"] = {"role": ""}  # no login needed for the random link
+    assert env.api.get(path).content == MP4
+    r = env.api.get(path, headers={"Range": "bytes=3990-8010"})
+    assert r.status_code == 206 and r.content == MP4[3990:8011] and r.headers["content-range"] == f"bytes 3990-8010/{len(MP4)}"
+    assert env.api.get(path, headers={"Range": "bytes=-5"}).content == MP4[-5:]
+    assert env.api.get(path, headers={"Range": "bytes=999999-"}).status_code == 416
+    assert env.api.head(path).headers["content-length"] == str(len(MP4))
+    assert env.api.get(path + "x").status_code == 404
+    run(env.db.ai_public_links.update_many({}, {"$set": {"expires_at": utc(hours=-1)}}))
+    assert env.api.get(path).status_code == 404
+    assert env.api.post("/ai-agents/media", json={"name": "a", "size": 1}).status_code == 403
+
+
+def test_uploads_are_checked(env):
+    assert env.api.post("/ai-agents/media", json={"name": "a", "size": ai_instagram.VIDEO_MAX + 1}).status_code == 400
+    m = env.api.post("/ai-agents/media", json={"name": "a", "size": 20}).json()["media_id"]
+    assert env.api.put(f"/ai-agents/media/{m}/0", content=b"<html>" + b"x" * 14).status_code == 400
+    assert env.api.put(f"/ai-agents/media/{m}/0", content=MP4[:19]).status_code == 400
+    assert env.api.put(f"/ai-agents/media/{m}/1", content=MP4[:20]).status_code == 404
+    assert env.api.post(f"/ai-agents/media/{m}/finish").status_code == 400
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "172.17.0.1"])
+def test_video_link_cannot_reach_inside(monkeypatch, ip):
+    monkeypatch.setattr(ai_instagram.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", ("8.8.8.8", 443)), (0, 0, 0, "", (ip, 443))])
+    with pytest.raises(HTTPException):
+        ai_instagram._download("https://innocent.example/v.mp4", None)
+    for url in ("http://x.example/v.mp4", "https://x.example:8443/v.mp4", "file:///etc/passwd"):
+        with pytest.raises(HTTPException):
+            ai_instagram._download(url, None)
+
+
+def test_claude_fills_instagram_with_reels(env):
+    month = next_month()
+    plan = tool("ai_agents_calendar", month=month, channel="instagram")
+    assert plan["channel"] == "instagram" and plan["open_slots"][0].endswith("18:00")
+    reel = cal_post(1, time="18:00", format="reel", video_url="https://cdn.example/v.mp4?sig=1", video_script="Hook")
+    r = tool("ai_agents_save_posts", channel="instagram", posts=[reel, cal_post(2, time="18:00", format="reel"), cal_post(3, format="text")])
+    assert len(r["saved"]) == 2 and len(r["not_saved"]) == 1
+    assert tool("ai_agents_calendar", month=month)["posts"] == []  # LinkedIn is untouched
+
+    def download(url, out):
+        out.write(MP4)
+        return len(MP4)
+    env.monkeypatch.setattr(ai_instagram, "_download", download)
+    run(ai_instagram.fetch_videos())
+    one, two = sorted(insta_posts(env, month=month), key=lambda p: p["date"])
+    assert one["video"] == {"status": "ready", "name": "v.mp4", "size": len(MP4)} and two["video"] is None
+    env.monkeypatch.setattr(ai_instagram, "_download", lambda *a: (_ for _ in ()).throw(HTTPException(400, "The link is a page")))
+    assert tool("ai_agents_update_post", post_id=two["post_id"], video_url="https://cdn.example/w.mp4")["saved"]
+    run(ai_instagram.fetch_videos())
+    video = next(p for p in insta_posts(env, month=month) if p["post_id"] == two["post_id"])["video"]
+    assert video == {"status": "failed", "error": "The link is a page"}
+
+
+def test_instagram_sign_in(env):
+    assert env.api.get("/oauth/instagram/connect").status_code == 409
+    env.monkeypatch.setattr(ai_instagram, "APP_ID", "1")
+    env.monkeypatch.setattr(ai_instagram, "APP_SECRET", "s")
+    url = env.api.get("/oauth/instagram/connect").json()["authorization_url"]
+    state = url.split("state=")[1]
+
+    def request(method, u, token="", **kw):
+        return {"access_token": "short"} if "oauth" in u else {"access_token": "long", "expires_in": 5184000} if u.endswith("access_token") else \
+            {"user_id": 77, "username": "drawlead", "account_type": "MEDIA_CREATOR"}
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+    go = lambda s: env.api.get("/oauth/instagram/callback", params={"code": "c", "state": s}, follow_redirects=False).headers["location"]
+    assert "instagram_error" in go("other")
+    assert go(state) == "https://os.drawlead.com/my-ai-agents?instagram_connected=true"
+    assert "instagram_error" in go(state)  # works once
+    o = env.api.get("/ai-agents/overview")
+    assert o.json()["instagram"]["name"] == "drawlead" and "long" not in o.text
+    # Renewed after a week without the owner.
+    run(env.db.instagram_accounts.update_one({}, {"$set": {"refreshed_at": utc(days=-8), "token_expiry": utc(days=52)}}))
+    run(ai_instagram.refresh_tokens())
+    assert agents._aware(run(env.db.instagram_accounts.find_one({}))["token_expiry"]) > utc(days=59)
+    env.api.post("/oauth/instagram/disconnect")
+    assert not env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
+
+
+def test_old_videos_are_removed(env):
+    kept, unused = upload_video(env), upload_video(env)
+    env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_id": kept})
+    run(env.db.ai_media.update_many({}, {"$set": {"created_at": utc(days=-3)}}))
+    run(ai_instagram.clean_up())
+    assert run(env.db.ai_media.distinct("media_id")) == [kept] and run(env.db.ai_media_chunks.distinct("media_id")) == [kept]

@@ -1,0 +1,506 @@
+"""
+My AI Agents: the Instagram account, videos for Reels, and posting to Instagram.
+
+Uses Meta's official "Instagram API with Instagram login" for the owner's own
+professional account. The calendar, approval and scheduling are the same ones
+LinkedIn uses (ai_agents_routes, posts with channel "instagram").
+
+Instagram takes no uploads for pictures: it fetches them from an address of
+ours. That address is a random link made for one post and valid for a few hours.
+
+Videos are stored in MongoDB in pieces, because the container has no lasting
+disk. They are removed a week after posting; Instagram keeps its own copy.
+
+Collections: instagram_accounts, instagram_oauth_states, ai_media,
+ai_media_chunks, ai_public_links.
+"""
+import asyncio
+import ipaddress
+import logging
+import os
+import re
+import secrets
+import socket
+import tempfile
+import time
+from datetime import timedelta
+from typing import Any, List, Optional
+from urllib.parse import urlencode, urljoin, urlparse
+
+import requests
+from bson import Binary
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse, StreamingResponse
+from pydantic import BaseModel
+from pymongo import ReturnDocument
+
+import ai_agents_routes as agents
+import post_cards
+
+logger = logging.getLogger(__name__)
+ai_instagram_router = APIRouter(tags=["My AI Agents"])
+
+APP_ID = os.environ.get("INSTAGRAM_APP_ID", "")
+APP_SECRET = os.environ.get("INSTAGRAM_APP_SECRET", "")
+REDIRECT_URI = os.environ.get("INSTAGRAM_REDIRECT_URI") or "https://os.drawlead.com/api/oauth/instagram/callback"
+SITE = "/".join(REDIRECT_URI.split("/")[:3])  # Instagram fetches pictures and videos from here
+FRONTEND_URL = (os.environ.get("FRONTEND_URL") or SITE).rstrip("/")
+GRAPH = f"https://graph.instagram.com/{os.environ.get('INSTAGRAM_API_VERSION') or 'v27.0'}"
+SCOPES = ["instagram_business_basic", "instagram_business_content_publish"]
+STATE_TTL = timedelta(minutes=15)
+
+VIDEO_MAX = 300 * 1024 * 1024  # Instagram's own limit for a Reel
+CHUNK = 4 * 1024 * 1024
+LINK_TTL = timedelta(hours=3)
+PREPARE_MAX = 7 * 60  # seconds; must stay below agents.STUCK_AFTER
+POLL = 5
+KEEP_AFTER_POST = timedelta(days=7)
+KEEP_UNUSED = timedelta(days=2)
+TICK_SECONDS = 20
+
+
+class InstagramUnclear(Exception):
+    """No clear answer (timeout, 5xx)."""
+
+
+class InstagramUncertainError(HTTPException):
+    """The post MAY be live. Never repeated automatically."""
+
+
+async def ensure_indexes():
+    db = agents.db
+    await db.instagram_accounts.create_index("user_id", unique=True)
+    await db.ai_media.create_index("media_id", unique=True)
+    await db.ai_media_chunks.create_index([("media_id", 1), ("n", 1)], unique=True)
+    await db.ai_public_links.create_index("token", unique=True)
+
+
+# ============================ Instagram calls ============================
+
+def _request(method: str, url: str, token: str = "", **kw) -> dict:
+    try:
+        r = requests.request(method, url, timeout=30, headers={"Authorization": f"Bearer {token}"} if token else None, **kw)
+    except requests.RequestException as e:  # its text can hold the address with a secret in it
+        raise InstagramUnclear(type(e).__name__)
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    if r.status_code >= 500 or error.get("is_transient"):
+        raise InstagramUnclear(f"HTTP {r.status_code}")
+    if r.status_code != 200 or error:
+        reason = error.get("error_user_msg") or error.get("message") or body.get("error_message") or f"HTTP {r.status_code}"
+        raise HTTPException(status_code=502, detail=f"Instagram said no: {str(reason)[:300]}")
+    # Some answers come wrapped as {"data": [{...}]}.
+    data = body.get("data")
+    return data[0] if isinstance(data, list) and len(data) == 1 and "paging" not in body else body
+
+
+async def _call(method: str, path: str, token: str, **kw) -> dict:
+    return await asyncio.to_thread(_request, method, f"{GRAPH}/{path}", token, **kw)
+
+
+async def account(user_id: Optional[str]) -> Optional[dict]:
+    a = await agents.db.instagram_accounts.find_one({"user_id": user_id, "is_active": True}, {"_id": 0})
+    return a if a and agents._aware(a["token_expiry"]) > agents._now() else None
+
+
+async def _public_link(post: dict, kind: str, index: int = 0) -> str:
+    token = secrets.token_urlsafe(32)
+    await agents.db.ai_public_links.insert_one({
+        "token": token, "post_id": post["post_id"], "kind": kind, "index": index,
+        "media_id": (post.get("video") or {}).get("media_id"), "expires_at": agents._now() + LINK_TTL})
+    return f"{SITE}/api/ai-agents/public/{token}"
+
+
+async def publish_instagram_post(user_id: str, post: dict) -> dict:
+    """Post one image, carousel or Reel. HTTPException = nothing was posted;
+    InstagramUncertainError = it may be live."""
+    acct = await account(user_id)
+    if not acct:
+        raise HTTPException(status_code=400, detail="Instagram is not connected, or needs connecting again")
+    token, ig, stop = acct["access_token"], acct["ig_id"], time.monotonic() + PREPARE_MAX
+
+    async def container(**fields) -> str:
+        if time.monotonic() > stop:
+            raise HTTPException(status_code=504, detail="Instagram took too long to prepare the post. Nothing was posted.")
+        made = str((await _call("POST", f"{ig}/media", token, json=fields)).get("id") or "")
+        if not made:
+            raise HTTPException(status_code=502, detail="Instagram gave no answer to work with. Nothing was posted.")
+        while True:
+            try:
+                state = await _call("GET", made, token, params={"fields": "status_code,status"})
+            except InstagramUnclear:
+                state = {}
+            if state.get("status_code") == "FINISHED":
+                return made
+            if state.get("status_code") in ("ERROR", "EXPIRED"):
+                raise HTTPException(status_code=502, detail=f"Instagram could not use this file: {str(state.get('status') or 'no reason given')[:300]}")
+            if time.monotonic() > stop:
+                raise HTTPException(status_code=504, detail="Instagram took too long to prepare the post. Nothing was posted.")
+            await asyncio.sleep(POLL)
+
+    try:
+        try:
+            if post["format"] == "reel":
+                ready = await container(media_type="REELS", video_url=await _public_link(post, "video"), caption=post["body"])
+            elif post["format"] == "carousel":
+                items = [await container(image_url=await _public_link(post, "slide", i), is_carousel_item=True) for i in range(len(post["slides"]))]
+                ready = await container(media_type="CAROUSEL", children=",".join(items), caption=post["body"])
+            else:
+                ready = await container(image_url=await _public_link(post, "slide"), caption=post["body"])
+        except InstagramUnclear as e:  # only prepared so far, so this is a plain failure
+            raise HTTPException(status_code=502, detail=f"Instagram did not answer ({e}). Nothing was posted.")
+        media_id = ""
+        try:
+            media_id = str((await _call("POST", f"{ig}/media_publish", token, json={"creation_id": ready})).get("id") or "")
+        except InstagramUnclear:
+            # The prepared post itself knows whether it went out.
+            await asyncio.sleep(POLL)
+            try:
+                live = (await _call("GET", ready, token, params={"fields": "status_code"})).get("status_code") == "PUBLISHED"
+            except (InstagramUnclear, HTTPException):
+                live = False
+            if not live:
+                raise InstagramUncertainError(status_code=504, detail="Instagram did not answer. Look at your profile before posting again.")
+        return {"instagram_media_id": media_id, "permalink": await _permalink(acct, media_id, post["body"])}
+    finally:
+        await agents.db.ai_public_links.delete_many({"post_id": post["post_id"]})
+
+
+async def _permalink(acct: dict, media_id: str, caption: str) -> str:
+    """The post's address on Instagram, or "" (tried again later)."""
+    try:
+        if media_id:
+            url = (await _call("GET", media_id, acct["access_token"], params={"fields": "permalink"})).get("permalink")
+        else:
+            found = await asyncio.to_thread(_request, "GET", f"{GRAPH}/{acct['ig_id']}/media", acct["access_token"],
+                                            params={"fields": "caption,permalink", "limit": 5})
+            rows = found.get("data") or [found]
+            url = next((r.get("permalink") for r in rows if (r.get("caption") or "").strip() == caption.strip()), "")
+    except (InstagramUnclear, HTTPException):
+        return ""
+    host = urlparse(str(url or "")).hostname or ""
+    return url if host == "instagram.com" or host.endswith(".instagram.com") else ""
+
+
+# ============================ connect ============================
+
+@ai_instagram_router.get("/oauth/instagram/connect")
+async def connect(request: Request):
+    user = await agents._require(request)
+    if not APP_ID or not APP_SECRET:
+        raise HTTPException(status_code=409, detail="The Instagram app is not set up on the server yet")
+    state = secrets.token_urlsafe(32)
+    await agents.db.instagram_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "created_at": agents._now()})
+    return {"authorization_url": "https://www.instagram.com/oauth/authorize?" + urlencode({
+        "client_id": APP_ID, "redirect_uri": REDIRECT_URI, "response_type": "code", "scope": ",".join(SCOPES), "state": state})}
+
+
+def _sign_in(code: str) -> dict:
+    """Trade the code for a 60-day token and read who it belongs to."""
+    short = _request("POST", "https://api.instagram.com/oauth/access_token", data={
+        "client_id": APP_ID, "client_secret": APP_SECRET, "grant_type": "authorization_code", "redirect_uri": REDIRECT_URI, "code": code})
+    token = _request("GET", "https://graph.instagram.com/access_token", params={
+        "grant_type": "ig_exchange_token", "client_secret": APP_SECRET, "access_token": short["access_token"]})
+    me = _request("GET", f"{GRAPH}/me", token["access_token"], params={"fields": "user_id,username,account_type"})
+    return {"ig_id": str(me["user_id"]), "username": str(me.get("username") or ""), "account_type": str(me.get("account_type") or ""),
+            "access_token": token["access_token"], "token_expiry": agents._now() + timedelta(seconds=int(token.get("expires_in") or 5184000))}
+
+
+@ai_instagram_router.get("/oauth/instagram/callback")
+async def callback(code: str = "", state: str = "", error: str = ""):
+    back = f"{FRONTEND_URL}/my-ai-agents?"
+    pending = await agents.db.instagram_oauth_states.find_one_and_delete({"state": state}) if state else None
+    if error:
+        return RedirectResponse(f"{back}instagram_error=denied")
+    if not code or not pending or agents._aware(pending["created_at"]) < agents._now() - STATE_TTL:
+        return RedirectResponse(f"{back}instagram_error=invalid_state")
+    try:
+        found = await asyncio.to_thread(_sign_in, code.split("#")[0])
+    except (InstagramUnclear, HTTPException, KeyError, ValueError) as e:
+        logger.error(f"Instagram sign-in failed: {getattr(e, 'detail', None) or type(e).__name__}")
+        return RedirectResponse(f"{back}instagram_error=failed")
+    now = agents._now()
+    await agents.db.instagram_accounts.update_one({"user_id": pending["user_id"]}, {"$set": {
+        **found, "is_active": True, "connected_at": now, "refreshed_at": now, "expiry_warned": False}}, upsert=True)
+    return RedirectResponse(f"{back}instagram_connected=true")
+
+
+@ai_instagram_router.post("/oauth/instagram/disconnect")
+async def disconnect(request: Request):
+    user = await agents._require(request)
+    await agents.db.instagram_accounts.update_one({"user_id": user["user_id"]}, {"$set": {"is_active": False, "access_token": ""}})
+    return {"connected": False}
+
+
+# ============================ videos ============================
+
+class UploadIn(BaseModel):
+    name: str
+    size: int
+
+
+def _is_video(first: bytes) -> bool:
+    return first[4:8] == b"ftyp"  # MP4 and MOV
+
+
+async def _new_media(name: Any, size: int, by: str) -> str:
+    media_id = f"aimedia_{secrets.token_hex(12)}"
+    await agents.db.ai_media.insert_one({
+        "media_id": media_id, "name": agents._text(name, 150) or "video.mp4", "size": size, "status": "uploading",
+        "created_by": by, "created_at": agents._now()})
+    return media_id
+
+
+async def ready_video(media_id: Any) -> dict:
+    """The video part of a post, for a finished upload."""
+    m = await agents.db.ai_media.find_one({"media_id": str(media_id), "status": "ready"})
+    if not m:
+        raise HTTPException(status_code=400, detail="The video is not uploaded yet")
+    return {"status": "ready", "media_id": m["media_id"], "name": m["name"], "size": m["size"]}
+
+
+def linked_video(url: Any) -> dict:
+    """A video still to be fetched from a link Claude gave."""
+    if not str(url or "").startswith("https://") or not agents.http_url(url):
+        raise HTTPException(status_code=400, detail="video_url must be a direct https:// link to an MP4 or MOV file")
+    return {"status": "fetching", "source_url": str(url)[:2000], "claimed_at": None}
+
+
+@ai_instagram_router.post("/ai-agents/media")
+async def start_upload(payload: UploadIn, request: Request):
+    user = await agents._require(request)
+    if not 1 <= payload.size <= VIDEO_MAX:
+        raise HTTPException(status_code=400, detail="The video can have at most 300 MB")
+    return {"media_id": await _new_media(payload.name, payload.size, user.get("name", "")), "chunk": CHUNK}
+
+
+@ai_instagram_router.put("/ai-agents/media/{media_id}/{n}")
+async def upload_piece(media_id: str, n: int, request: Request):
+    await agents._require(request)
+    m = await agents.db.ai_media.find_one({"media_id": media_id, "status": "uploading"})
+    if not m or not 0 <= n * CHUNK < m["size"]:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > CHUNK:
+            break
+    if len(data) != min(CHUNK, m["size"] - n * CHUNK):
+        raise HTTPException(status_code=400, detail="This part of the video is incomplete")
+    if n == 0 and not _is_video(bytes(data[:12])):
+        raise HTTPException(status_code=400, detail="Only MP4 and MOV videos work")
+    await agents.db.ai_media_chunks.update_one({"media_id": media_id, "n": n}, {"$set": {"data": Binary(bytes(data))}}, upsert=True)
+    return {"ok": True}
+
+
+async def _finish(media_id: str) -> dict:
+    m = await agents.db.ai_media.find_one({"media_id": media_id})
+    if not m or await agents.db.ai_media_chunks.count_documents({"media_id": media_id}) != -(-m["size"] // CHUNK):
+        raise HTTPException(status_code=400, detail="The upload is not complete")
+    await agents.db.ai_media.update_one({"media_id": media_id}, {"$set": {"status": "ready"}})
+    return await ready_video(media_id)
+
+
+@ai_instagram_router.post("/ai-agents/media/{media_id}/finish")
+async def finish_upload(media_id: str, request: Request):
+    await agents._require(request)
+    return await _finish(media_id)
+
+
+@ai_instagram_router.post("/ai-agents/posts/{post_id}/video-link")
+async def video_link(post_id: str, request: Request):
+    """A short-lived address for the player: a <video> can't send our login."""
+    await agents._require(request)
+    post = await agents._post(post_id)
+    if (post.get("video") or {}).get("status") != "ready":
+        raise HTTPException(status_code=404, detail="This post has no video")
+    return {"path": urlparse(await _public_link(post, "video")).path}
+
+
+@ai_instagram_router.api_route("/ai-agents/public/{token}", methods=["GET", "HEAD"])
+async def public_file(token: str, request: Request):
+    """No login: the random token is the key. Instagram fetches from here."""
+    link = await agents.db.ai_public_links.find_one({"token": token})
+    if not link or agents._aware(link["expires_at"]) < agents._now():
+        raise HTTPException(status_code=404, detail="Not found")
+    if link["kind"] == "slide":
+        post = await agents._post(link["post_id"])
+        if not 0 <= link["index"] < len(post.get("slides") or []):
+            raise HTTPException(status_code=404, detail="Not found")
+        jpeg = await asyncio.to_thread(post_cards.slide_jpeg, post["slides"], link["index"], post.get("theme"))
+        return Response(jpeg, media_type="image/jpeg")
+    m = await agents.db.ai_media.find_one({"media_id": link["media_id"], "status": "ready"})
+    if not m:
+        raise HTTPException(status_code=404, detail="Not found")
+    size, first, last, code = m["size"], 0, m["size"] - 1, 200
+    asked = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range") or "")
+    if asked and any(asked.groups()):
+        a, b = asked.groups()
+        first = int(a) if a else max(0, size - int(b))
+        last = min(int(b), size - 1) if a and b else size - 1
+        if first > last:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        code = 206
+    headers = {"Accept-Ranges": "bytes", "Content-Length": str(last - first + 1), "X-Content-Type-Options": "nosniff"}
+    if code == 206:
+        headers["Content-Range"] = f"bytes {first}-{last}/{size}"
+    kind = "video/quicktime" if m["name"].lower().endswith(".mov") else "video/mp4"
+    if request.method == "HEAD":
+        return Response(status_code=code, headers=headers, media_type=kind)
+
+    async def pieces():
+        for n in range(first // CHUNK, last // CHUNK + 1):
+            piece = await agents.db.ai_media_chunks.find_one({"media_id": m["media_id"], "n": n})
+            if not piece:
+                return
+            yield bytes(piece["data"])[max(0, first - n * CHUNK):last - n * CHUNK + 1]
+    return StreamingResponse(pieces(), status_code=code, headers=headers, media_type=kind)
+
+
+# ---- fetching a video from a link
+
+def _addresses(host: str) -> List[str]:
+    """Where the host is, only if every address is on the open internet."""
+    try:
+        found = list(dict.fromkeys(i[4][0] for i in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)))
+    except OSError:
+        found = []
+    if not found or not all(ipaddress.ip_address(a).is_global for a in found):
+        raise HTTPException(status_code=400, detail="The video link does not lead to a public website")
+    return found
+
+
+def _download(url: str, out) -> int:
+    """The link came through Claude, so it is not trusted: https only, public
+    addresses only, and the checked address is the one we connect to."""
+    import certifi
+    import urllib3
+
+    stop = time.monotonic() + 600
+    for _ in range(5):
+        u = urlparse(url)
+        if u.scheme != "https" or not u.hostname or u.port not in (None, 443):
+            raise HTTPException(status_code=400, detail="The video link must be a normal https:// link")
+        with urllib3.HTTPSConnectionPool(
+                _addresses(u.hostname)[0], 443, server_hostname=u.hostname, assert_hostname=u.hostname, cert_reqs="CERT_REQUIRED",
+                ca_certs=certifi.where(), timeout=urllib3.Timeout(connect=15, read=60), retries=False) as pool:
+            r = pool.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""), headers={"Host": u.hostname, "User-Agent": "video-fetch"},
+                             preload_content=False, redirect=False)
+            if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):
+                url = urljoin(url, r.headers["location"])
+                continue
+            if r.status != 200:
+                raise HTTPException(status_code=400, detail=f"The video link answered with an error ({r.status})")
+            size = 0
+            for part in r.stream(1024 * 1024):
+                if size == 0 and not _is_video(part[:12]):
+                    raise HTTPException(status_code=400, detail="The link is a page, not an MP4 or MOV file")
+                size += len(part)
+                if size > VIDEO_MAX or time.monotonic() > stop:
+                    raise HTTPException(status_code=400, detail="The video is larger than 300 MB or too slow to fetch")
+                out.write(part)
+            if not size:
+                raise HTTPException(status_code=400, detail="The video link is empty")
+            return size
+    raise HTTPException(status_code=400, detail="The video link redirects too often")
+
+
+async def fetch_videos():
+    db = agents.db
+    while True:
+        now = agents._now()
+        post = await db.ai_posts.find_one_and_update(
+            {"video.status": "fetching", "$or": [{"video.claimed_at": None}, {"video.claimed_at": {"$lt": now - timedelta(minutes=20)}}]},
+            {"$set": {"video.claimed_at": now}}, return_document=ReturnDocument.AFTER)
+        if not post:
+            return
+        url, media_id = post["video"]["source_url"], ""
+        try:
+            with tempfile.TemporaryFile() as f:
+                size = await asyncio.to_thread(_download, url, f)
+                f.seek(0)
+                media_id = await _new_media(os.path.basename(urlparse(url).path), size, "Claude")
+                for n in range(-(-size // CHUNK)):
+                    data = await asyncio.to_thread(f.read, CHUNK)
+                    await db.ai_media_chunks.insert_one({"media_id": media_id, "n": n, "data": Binary(data)})
+            video = await _finish(media_id)
+        except Exception as e:
+            reason = e.detail if isinstance(e, HTTPException) else "The video could not be fetched from the link"
+            logger.warning(f"Video for {post['post_id']} not fetched: {type(e).__name__}")
+            video = {"status": "failed", "error": reason}
+        # Only if the post still wants this link.
+        await db.ai_posts.update_one({"post_id": post["post_id"], "video.source_url": url, "video.status": "fetching"},
+                                     {"$set": {"video": video, "updated_at": agents._now()}})
+
+
+# ============================ background work ============================
+
+async def refresh_tokens():
+    """A 60-day token can be renewed as long as it still works."""
+    db = agents.db
+    while True:
+        now = agents._now()
+        a = await db.instagram_accounts.find_one_and_update(
+            {"is_active": True, "token_expiry": {"$gt": now}, "refreshed_at": {"$lt": now - timedelta(days=7)}, "tried_at": {"$not": {"$gt": now - timedelta(hours=12)}}},
+            {"$set": {"tried_at": now}}, return_document=ReturnDocument.AFTER)
+        if not a:
+            return
+        try:
+            new = await asyncio.to_thread(_request, "GET", "https://graph.instagram.com/refresh_access_token",
+                                          params={"grant_type": "ig_refresh_token", "access_token": a["access_token"]})
+            await db.instagram_accounts.update_one({"user_id": a["user_id"], "access_token": a["access_token"]}, {"$set": {
+                "access_token": new["access_token"], "refreshed_at": now, "expiry_warned": False,
+                "token_expiry": now + timedelta(seconds=int(new.get("expires_in") or 5184000))}})
+        except (InstagramUnclear, HTTPException, KeyError, ValueError) as e:
+            logger.warning(f"Instagram token not renewed: {type(e).__name__}")
+            if agents._aware(a["token_expiry"]) < now + agents.TOKEN_WARN and not a.get("expiry_warned"):
+                await db.instagram_accounts.update_one({"user_id": a["user_id"]}, {"$set": {"expiry_warned": True}})
+                await agents._alert(a["user_id"], "Reconnect Instagram", "The Instagram sign-in ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
+
+
+async def fill_links():
+    since = agents._now() - timedelta(days=2)
+    async for p in agents.db.ai_posts.find({"channel": "instagram", "status": "published", "permalink": "", "published_at": {"$gt": since}}).limit(10):
+        acct = await account(p.get("owner_id"))
+        url = await _permalink(acct, p.get("instagram_media_id") or "", p["body"]) if acct else ""
+        if url:
+            await agents.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"permalink": url}})
+
+
+async def clean_up():
+    db, now = agents.db, agents._now()
+    await db.ai_public_links.delete_many({"expires_at": {"$lt": now}})
+    await db.instagram_oauth_states.delete_many({"created_at": {"$lt": now - STATE_TTL}})
+    async for p in db.ai_posts.find({"video.status": "ready", "status": "published", "published_at": {"$lt": now - KEEP_AFTER_POST}}).limit(50):
+        await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"video": {"status": "removed", "name": p["video"]["name"]}}})
+    async for m in db.ai_media.find({"created_at": {"$lt": now - KEEP_UNUSED}}):
+        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}):
+            await db.ai_media_chunks.delete_many({"media_id": m["media_id"]})
+            await db.ai_media.delete_one({"media_id": m["media_id"]})
+
+
+async def _every(seconds: int, *jobs):
+    while True:
+        for job in jobs:
+            try:
+                await job()
+            except Exception as e:
+                logger.warning(f"Instagram {job.__name__} failed: {type(e).__name__}")
+        await asyncio.sleep(seconds)
+
+
+async def publish_instagram_due():
+    await agents.publish_due_posts("instagram")
+
+
+async def instagram_loop():
+    """Apart from the LinkedIn loop: preparing a Reel can take minutes."""
+    try:
+        await ensure_indexes()
+    except Exception as e:
+        logger.error(f"Instagram indexes not created: {e}")
+    await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, refresh_tokens, fill_links, clean_up))

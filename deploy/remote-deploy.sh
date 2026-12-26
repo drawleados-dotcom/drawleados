@@ -49,7 +49,7 @@ fi
 # They go in deploy/.env: that is the backend container's env_file
 # (backend/.env is not part of the image). A changed key restarts the backend.
 ai_env_changed=0
-for k in EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET; do
+for k in EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET; do
   if [ -n "${!k:-}" ] && ! grep -qxF "$k=${!k}" deploy/.env 2>/dev/null; then
     upsert_env deploy/.env "$k" "${!k}"
     ai_env_changed=1
