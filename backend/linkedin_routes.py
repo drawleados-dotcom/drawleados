@@ -38,10 +38,13 @@ def init_linkedin_db(database):
 
 LINKEDIN_CLIENT_ID = os.environ.get("LINKEDIN_CLIENT_ID", "")
 LINKEDIN_CLIENT_SECRET = os.environ.get("LINKEDIN_CLIENT_SECRET", "")
-FRONTEND_URL = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")[0]
 LINKEDIN_REDIRECT_URI = os.environ.get(
     "LINKEDIN_REDIRECT_URI", "https://os.drawlead.com/api/oauth/linkedin/callback"
 )
+# Where the browser returns after LinkedIn. The app and its API share one address,
+# so use the callback's own. (Not CORS_ORIGINS: its first entry on the live
+# server is localhost.) Local dev with a separate frontend port: set FRONTEND_URL.
+FRONTEND_URL = (os.environ.get("FRONTEND_URL") or "/".join(LINKEDIN_REDIRECT_URI.split("/")[:3])).rstrip("/")
 
 # "Share on LinkedIn" (w_member_social) + OpenID Connect (to resolve the
 # member's URN via /v2/userinfo) — both self-serve products.

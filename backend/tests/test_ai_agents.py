@@ -3,6 +3,7 @@
 """
 import asyncio
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -319,3 +320,11 @@ def test_oauth_callback_needs_a_state_we_issued(env):
     run(env.db.linkedin_oauth_states.insert_one({"state": "old", "user_id": "u1", "return_to": "my-ai-agents", "created_at": utc(hours=-1)}))
     loc = api.get("/oauth/linkedin/callback?code=c&state=old").headers["location"]
     assert "/my-ai-agents?linkedin_error=invalid_state" in loc
+
+
+def test_linkedin_returns_to_the_live_app_even_if_cors_lists_localhost_first():
+    env = {k: v for k, v in os.environ.items() if k not in ("FRONTEND_URL", "LINKEDIN_REDIRECT_URI")}
+    env["CORS_ORIGINS"] = "http://localhost:3000,https://os.drawlead.com"
+    out = subprocess.run([sys.executable, "-c", "import linkedin_routes as l; print(l.FRONTEND_URL)"],
+                         cwd=os.path.dirname(linkedin_routes.__file__), env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "https://os.drawlead.com"
