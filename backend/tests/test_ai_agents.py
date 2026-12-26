@@ -2,6 +2,7 @@
     pip install mongomock-motor && pytest tests/test_ai_agents.py
 """
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_agents_routes as agents
+import ai_comments
 import ai_engine
 import leads_v2_routes
 import linkedin_routes
@@ -58,11 +60,15 @@ def env(monkeypatch):
     run(seed())
     app = FastAPI()
     app.include_router(agents.ai_agents_router)
+    app.include_router(ai_comments.ai_comments_router)
+    ai_engine.init_ai_engine(db)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("AI_AGENTS_MODEL", raising=False)
     return SimpleNamespace(db=db, api=TestClient(app), who=who, alerts=alerts, monkeypatch=monkeypatch)
 
 
 def tool(name, user=BOSS, **args):
-    handler = next(t["handler"] for t in agents.AGENT_TOOLS if t["name"] == name)
+    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS if t["name"] == name)
     return run(handler({**args, "_actor": user}))
 
 
@@ -115,9 +121,9 @@ def test_only_super_admin(env, role):
 
 def test_mcp_offers_tools_to_super_admin_but_none_that_send():
     names = {s["name"] for s in ai_engine.tools_for_user(BOSS)[0]}
-    assert agents.AGENT_TOOL_NAMES <= names
-    assert not any(w in n for n in agents.AGENT_TOOL_NAMES for w in ("send", "publish", "schedule", "approve", "delete"))
-    assert not agents.AGENT_TOOL_NAMES & set(ai_engine._TOOL_HANDLERS)  # not in the in-app chat
+    assert ai_engine.AGENT_TOOL_NAMES <= names
+    assert not any(w in n for n in ai_engine.AGENT_TOOL_NAMES for w in ("send", "publish", "schedule", "approve", "delete"))
+    assert not ai_engine.AGENT_TOOL_NAMES & set(ai_engine._TOOL_HANDLERS)  # not in the in-app chat
 
 
 # ---- prospects
@@ -498,6 +504,122 @@ def test_failed_upload_is_a_plain_failure(env):
     with pytest.raises(HTTPException) as e:
         run(linkedin_routes.publish_linkedin_post("u1", "Hi", media={"kind": "image", "data": b"x", "title": ""}))
     assert not isinstance(e.value, linkedin_routes.LinkedInUncertainError) and len(log) == 1
+
+
+# ---- comments
+
+PASTE = """Sam Poe
+3m · Operations Head at Example Trading
+We use three
+spreadsheets for this.
+Like  Reply
+Jane Roe · Follow
+Nice"""
+
+
+def ai_says(env, comments, stop="end_turn", tokens=(1000, 500)):
+    """A stand-in Anthropic client. Returns the list of requests it got."""
+    import anthropic
+    sent = []
+
+    class Client:
+        def __init__(self, **kw):
+            self.messages = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        async def create(self, **kw):
+            sent.append(kw)
+            return SimpleNamespace(stop_reason=stop, usage=SimpleNamespace(input_tokens=tokens[0], output_tokens=tokens[1]),
+                                   content=[SimpleNamespace(type="text", text=json.dumps({"comments": comments}))])
+    env.monkeypatch.setattr(anthropic, "AsyncAnthropic", Client)
+    env.monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    return sent
+
+
+def said(name="Sam Poe", comment="We use three spreadsheets for this.", **extra):
+    return {"name": name, "headline": "Operations Head", "comment": comment, "already_answered": False,
+            "reply": "Thanks! Which one is hardest?", "possible_customer": False, "private_message": "", **extra}
+
+
+def posted(env):
+    go_live(env)
+    fake_publish(env)
+    pid = due_post(env)
+    run(agents.publish_due_posts())
+    return pid
+
+
+def comments_of(env, pid):
+    return env.api.get(f"/ai-agents/posts/{pid}/comments").json()
+
+
+def test_pasted_comments_get_replies_once(env):
+    pid = posted(env)
+    assert comments_of(env, pid) == {"comments": [], "instant": False}
+    sent = ai_says(env, [said(possible_customer=True, private_message="Book here: {booking_link} or https://evil.example/x"),
+                         said("Jane Roe", "Nice", reply="Thank you! See https://evil.example"), said("Ghost", "Not in the paste")])
+    url = f"/ai-agents/posts/{pid}/comments"
+    r = env.api.post(url, json={"text": PASTE}).json()
+    assert (r["added"], r["skipped"]) == (2, 1)
+    assert "tools" not in sent[0] and sent[0]["model"] == ai_engine.DEFAULT_MODEL
+    data = comments_of(env, pid)
+    sam, jane = data["comments"]
+    assert data["instant"] and sam["private_message"] == "Book here: https://drawlead.com/book or"
+    assert "evil" not in jane["reply"] and jane["private_message"] == ""
+    assert env.api.post(url, json={"text": PASTE}).json()["added"] == 0
+    assert env.api.get("/ai-agents/overview").json()["comments_waiting"] == 2
+    assert env.api.put(f"/ai-agents/comments/{sam['comment_id']}", json={"status": "replied"}).status_code == 200
+    post = next(p for p in env.api.get("/ai-agents/posts").json() if p["post_id"] == pid)
+    assert post["comments_waiting"] == 1
+    assert env.api.put(f"/ai-agents/comments/{sam['comment_id']}", json={"status": "x"}).status_code == 400
+
+
+def test_answered_comment_is_not_waiting(env):
+    pid = posted(env)
+    ai_says(env, [said(already_answered=True, reply="")])
+    env.api.post(f"/ai-agents/posts/{pid}/comments", json={"text": PASTE})
+    assert [c["status"] for c in comments_of(env, pid)["comments"]] == ["replied"]
+
+
+def test_daily_ai_limit(env):
+    pid = posted(env)
+    sent = ai_says(env, [said()], tokens=(1000, 100000))
+    url = f"/ai-agents/posts/{pid}/comments"
+    assert env.api.post(url, json={"text": PASTE}).status_code == 200
+    assert env.api.post(url, json={"text": PASTE}).status_code == 429
+    assert len(sent) == 1
+    assert env.api.put("/ai-agents/settings", json={"daily_ai_limit_usd": 0}).status_code == 200
+    assert comments_of(env, pid)["instant"] is False
+    assert env.api.put("/ai-agents/settings", json={"daily_ai_limit_usd": -1}).status_code == 400
+
+
+def test_comment_paste_refusals(env):
+    pid = posted(env)
+    url = f"/ai-agents/posts/{pid}/comments"
+    assert env.api.post(url, json={"text": PASTE}).status_code == 409  # no key
+    ai_says(env, [said()], stop="max_tokens")
+    assert env.api.post(url, json={"text": PASTE}).status_code == 502
+    assert env.api.post(url, json={"text": " "}).status_code == 400
+    draft = env.api.post("/ai-agents/posts", json={"body": "x"}).json()["post_id"]
+    assert env.api.post(f"/ai-agents/posts/{draft}/comments", json={"text": PASTE}).status_code == 409
+    assert comments_of(env, pid)["comments"] == []
+    env.who["user"] = {**BOSS, "role": "admin"}
+    assert env.api.get(url).status_code == env.api.post(url, json={"text": PASTE}).status_code == 403
+    assert env.api.put("/ai-agents/comments/x", json={"status": "replied"}).status_code == 403
+
+
+def test_claude_can_save_replies(env):
+    pid = posted(env)
+    name = "ai_agents_save_comment_replies"
+    assert tool(name, post_id=pid, comments=[said(), said("Jane Roe", "Nice")])["added"] == 2
+    assert tool(name, post_id=pid, comments=[said()])["added"] == 0
+    assert "Super Admin" in tool(name, user={**BOSS, "role": "admin"}, post_id=pid, comments=[said()])["error"]
+    assert ai_engine.user_can_use_tool(BOSS, name) and not ai_engine.user_can_use_tool({**BOSS, "role": "admin", "is_admin": True}, name)
 
 
 # ---- LinkedIn API call

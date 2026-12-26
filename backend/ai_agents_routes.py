@@ -79,6 +79,7 @@ DEFAULT_SETTINGS = {
     "alert_email": "",
     "post_times": ["09:30"],  # India time; one post per time, every day
     "content_plan": "",
+    "daily_ai_limit_usd": 1.0,  # for replies written with the API key; 0 = never use it
 }
 
 
@@ -93,6 +94,8 @@ async def ensure_indexes():
     await db.ai_posts.create_index("post_id", unique=True)
     await db.ai_posts.create_index([("status", 1), ("scheduled_at", 1)])
     await db.ai_posts.create_index("planned_at")
+    import ai_comments  # it imports this module
+    await ai_comments.ensure_indexes()
 
 
 # ============================ helpers ============================
@@ -325,6 +328,13 @@ class BodyIn(BaseModel):
     body: str
 
 
+async def _comments_month() -> Optional[str]:
+    """The calendar month to open for the oldest comment still waiting."""
+    first = await db.ai_comments.find_one({"status": "waiting"}, sort=[("created_at", 1)])
+    post = first and await db.ai_posts.find_one({"post_id": first["post_id"]})
+    return (_show(post)["date"] or "")[:7] or None if post else None
+
+
 @ai_agents_router.get("/overview")
 async def overview(request: Request):
     user = await _require(request)
@@ -350,6 +360,8 @@ async def overview(request: Request):
     return _out({
         "counts": counts, "contacted": contacted, "replied": replied, "actions": actions,
         "posts_month": (_show(next_draft)["date"] if next_draft else datetime.now(IST).strftime("%Y-%m-%d"))[:7],
+        "comments_waiting": await db.ai_comments.count_documents({"status": "waiting"}),
+        "comments_month": await _comments_month(),
         "posts_to_review": await db.ai_posts.count_documents({"status": "draft"}),
         "posts_problem": await db.ai_posts.count_documents({"status": {"$in": ["failed", "check"]}}),
         "test_mode": is_test_mode(settings), "agents_enabled": settings["agents_enabled"],
@@ -667,7 +679,9 @@ async def list_posts(request: Request, month: Optional[str] = None):
     if month:
         query = {"$or": [_between(*_month_range(month)), {"planned_at": None, "scheduled_at": None}]}
     posts = await db.ai_posts.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    return [_show(p) for p in posts]
+    waiting = {r["_id"]: r["n"] async for r in db.ai_comments.aggregate([
+        {"$match": {"status": "waiting"}}, {"$group": {"_id": "$post_id", "n": {"$sum": 1}}}])}
+    return [{**_show(p), "comments_waiting": waiting.get(p["post_id"], 0)} for p in posts]
 
 
 @ai_agents_router.post("/posts")
@@ -779,6 +793,7 @@ class SettingsIn(BaseModel):
     alert_email: Optional[str] = None
     post_times: Optional[List[str]] = None
     content_plan: Optional[str] = None
+    daily_ai_limit_usd: Optional[float] = None
 
 
 @ai_agents_router.get("/settings")
@@ -794,6 +809,8 @@ async def save_settings(payload: SettingsIn, request: Request):
     data = payload.model_dump(exclude_none=True)
     if not 1 <= data.get("daily_prospect_limit", 1) <= 100:
         raise HTTPException(status_code=400, detail="The daily limit must be 1-100")
+    if not 0 <= data.get("daily_ai_limit_usd", 0) <= 50:
+        raise HTTPException(status_code=400, detail="The daily AI limit must be 0-50 dollars")
     if "booking_url" in data and not http_url(data["booking_url"]):
         raise HTTPException(status_code=400, detail="The booking link must start with https://")
     if data.get("alert_email") and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", data["alert_email"]):
@@ -1183,4 +1200,3 @@ AGENT_TOOLS = [
         "handler": _tool_update_post,
     },
 ]
-AGENT_TOOL_NAMES = {t["name"] for t in AGENT_TOOLS}

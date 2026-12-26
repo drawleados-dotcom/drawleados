@@ -8,7 +8,7 @@ import {
 import Layout from '../components/Layout';
 import api from '../utils/api';
 import ContentCalendar from '../components/aiAgents/ContentCalendar';
-import { errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
+import { copyText, errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -35,15 +35,6 @@ const KIND = {
 const LINKEDIN_ERRORS = {
   denied: 'LinkedIn sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
-};
-
-const copyText = async (text) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success('Copied. Paste it in LinkedIn.');
-  } catch {
-    toast.error('Could not copy. Select the text and copy it yourself.');
-  }
 };
 
 // ============== DRAFT (used in Today and in the company window) ==============
@@ -136,6 +127,13 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
         <button type="button" onClick={() => goTo('posts')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
           {data.posts_problem > 0 && <span className="text-red-500 font-medium">{data.posts_problem} post(s) need attention. </span>}
           {data.posts_to_review > 0 && <span>{data.posts_to_review} post(s) waiting for your approval. </span>}
+          <span className="text-[#6366f1] font-medium">Open posts</span>
+        </button>
+      )}
+
+      {data.comments_waiting > 0 && (
+        <button type="button" onClick={() => goTo('posts', data.comments_month)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+          <span>{data.comments_waiting} {data.comments_waiting === 1 ? 'comment is' : 'comments are'} waiting for your reply on LinkedIn. </span>
           <span className="text-[#6366f1] font-medium">Open posts</span>
         </button>
       )}
@@ -484,7 +482,7 @@ const SettingsTab = ({ linkedin, onChanged }) => {
   };
   const saveAll = async () => {
     const { agents_enabled, live_posting, test_mode, ...rest } = form;
-    const saved = await save({ ...rest, daily_prospect_limit: Number(rest.daily_prospect_limit) || 0 }, 'Settings saved');
+    const saved = await save({ ...rest, daily_prospect_limit: Number(rest.daily_prospect_limit) || 0, daily_ai_limit_usd: Number(rest.daily_ai_limit_usd) || 0 }, 'Settings saved');
     if (saved) setForm(saved);
   };
   const connect = async () => {
@@ -570,6 +568,7 @@ const SettingsTab = ({ linkedin, onChanged }) => {
         <h2 className={`text-base font-semibold ${s.text}`}>How the agents work</h2>
         {area('voice', 'Writing style')}
         {field('daily_prospect_limit', 'New companies per day', { type: 'number', min: 1, max: 100 })}
+        {field('daily_ai_limit_usd', 'AI spending limit per day, in US dollars (for comment replies written in the app; 0 turns it off)', { type: 'number', min: 0, max: 50, step: 0.5 })}
         {field('booking_url', 'Booking link')}
         {field('alert_email', 'Send alerts to', { type: 'email', placeholder: 'Empty: your login email' })}
       </div>
@@ -584,7 +583,7 @@ const MyAIAgentsPage = () => {
   const s = useStyles();
   const [params, setParams] = useSearchParams();
   const tab = TABS.some((t) => t.key === params.get('tab')) ? params.get('tab') : 'today';
-  const goTo = useCallback((key) => setParams({ tab: key }), [setParams]);
+  const goTo = useCallback((key, month) => setParams(month ? { tab: key, month } : { tab: key }), [setParams]);
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [version, setVersion] = useState(0);
