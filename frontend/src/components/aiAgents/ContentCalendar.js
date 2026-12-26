@@ -415,7 +415,7 @@ const ContentCalendar = ({ data, onChanged }) => {
   const days = [...new Set(shown.map((p) => p.date))];
 
   return (
-    <div className="space-y-4 max-w-5xl">
+    <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="outline" size="icon" className={s.outline} aria-label="Previous month" onClick={() => goMonth(addMonths(month, -1))}><ChevronLeft className="h-4 w-4" /></Button>
         <h2 className={`text-lg font-semibold min-w-[9.5rem] text-center ${s.text}`} data-testid="calendar-month">{monthText(month)}</h2>
