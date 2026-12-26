@@ -13,13 +13,16 @@ Rules enforced on the server, not left to the prompt:
 - A post goes out only if a person approved it, and at most once: it is claimed
   atomically, and an unclear answer from LinkedIn is never retried.
 - Editing an approved post takes it off the schedule until approved again.
+- Approval is for the exact version the person saw (text, picture and time).
 - Opted-out companies get no more drafts and can't be deleted or re-added.
 - Live posting is off until it is switched on in Settings (test mode).
 
 Collections: ai_prospects, ai_posts, ai_agent_settings.
 """
 import asyncio
+import hashlib
 import html
+import json
 import logging
 import os
 import re
@@ -29,10 +32,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+
+import post_cards
 
 logger = logging.getLogger(__name__)
 ai_agents_router = APIRouter(prefix="/ai-agents", tags=["My AI Agents"])
@@ -49,6 +54,9 @@ MESSAGE_KINDS = {
     "reply": ("Reply", 1900),
 }
 POST_MAX = 3000
+POST_FORMATS = ["text", "image", "carousel"]
+MAX_POSTS_PER_DAY = 5
+TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 TICK_SECONDS = 30
 STUCK_AFTER = timedelta(minutes=10)
 TOKEN_WARN = timedelta(days=7)
@@ -69,6 +77,8 @@ DEFAULT_SETTINGS = {
     "voice": "Simple, direct and friendly. Short sentences. No hype.",
     "booking_url": "https://drawlead.com/book",
     "alert_email": "",
+    "post_times": ["09:30"],  # India time; one post per time, every day
+    "content_plan": "",
 }
 
 
@@ -82,6 +92,7 @@ async def ensure_indexes():
     await db.ai_prospects.create_index("domain", unique=True)
     await db.ai_posts.create_index("post_id", unique=True)
     await db.ai_posts.create_index([("status", 1), ("scheduled_at", 1)])
+    await db.ai_posts.create_index("planned_at")
 
 
 # ============================ helpers ============================
@@ -335,8 +346,10 @@ async def overview(request: Request):
     actions.sort(key=lambda a: a["kind"] != "reply")
     token = await db.linkedin_oauth_tokens.find_one(
         {"user_id": user["user_id"], "is_active": True}, {"_id": 0, "linkedin_name": 1, "token_expiry": 1})
+    next_draft = await db.ai_posts.find_one({"status": "draft", "planned_at": {"$gt": _now()}}, sort=[("planned_at", 1)])
     return _out({
         "counts": counts, "contacted": contacted, "replied": replied, "actions": actions,
+        "posts_month": (_show(next_draft)["date"] if next_draft else datetime.now(IST).strftime("%Y-%m-%d"))[:7],
         "posts_to_review": await db.ai_posts.count_documents({"status": "draft"}),
         "posts_problem": await db.ai_posts.count_documents({"status": {"$in": ["failed", "check"]}}),
         "test_mode": is_test_mode(settings), "agents_enabled": settings["agents_enabled"],
@@ -490,16 +503,84 @@ async def reject_draft(prospect_id: str, message_id: str, request: Request):
 #                         '-> tested  test mode: nothing was sent
 
 EDITABLE = ["draft", "scheduled", "failed", "tested"]
+UNAPPROVED = {"status": "draft", "scheduled_at": None, "approved_by": None, "owner_id": None, "error": ""}
 
 
-async def add_post(body: str, topic: str, by: str) -> dict:
-    body = str(body or "").strip()
+def _body(value: Any) -> str:
+    body = str(value or "").strip()
     if not body or len(body) > POST_MAX:
         raise HTTPException(status_code=400, detail=f"A post must be 1-{POST_MAX} characters (this one is {len(body)})")
+    return body
+
+
+def _visual(fmt: Any, slides: Any, theme: Any) -> dict:
+    """Check the picture part of a post. The words are drawn by post_cards."""
+    fmt = fmt or "text"
+    if fmt not in POST_FORMATS:
+        raise HTTPException(status_code=400, detail=f"format must be one of {', '.join(POST_FORMATS)}")
+    if fmt == "text":
+        return {"format": "text", "slides": [], "theme": "dark"}
+    clean = []
+    for n, raw in enumerate(slides if isinstance(slides, list) else [], 1):
+        raw = raw if isinstance(raw, dict) else {}
+        points = raw.get("points") if isinstance(raw.get("points"), list) else []
+        slide = {"heading": str(raw.get("heading") or "").strip(), "text": str(raw.get("text") or "").strip(),
+                 "points": [str(x).strip() for x in points if str(x or "").strip()]}
+        if not any(slide.values()):
+            raise HTTPException(status_code=400, detail=f"Slide {n} is empty")
+        if len(slide["points"]) > post_cards.MAX_POINTS:
+            raise HTTPException(status_code=400, detail=f"Slide {n} has more than {post_cards.MAX_POINTS} points")
+        for key, texts in (("heading", [slide["heading"]]), ("text", [slide["text"]]), ("point", slide["points"])):
+            limit = post_cards.LIMITS[key]
+            if any(len(t) > limit for t in texts):
+                raise HTTPException(status_code=400, detail=f"Slide {n}: each {key} can have at most {limit} characters")
+        bad = post_cards.unsupported(" ".join([slide["heading"], slide["text"], *slide["points"]]))
+        if bad:
+            raise HTTPException(status_code=400, detail=f"Slide {n}: the picture can't show these characters: {bad[:20]}")
+        clean.append(slide)
+    if fmt == "image" and len(clean) != 1:
+        raise HTTPException(status_code=400, detail="An image post needs exactly 1 slide")
+    if fmt == "carousel" and not 2 <= len(clean) <= post_cards.MAX_SLIDES:
+        raise HTTPException(status_code=400, detail=f"A carousel needs 2-{post_cards.MAX_SLIDES} slides")
+    return {"format": fmt, "slides": clean, "theme": theme if str(theme) in post_cards.THEMES else "dark"}
+
+
+def _post_time(post: dict) -> Optional[datetime]:
+    return _aware(post.get("scheduled_at") or post.get("planned_at"))
+
+
+def _rev(post: dict) -> str:
+    """Changes whenever what the approver sees changes."""
+    seen = [post["body"], post.get("format") or "text", post.get("slides") or [], post.get("theme") or "dark",
+            post.get("topic") or "", _post_time(post).isoformat(timespec="seconds") if _post_time(post) else ""]
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _show(post: dict) -> dict:
+    when = _post_time(post)
+    local = when.astimezone(IST) if when else None
+    return _out({"format": "text", "slides": [], "theme": "dark", "planned_at": None, **post, "rev": _rev(post),
+                 "date": local.strftime("%Y-%m-%d") if local else None, "time": local.strftime("%H:%M") if local else None})
+
+
+def _month_range(month: Any) -> tuple:
+    if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", str(month or "")):
+        raise HTTPException(status_code=400, detail="month must look like 2027-01")
+    start = datetime(int(month[:4]), int(month[5:]), 1, tzinfo=IST)
+    return start, (start + timedelta(days=32)).replace(day=1)
+
+
+def _between(start: datetime, end: datetime) -> dict:
+    """Posts planned in [start, end). Posts from before the calendar only have scheduled_at."""
+    span = {"$gte": start.astimezone(timezone.utc), "$lt": end.astimezone(timezone.utc)}
+    return {"$or": [{"planned_at": span}, {"planned_at": None, "scheduled_at": span}]}
+
+
+async def add_post(body: str, topic: str, by: str, planned_at: Optional[datetime] = None, visual: Optional[dict] = None) -> dict:
     now = _now()
     doc = {
-        "post_id": f"aipost_{uuid.uuid4().hex[:12]}", "topic": _text(topic, 200), "body": body, "status": "draft",
-        "scheduled_at": None, "approved_by": None, "owner_id": None, "linkedin_urn": "", "error": "",
+        "post_id": f"aipost_{uuid.uuid4().hex[:12]}", "topic": _text(topic, 200), "body": _body(body),
+        **(visual or _visual("text", None, None)), **UNAPPROVED, "planned_at": planned_at, "linkedin_urn": "",
         "created_by": by, "created_at": now, "updated_at": now, "published_at": None,
     }
     await db.ai_posts.insert_one(dict(doc))
@@ -509,15 +590,45 @@ async def add_post(body: str, topic: str, by: str) -> dict:
 class PostIn(BaseModel):
     body: str
     topic: str = ""
+    format: str = "text"
+    slides: List[dict] = []
+    theme: str = "dark"
+    planned_at: Optional[datetime] = None
 
 
 class ScheduleIn(BaseModel):
     scheduled_at: datetime
-    body: str  # what the approver saw; refused if the post changed meanwhile
+    rev: str  # the version the approver saw; refused if the post changed meanwhile
+
+
+class ApproveItem(BaseModel):
+    post_id: str
+    rev: str
+
+
+class ApproveIn(BaseModel):
+    items: List[ApproveItem]
+
+
+class DeleteIn(BaseModel):
+    post_ids: List[str]
 
 
 class ResolveIn(BaseModel):
     is_live: bool
+
+
+def _future(when: Optional[datetime]) -> datetime:
+    if not when:
+        raise HTTPException(status_code=400, detail="Choose a date and time first")
+    if when.tzinfo is None:
+        raise HTTPException(status_code=400, detail="The time needs a time zone")
+    when = when.astimezone(timezone.utc)
+    if when < _now() - timedelta(minutes=5):
+        raise HTTPException(status_code=400, detail="That time has passed. Pick a time in the future")
+    if when > _now() + timedelta(days=366):
+        raise HTTPException(status_code=400, detail="Pick a time within one year")
+    return when
 
 
 async def _move_post(post_id: str, from_statuses: List[str], fields: dict, extra: Optional[dict] = None) -> dict:
@@ -527,67 +638,117 @@ async def _move_post(post_id: str, from_statuses: List[str], fields: dict, extra
     if not doc:
         await _post(post_id)
         raise HTTPException(status_code=409, detail="The post has changed. Refresh the page and try again.")
-    return _out(doc)
+    return _show(doc)
+
+
+async def _need_linkedin(user: dict):
+    if is_test_mode(await get_settings()):
+        return
+    if not await db.linkedin_oauth_tokens.find_one({"user_id": user["user_id"], "is_active": True}):
+        raise HTTPException(status_code=400, detail="Connect LinkedIn first (Settings)")
+
+
+async def _approve(post_id: str, rev: str, when: Optional[datetime], user: dict) -> dict:
+    """Approve exactly the version the person saw. `when` None = its calendar time."""
+    post = await _post(post_id)
+    if _rev(post) != rev:
+        raise HTTPException(status_code=409, detail="The post has changed. Refresh the page and try again.")
+    when = _future(when or _post_time(post))
+    return await _move_post(post_id, EDITABLE, {
+        "status": "scheduled", "scheduled_at": when, "planned_at": when, "approved_by": user.get("name", ""),
+        "owner_id": user["user_id"], "error": ""}, {"updated_at": post["updated_at"]})
 
 
 @ai_agents_router.get("/posts")
-async def list_posts(request: Request):
+async def list_posts(request: Request, month: Optional[str] = None):
+    """One calendar month (India time) plus every post that has no date yet."""
     await _require(request)
-    return _out(await db.ai_posts.find({}, {"_id": 0}).sort("created_at", -1).to_list(500))
+    query: dict = {}
+    if month:
+        query = {"$or": [_between(*_month_range(month)), {"planned_at": None, "scheduled_at": None}]}
+    posts = await db.ai_posts.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return [_show(p) for p in posts]
 
 
 @ai_agents_router.post("/posts")
 async def create_post(payload: PostIn, request: Request):
     user = await _require(request)
-    return _out(await add_post(payload.body, payload.topic, user.get("name", "")))
+    return _show(await add_post(
+        payload.body, payload.topic, user.get("name", ""), _future(payload.planned_at) if payload.planned_at else None,
+        _visual(payload.format, payload.slides, payload.theme)))
+
+
+# Before /posts/{post_id}/... so "approve" is never read as a post id.
+@ai_agents_router.post("/posts/approve")
+async def approve_many(payload: ApproveIn, request: Request):
+    """Approve the chosen posts for their own calendar times."""
+    user = await _require(request)
+    if len(payload.items) > 200:
+        raise HTTPException(status_code=400, detail="Approve at most 200 posts at a time")
+    await _need_linkedin(user)
+    approved, skipped = 0, []
+    for item in payload.items:
+        try:
+            await _approve(item.post_id, item.rev, None, user)
+            approved += 1
+        except HTTPException as e:
+            skipped.append({"post_id": item.post_id, "reason": e.detail})
+    return {"approved": approved, "skipped": skipped}
+
+
+@ai_agents_router.post("/posts/delete")
+async def delete_many(payload: DeleteIn, request: Request):
+    await _require(request)
+    res = await db.ai_posts.delete_many({"post_id": {"$in": payload.post_ids[:200]}, "status": {"$in": EDITABLE}})
+    return {"deleted": res.deleted_count}
+
+
+@ai_agents_router.get("/posts/{post_id}/slides/{index}")
+async def slide_image(post_id: str, index: int, request: Request, w: int = post_cards.W):
+    await _require(request)
+    post = await _post(post_id)
+    slides = post.get("slides") or []
+    if not 0 <= index < len(slides):
+        raise HTTPException(status_code=404, detail="Slide not found")
+    png = await asyncio.to_thread(post_cards.slide_png, slides, index, post.get("theme"), max(100, min(w, post_cards.W)))
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @ai_agents_router.put("/posts/{post_id}")
 async def edit_post(post_id: str, payload: PostIn, request: Request):
+    """Saving always takes the approval away: the new version needs its own."""
     await _require(request)
-    body = payload.body.strip()
-    if not body or len(body) > POST_MAX:
-        raise HTTPException(status_code=400, detail=f"A post must be 1-{POST_MAX} characters")
-    return await _move_post(post_id, EDITABLE, {
-        "body": body, "topic": _text(payload.topic, 200), "status": "draft",
-        "scheduled_at": None, "approved_by": None, "owner_id": None, "error": ""})
+    post = await _post(post_id)
+    given = payload.model_fields_set
+    fields = {**UNAPPROVED, "body": _body(payload.body), "planned_at": _post_time(post)}
+    if "topic" in given:
+        fields["topic"] = _text(payload.topic, 200)
+    if "format" in given:
+        fields.update(_visual(payload.format, payload.slides, payload.theme))
+    if "planned_at" in given:
+        fields["planned_at"] = _future(payload.planned_at) if payload.planned_at else None
+    return await _move_post(post_id, EDITABLE, fields)
 
 
 @ai_agents_router.post("/posts/{post_id}/schedule")
 async def approve_and_schedule(post_id: str, payload: ScheduleIn, request: Request):
     user = await _require(request)
-    when = payload.scheduled_at
-    if when.tzinfo is None:
-        raise HTTPException(status_code=400, detail="The time needs a time zone")
-    when = when.astimezone(timezone.utc)
-    if when < _now() - timedelta(minutes=5):
-        raise HTTPException(status_code=400, detail="Pick a time in the future")
-    if when > _now() + timedelta(days=180):
-        raise HTTPException(status_code=400, detail="Pick a time within 6 months")
-    if not is_test_mode(await get_settings()):
-        token = await db.linkedin_oauth_tokens.find_one({"user_id": user["user_id"], "is_active": True})
-        if not token:
-            raise HTTPException(status_code=400, detail="Connect LinkedIn first (Settings)")
-        if _aware(token["token_expiry"]) <= when:
-            raise HTTPException(status_code=400, detail="Your LinkedIn sign-in ends before that time. Reconnect in Settings.")
-    return await _move_post(post_id, EDITABLE, {
-        "status": "scheduled", "scheduled_at": when, "approved_by": user.get("name", ""),
-        "owner_id": user["user_id"], "error": ""}, {"body": payload.body})
+    await _need_linkedin(user)
+    return await _approve(post_id, payload.rev, payload.scheduled_at, user)
 
 
 @ai_agents_router.post("/posts/{post_id}/unschedule")
 async def unschedule(post_id: str, request: Request):
     await _require(request)
-    return await _move_post(post_id, ["scheduled"], {
-        "status": "draft", "scheduled_at": None, "approved_by": None, "owner_id": None})
+    post = await _post(post_id)
+    return await _move_post(post_id, ["scheduled"], {**UNAPPROVED, "planned_at": _post_time(post)})
 
 
 @ai_agents_router.post("/posts/{post_id}/resolve")
 async def resolve_check(post_id: str, payload: ResolveIn, request: Request):
     """After an unclear answer the person looks at LinkedIn and says which it was."""
     await _require(request)
-    fields = {"status": "published", "published_at": _now(), "error": ""} if payload.is_live else {
-        "status": "draft", "scheduled_at": None, "approved_by": None, "owner_id": None, "error": ""}
+    fields = {"status": "published", "published_at": _now(), "error": ""} if payload.is_live else UNAPPROVED
     return await _move_post(post_id, ["check"], fields)
 
 
@@ -616,6 +777,8 @@ class SettingsIn(BaseModel):
     voice: Optional[str] = None
     booking_url: Optional[str] = None
     alert_email: Optional[str] = None
+    post_times: Optional[List[str]] = None
+    content_plan: Optional[str] = None
 
 
 @ai_agents_router.get("/settings")
@@ -641,7 +804,11 @@ async def save_settings(payload: SettingsIn, request: Request):
     for k in ("services", "industries", "countries"):
         if k in data and not data[k]:
             raise HTTPException(status_code=400, detail=f"Keep at least one entry in {k}")
-    for k in ("company_size", "business_info", "voice"):
+    if "post_times" in data:
+        data["post_times"] = sorted({_text(t, 10) for t in data["post_times"]} - {""})
+        if not 1 <= len(data["post_times"]) <= MAX_POSTS_PER_DAY or not all(TIME.fullmatch(t) for t in data["post_times"]):
+            raise HTTPException(status_code=400, detail=f"Give 1-{MAX_POSTS_PER_DAY} posting times such as 09:30")
+    for k in ("company_size", "business_info", "voice", "content_plan"):
         if k in data:
             data[k] = _text(data[k], 5000)
     if data:
@@ -663,6 +830,22 @@ async def _alert(user_id: Optional[str], subject: str, message: str):
                                     "https://os.drawlead.com/my-ai-agents", "Open My AI Agents")
     except Exception as e:
         logger.warning(f"AI agents alert not sent: {type(e).__name__}")
+
+
+async def _media(post: dict) -> Optional[dict]:
+    slides, theme, title = post.get("slides"), post.get("theme"), post.get("topic") or ""
+    if not slides:
+        return None
+    try:
+        if post["format"] == "carousel":
+            data = await asyncio.to_thread(post_cards.carousel_pdf, slides, theme)
+        else:
+            data = await asyncio.to_thread(post_cards.slide_png, slides, 0, theme)
+            title = slides[0]["heading"] or title
+    except Exception as e:  # nothing was sent yet, so this is a plain failure
+        logger.exception("Drawing the post picture failed")
+        raise HTTPException(status_code=500, detail=f"The picture could not be drawn ({type(e).__name__}). Nothing was posted.")
+    return {"kind": post["format"], "data": data, "title": title}
 
 
 async def publish_due_posts():
@@ -694,7 +877,7 @@ async def publish_due_posts():
             result = {"status": "failed", "error": "The person who approved this is no longer a Super Admin"}
         else:
             try:
-                urn = await publish_linkedin_post(owner, post["body"])
+                urn = await publish_linkedin_post(owner, post["body"], media=await _media(post))
                 result = {"status": "published", "linkedin_urn": urn, "published_at": _now(), "error": ""}
             except LinkedInUncertainError as e:
                 result = {"status": "check", "error": str(e.detail)}
@@ -810,7 +993,128 @@ async def _tool_save_post(args: dict) -> dict:
     return await _agent_call(args, work)
 
 
+def _slot(date: Any, clock: Any) -> datetime:
+    if not TIME.fullmatch(str(clock or "")):
+        raise HTTPException(status_code=400, detail="time must look like 09:30 (India time)")
+    try:
+        day = datetime.strptime(str(date or ""), "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must look like 2027-01-15")
+    when = day.replace(hour=int(clock[:2]), minute=int(clock[3:]), tzinfo=IST)
+    if when <= _now():
+        raise HTTPException(status_code=400, detail="That date and time has passed")
+    return _future(when)
+
+
+async def _check_slot(when: datetime, own_id: str = ""):
+    """Refuses a taken time, so saving the same month twice can't double it."""
+    day = when.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    others = await db.ai_posts.find({**_between(day, day + timedelta(days=1)), "post_id": {"$ne": own_id}}, {"_id": 0}).to_list(50)
+    if any(_post_time(p) == when for p in others):
+        raise HTTPException(status_code=409, detail="There is already a post at this date and time")
+    if len(others) >= MAX_POSTS_PER_DAY:
+        raise HTTPException(status_code=409, detail=f"This day already has {MAX_POSTS_PER_DAY} posts")
+
+
+async def _tool_calendar(args: dict) -> dict:
+    async def work():
+        start, end = _month_range(args.get("month"))
+        s = await get_settings()
+        posts = [_show(p) for p in await db.ai_posts.find(_between(start, end), {"_id": 0}).to_list(1000)]
+        posts.sort(key=lambda p: (p["date"], p["time"]))
+        taken = {(p["date"], p["time"]) for p in posts}
+        open_slots, day = [], start
+        while day < end:
+            date = day.strftime("%Y-%m-%d")
+            for t in s["post_times"]:
+                if (date, t) not in taken and day.replace(hour=int(t[:2]), minute=int(t[3:])) > _now():
+                    open_slots.append(f"{date} {t}")
+            day += timedelta(days=1)
+        older = await db.ai_posts.find({"planned_at": {"$lt": start.astimezone(timezone.utc)}}, {"_id": 0}).sort("planned_at", -1).to_list(60)
+        return {
+            "month": args["month"], "today": datetime.now(IST).strftime("%Y-%m-%d"), "times_are": "India time",
+            "posts": [{k: p[k] for k in ("post_id", "date", "time", "topic", "format", "status")} for p in posts],
+            "open_slots": open_slots, "topics_used_before": [p["topic"] or p["body"][:80] for p in older],
+            "business": s["business_info"], "services": s["services"], "target_industries": s["industries"],
+            "target_countries": s["countries"], "voice": s["voice"], "booking_link": s["booking_url"],
+            "content_plan": s["content_plan"] or "Not set. Ask the user.",
+            "client_results": s["proof_points"] or "None given. Do not claim any results or clients.",
+            "how_to_work": [
+                "First ask the user, in one message, only what you still need: the goal of the month, topics, the mix of text, image and carousel posts, posts per day and times, days off, special dates or offers. Suggest an answer for each.",
+                "Then show a short plan (date, title, format) and wait for a yes.",
+                "Then write every post and save them all with ai_agents_save_posts, a few at a time, until the plan is complete. If the user chose days off or other times, follow the user, not open_slots.",
+                "Vary the topics, openings and formats. Do not repeat a used topic. Give the picture its own short words; do not copy the post into it.",
+                "Never invent facts, client names, results or prices. " + UNTRUSTED,
+                "You can only save drafts. The user approves them in My AI Agents, LinkedIn Posts; approved posts go out at their date and time.",
+            ],
+        }
+    return await _agent_call(args, work)
+
+
+async def _tool_save_posts(args: dict) -> dict:
+    async def work():
+        posts = args.get("posts")
+        if not isinstance(posts, list) or not 1 <= len(posts) <= 15:
+            raise HTTPException(status_code=400, detail="Send 1-15 posts at a time")
+        saved, failed = [], []
+        for raw in posts:
+            raw = raw if isinstance(raw, dict) else {}
+            label = {"date": raw.get("date"), "time": raw.get("time"), "title": raw.get("title")}
+            try:
+                if not _text(raw.get("title"), 200):
+                    raise HTTPException(status_code=400, detail="title is missing")
+                when, visual = _slot(raw.get("date"), raw.get("time")), _visual(raw.get("format"), raw.get("slides"), raw.get("theme"))
+                await _check_slot(when)
+                p = await add_post(raw.get("body"), raw["title"], "Claude", when, visual)
+                saved.append({**label, "post_id": p["post_id"]})
+            except HTTPException as e:
+                failed.append({**label, "reason": e.detail})
+        return {"saved": saved, "not_saved": failed, "status": "waiting for the user to approve in LinkedIn Posts"}
+    return await _agent_call(args, work)
+
+
+async def _tool_update_post(args: dict) -> dict:
+    async def work():
+        post = await _post(str(args.get("post_id") or ""))
+        if post["status"] != "draft":
+            raise HTTPException(status_code=409, detail=f"This post is {post['status']}. Only posts waiting for approval can be changed; the user can take it off the schedule first.")
+        fields: dict = {}
+        if args.get("title"):
+            fields["topic"] = _text(args["title"], 200)
+        if "body" in args:
+            fields["body"] = _body(args["body"])
+        if any(k in args for k in ("format", "slides", "theme")):
+            fields.update(_visual(args.get("format") or post.get("format"), args.get("slides", post.get("slides")), args.get("theme") or post.get("theme")))
+        if args.get("date") or args.get("time"):
+            now = _show(post)
+            when = _slot(args.get("date") or now["date"], args.get("time") or now["time"])
+            await _check_slot(when, post["post_id"])
+            fields["planned_at"] = when
+        if not fields:
+            raise HTTPException(status_code=400, detail="Nothing to change")
+        p = await _move_post(post["post_id"], ["draft"], fields)
+        return {"saved": True, **{k: p[k] for k in ("post_id", "date", "time", "topic", "format", "status")}}
+    return await _agent_call(args, work)
+
+
 _S = {"type": "string"}
+_POST_FIELDS = {
+    "date": {"type": "string", "description": "2027-01-15"},
+    "time": {"type": "string", "description": "09:30, 24-hour India time"},
+    "title": {"type": "string", "description": "Short title for the calendar; for a carousel LinkedIn shows it as the document title"},
+    "body": {"type": "string", "description": "The post text, max 3000 characters"},
+    "format": {"type": "string", "enum": POST_FORMATS},
+    "theme": {"type": "string", "enum": list(post_cards.THEMES), "description": "Picture colours"},
+    "slides": {
+        "type": "array",
+        "description": f"The words drawn on the picture: 1 slide for image, 2-{post_cards.MAX_SLIDES} for carousel, none for text. The app draws them in Drawlead's design. No emoji.",
+        "items": {"type": "object", "properties": {
+            "heading": {"type": "string", "description": f"Max {post_cards.LIMITS['heading']} characters; under 50 looks best"},
+            "text": {"type": "string", "description": f"Max {post_cards.LIMITS['text']} characters; under 120 looks best"},
+            "points": {"type": "array", "items": _S, "description": f"Numbered list, max {post_cards.MAX_POINTS} of {post_cards.LIMITS['point']} characters"},
+        }},
+    },
+}
 AGENT_TOOLS = [
     {
         "name": "ai_agents_brief",
@@ -858,6 +1162,25 @@ AGENT_TOOLS = [
         "description": "Save a LinkedIn post draft for the owner's own profile (max 3000 characters). It is NOT published: a person approves it and picks the time.",
         "input_schema": {"type": "object", "properties": {"topic": _S, "body": _S}, "required": ["topic", "body"]},
         "handler": _tool_save_post,
+    },
+    {
+        "name": "ai_agents_calendar",
+        "description": "Start here to plan or write LinkedIn posts for a month, e.g. 'write all January posts'. Returns that month's posts, the open dates and times, the business info and how to work.",
+        "input_schema": {"type": "object", "properties": {"month": {"type": "string", "description": "2027-01"}}, "required": ["month"]},
+        "handler": _tool_calendar,
+    },
+    {
+        "name": "ai_agents_save_posts",
+        "description": "Save 1-15 LinkedIn posts into the content calendar, each with its date, time and picture. Drafts only: the user approves them. Refuses a date and time that already has a post, so repeating a call is safe.",
+        "input_schema": {"type": "object", "properties": {"posts": {"type": "array", "items": {
+            "type": "object", "properties": _POST_FIELDS, "required": ["date", "time", "title", "body", "format"]}}}, "required": ["posts"]},
+        "handler": _tool_save_posts,
+    },
+    {
+        "name": "ai_agents_update_post",
+        "description": "Change one calendar post that is still waiting for approval. Send only the fields to change.",
+        "input_schema": {"type": "object", "properties": {"post_id": _S, **_POST_FIELDS}, "required": ["post_id"]},
+        "handler": _tool_update_post,
     },
 ]
 AGENT_TOOL_NAMES = {t["name"] for t in AGENT_TOOLS}
