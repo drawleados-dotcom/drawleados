@@ -38,10 +38,13 @@ def init_linkedin_db(database):
 
 LINKEDIN_CLIENT_ID = os.environ.get("LINKEDIN_CLIENT_ID", "")
 LINKEDIN_CLIENT_SECRET = os.environ.get("LINKEDIN_CLIENT_SECRET", "")
-FRONTEND_URL = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")[0]
 LINKEDIN_REDIRECT_URI = os.environ.get(
     "LINKEDIN_REDIRECT_URI", "https://os.drawlead.com/api/oauth/linkedin/callback"
 )
+# Where the browser returns after LinkedIn. The app and its API share one address,
+# so use the callback's own. (Not CORS_ORIGINS: its first entry on the live
+# server is localhost.) Local dev with a separate frontend port: set FRONTEND_URL.
+FRONTEND_URL = (os.environ.get("FRONTEND_URL") or "/".join(LINKEDIN_REDIRECT_URI.split("/")[:3])).rstrip("/")
 
 # "Share on LinkedIn" (w_member_social) + OpenID Connect (to resolve the
 # member's URN via /v2/userinfo) — both self-serve products.
@@ -51,6 +54,8 @@ SCOPES = ["openid", "profile", "w_member_social"]
 # year after release (202611: Nov 2027), so this needs a yearly bump. Override
 # with the env var without a code change.
 LINKEDIN_API_VERSION = os.environ.get("LINKEDIN_API_VERSION") or "202611"
+
+MEDIA_WAIT = 8  # seconds between uploading a picture and posting it
 
 OAUTH_STATE_TTL = timedelta(minutes=15)
 # Pages the OAuth callback may return to (never a caller-supplied URL).
@@ -103,10 +108,43 @@ async def get_valid_linkedin_credentials(user_id: str):
     return connection
 
 
-async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = None) -> str:
-    """Publish a text (+ optional link) post to the user's personal LinkedIn
-    profile. Raises HTTPException on any failure — callers decide how to
-    surface that (e.g. store publish_error on a Content Calendar entry)."""
+def _api_headers(connection: dict) -> dict:
+    return {
+        "Authorization": f"Bearer {connection['access_token']}",
+        "LinkedIn-Version": LINKEDIN_API_VERSION,
+        "X-Restli-Protocol-Version": "2.0.0",
+        "Content-Type": "application/json",
+    }
+
+
+async def _upload_media(connection: dict, media: dict) -> str:
+    """Upload one image or PDF and return its URN. Nothing is visible on
+    LinkedIn yet, so every failure here is a plain, safe-to-repeat one."""
+    kind, field = ("documents", "document") if media["kind"] == "carousel" else ("images", "image")
+    try:
+        start = await asyncio.to_thread(
+            requests.post, f"https://api.linkedin.com/rest/{kind}?action=initializeUpload",
+            headers=_api_headers(connection), timeout=20,
+            json={"initializeUploadRequest": {"owner": connection["linkedin_member_urn"]}})
+        if start.status_code not in (200, 201):
+            raise HTTPException(status_code=502, detail=f"LinkedIn refused the {field}: {start.text[:300]}")
+        value = start.json()["value"]
+        sent = await asyncio.to_thread(
+            requests.put, value["uploadUrl"], data=media["data"], timeout=60,
+            headers={"Authorization": f"Bearer {connection['access_token']}"})
+        if sent.status_code not in (200, 201):
+            raise HTTPException(status_code=502, detail=f"The {field} upload to LinkedIn failed ({sent.status_code})")
+        return value[field]
+    except (requests.RequestException, KeyError, ValueError) as e:
+        logger.error(f"LinkedIn {field} upload failed: {type(e).__name__}")
+        raise HTTPException(status_code=502, detail=f"The {field} upload to LinkedIn failed. Nothing was posted.")
+
+
+async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = None, media: Optional[dict] = None) -> str:
+    """Publish a post to the user's personal LinkedIn profile, with an optional
+    link or media ({"kind": "image"|"carousel", "data": bytes, "title": str}).
+    Raises HTTPException on any failure — callers decide how to surface that
+    (e.g. store publish_error on a Content Calendar entry)."""
     connection = await get_valid_linkedin_credentials(user_id)
     if not connection:
         raise HTTPException(status_code=400, detail="LinkedIn account not connected or needs reconnecting")
@@ -122,21 +160,24 @@ async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = N
     }
     if link:
         body["content"] = {"article": {"source": link}}
+    if media:
+        title = (media.get("title") or "Post")[:200]
+        urn = await _upload_media(connection, media)
+        body["content"] = {"media": {"id": urn, **({"title": title} if media["kind"] == "carousel" else {"altText": title})}}
+        await asyncio.sleep(MEDIA_WAIT)
 
     try:
-        # requests is blocking: keep it off the event loop.
-        resp = await asyncio.to_thread(
-            requests.post,
-            "https://api.linkedin.com/rest/posts",
-            headers={
-                "Authorization": f"Bearer {connection['access_token']}",
-                "LinkedIn-Version": LINKEDIN_API_VERSION,
-                "X-Restli-Protocol-Version": "2.0.0",
-                "Content-Type": "application/json",
-            },
-            json=body,
-            timeout=20,
-        )
+        # LinkedIn needs a moment to process an upload, and our permission can't
+        # read its progress. A 400/422 means nothing was posted, so ask again.
+        for attempt in range(3 if media else 1):
+            if attempt:
+                await asyncio.sleep(MEDIA_WAIT * 2)
+            # requests is blocking: keep it off the event loop.
+            resp = await asyncio.to_thread(
+                requests.post, "https://api.linkedin.com/rest/posts",
+                headers=_api_headers(connection), json=body, timeout=20)
+            if resp.status_code not in (400, 422):
+                break
     except requests.RequestException as e:
         logger.error(f"LinkedIn publish: no answer for user {user_id}: {type(e).__name__}")
         raise LinkedInUncertainError(status_code=504, detail="LinkedIn did not answer. Check your profile before posting again.")

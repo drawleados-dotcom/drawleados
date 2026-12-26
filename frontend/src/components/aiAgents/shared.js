@@ -1,0 +1,39 @@
+import React, { useMemo } from 'react';
+import { useTheme } from '../../contexts/ThemeContext';
+
+// Shared by the My AI Agents tabs.
+
+export const errorText = (e, fallback) => {
+  const d = e.response?.data?.detail;
+  return typeof d === 'string' ? d : fallback;
+};
+export const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+export const useStyles = () => {
+  const { isDark } = useTheme();
+  return useMemo(() => ({
+    card: isDark ? 'bg-[#18181b] border-[#3f3f46]' : 'bg-white border-gray-200',
+    soft: isDark ? 'bg-[#27272a]' : 'bg-gray-100',
+    border: isDark ? 'border-[#3f3f46]' : 'border-gray-200',
+    text: isDark ? 'text-[#fafafa]' : 'text-gray-900',
+    muted: isDark ? 'text-[#a1a1aa]' : 'text-gray-600',
+    input: isDark ? 'bg-[#09090b] border-[#3f3f46] text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900',
+    outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100',
+  }), [isDark]);
+};
+export const PRIMARY = 'bg-[#6366f1] hover:bg-[#4f46e5] text-white';
+
+export const Tag = ({ color, children }) => (
+  <span className="inline-block text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap text-white" style={{ backgroundColor: color }}>
+    {children}
+  </span>
+);
+
+export const Empty = ({ title, children }) => {
+  const s = useStyles();
+  return (
+    <div className={`rounded-xl border border-dashed ${s.border} p-8 text-center`}>
+      <p className={`text-sm font-medium ${s.text}`}>{title}</p>
+      <p className={`text-sm mt-1 ${s.muted}`}>{children}</p>
+    </div>
+  );
+};

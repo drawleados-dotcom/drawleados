@@ -3,6 +3,7 @@
 """
 import asyncio
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ import ai_agents_routes as agents
 import ai_engine
 import leads_v2_routes
 import linkedin_routes
+import post_cards
 
 BOSS = {"user_id": "u1", "name": "Boss", "role": "super_admin", "email": "boss@example.com", "is_active": True}
 FACT = [{"fact": "Runs three warehouses", "source_url": "https://acme.com/about"}]
@@ -75,11 +77,11 @@ def go_live(env, days=60):
     assert env.api.put("/ai-agents/settings", json={"live_posting": True}).status_code == 200
 
 
-def due_post(env, body="Hello"):
-    pid = env.api.post("/ai-agents/posts", json={"body": body}).json()["post_id"]
-    r = env.api.post(f"/ai-agents/posts/{pid}/schedule", json={"scheduled_at": utc(seconds=-5).isoformat(), "body": body})
+def due_post(env, body="Hello", **extra):
+    p = env.api.post("/ai-agents/posts", json={"body": body, **extra}).json()
+    r = env.api.post(f"/ai-agents/posts/{p['post_id']}/schedule", json={"scheduled_at": utc(seconds=-5).isoformat(), "rev": p["rev"]})
     assert r.status_code == 200, r.text
-    return pid
+    return p["post_id"]
 
 
 def post_status(env, pid):
@@ -89,8 +91,9 @@ def post_status(env, pid):
 def fake_publish(env, error=None):
     calls = []
 
-    async def publish(user_id, text, link=None):
+    async def publish(user_id, text, link=None, media=None):
         calls.append(text)
+        env.media = media
         await asyncio.sleep(0)
         if error:
             raise error
@@ -229,12 +232,11 @@ def test_published_once_with_two_workers(env):
 def test_future_post_waits(env):
     go_live(env)
     calls = fake_publish(env)
-    pid = env.api.post("/ai-agents/posts", json={"body": "Later"}).json()["post_id"]
-    url = f"/ai-agents/posts/{pid}/schedule"
-    assert env.api.post(url, json={"scheduled_at": utc(days=-1).isoformat(), "body": "Later"}).status_code == 400
-    assert env.api.post(url, json={"scheduled_at": utc(days=90).isoformat(), "body": "Later"}).status_code == 400  # sign-in ends first
-    assert env.api.post(url, json={"scheduled_at": utc(hours=1).isoformat(), "body": "Old text"}).status_code == 409
-    assert env.api.post(url, json={"scheduled_at": utc(hours=1).isoformat(), "body": "Later"}).status_code == 200
+    p = env.api.post("/ai-agents/posts", json={"body": "Later"}).json()
+    url = f"/ai-agents/posts/{p['post_id']}/schedule"
+    assert env.api.post(url, json={"scheduled_at": utc(days=-1).isoformat(), "rev": p["rev"]}).status_code == 400
+    assert env.api.post(url, json={"scheduled_at": utc(hours=1).isoformat(), "rev": "old"}).status_code == 409
+    assert env.api.post(url, json={"scheduled_at": utc(hours=1).isoformat(), "rev": p["rev"]}).status_code == 200
     run(agents.publish_due_posts())
     assert calls == []
 
@@ -289,6 +291,215 @@ def test_expiry_warning_once(env):
     assert len(env.alerts) == 1
 
 
+# ---- content calendar
+
+SLIDES = [{"heading": "Cover"}, {"heading": "Steps", "points": ["One", "Two"]}]
+
+
+def next_month(add=1):
+    d = datetime.now(agents.IST).replace(day=1)
+    for _ in range(add):
+        d = (d + timedelta(days=32)).replace(day=1)
+    return d.strftime("%Y-%m")
+
+
+def cal_post(day=1, time="09:30", month=None, **extra):
+    return {"date": f"{month or next_month()}-{day:02d}", "time": time, "title": f"Day {day}", "body": f"Post {day}", "format": "text", **extra}
+
+
+def month_posts(env, month=None):
+    return env.api.get("/ai-agents/posts", params={"month": month or next_month()}).json()
+
+
+def test_claude_fills_a_month_and_a_repeat_adds_nothing(env):
+    month = next_month()
+    before = tool("ai_agents_calendar", month=month)
+    assert 28 <= len(before["open_slots"]) <= 31
+    batch = [cal_post(1), cal_post(2, format="image", slides=SLIDES[:1]), cal_post(3, format="carousel", slides=SLIDES)]
+    assert len(tool("ai_agents_save_posts", posts=batch)["saved"]) == 3
+    again = tool("ai_agents_save_posts", posts=batch)
+    assert again["saved"] == [] and len(again["not_saved"]) == 3
+    after = tool("ai_agents_calendar", month=month)
+    assert len(after["open_slots"]) == len(before["open_slots"]) - 3 and len(after["posts"]) == 3
+    assert {p["status"] for p in month_posts(env)} == {"draft"}
+    assert month_posts(env, next_month(2)) == []
+
+
+def test_month_edges_follow_india_time(env):
+    month, last = next_month(), (datetime.strptime(next_month(2), "%Y-%m") - timedelta(days=1)).day
+    r = tool("ai_agents_save_posts", posts=[cal_post(1, "00:10"), cal_post(last, "23:50")])
+    assert len(r["saved"]) == 2, r
+    assert sorted((p["date"], p["time"]) for p in month_posts(env)) == [(f"{month}-01", "00:10"), (f"{month}-{last}", "23:50")]
+
+
+@pytest.mark.parametrize("bad,why", [
+    ({"date": "2020-01-01"}, "passed"), ({"date": "2027-02-30"}, "date must"), ({"time": "9am"}, "time must"),
+    ({"title": ""}, "title"), ({"body": "x" * 3001}, "3000"), ({"format": "video"}, "format"),
+    ({"format": "image", "slides": []}, "exactly 1"), ({"format": "carousel", "slides": SLIDES[:1]}, "2-10"),
+    ({"format": "image", "slides": [{"heading": "x" * 91}]}, "at most 90"),
+    ({"format": "image", "slides": [{"heading": "Hi \U0001F600"}]}, "can't show"),
+    ({"format": "image", "slides": ["text"]}, "empty"),
+])
+def test_bad_calendar_posts_are_refused_one_by_one(env, bad, why):
+    r = tool("ai_agents_save_posts", posts=[{**cal_post(5), **bad}, cal_post(6)])
+    assert len(r["saved"]) == 1 and why in r["not_saved"][0]["reason"]
+
+
+def test_at_most_five_posts_a_day(env):
+    r = tool("ai_agents_save_posts", posts=[cal_post(1, f"{h:02d}:00") for h in range(8, 14)])
+    assert len(r["saved"]) == 5 and len(r["not_saved"]) == 1
+
+
+def test_approve_all_uses_calendar_times_and_skips_changed_posts(env):
+    go_live(env)
+    calls = fake_publish(env)
+    tool("ai_agents_save_posts", posts=[cal_post(1), cal_post(2), cal_post(3)])
+    env.api.post("/ai-agents/posts", json={"body": "No date"})
+    posts = month_posts(env)
+    assert len(posts) == 4
+    changed = next(p for p in posts if p["topic"] == "Day 2")
+    assert tool("ai_agents_update_post", post_id=changed["post_id"], body="New text")["saved"]
+    r = env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]} for p in posts]}).json()
+    assert r["approved"] == 2 and len(r["skipped"]) == 2
+    done = {p["topic"]: p for p in month_posts(env)}
+    assert done["Day 1"]["status"] == "scheduled" and done["Day 1"]["time"] == "09:30"
+    assert done["Day 2"]["status"] == "draft"
+    run(agents.publish_due_posts())
+    assert calls == []
+    # Claude can't touch an approved post; taking it off the schedule keeps its day.
+    assert "scheduled" in tool("ai_agents_update_post", post_id=done["Day 1"]["post_id"], body="x")["error"]
+    off = env.api.post(f"/ai-agents/posts/{done['Day 1']['post_id']}/unschedule").json()
+    assert (off["status"], off["date"], off["time"]) == ("draft", done["Day 1"]["date"], "09:30")
+
+
+def test_approve_needs_linkedin_when_live(env):
+    env.api.put("/ai-agents/settings", json={"live_posting": True})
+    tool("ai_agents_save_posts", posts=[cal_post(1)])
+    p = month_posts(env)[0]
+    assert env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]}]}).status_code == 400
+
+
+def test_calendar_routes_are_super_admin_only(env):
+    tool("ai_agents_save_posts", posts=[cal_post(1, format="image", slides=SLIDES[:1])])
+    pid = month_posts(env)[0]["post_id"]
+    env.who["user"] = {**BOSS, "role": "admin"}
+    assert env.api.get(f"/ai-agents/posts/{pid}/slides/0").status_code == 403
+    assert env.api.post("/ai-agents/posts/approve", json={"items": []}).status_code == 403
+    assert env.api.post("/ai-agents/posts/delete", json={"post_ids": [pid]}).status_code == 403
+    for name in ("ai_agents_calendar", "ai_agents_save_posts", "ai_agents_update_post"):
+        assert "Super Admin" in tool(name, user=env.who["user"], month=next_month(), posts=[cal_post(2)], post_id=pid, body="x")["error"]
+
+
+def test_posts_from_before_the_calendar_still_work(env):
+    go_live(env)
+    fake_publish(env)
+    at = datetime.strptime(next_month(), "%Y-%m").replace(day=4, hour=5, tzinfo=timezone.utc)
+    old = {"topic": "", "body": "Old", "approved_by": "Boss", "owner_id": "u1", "linkedin_urn": "", "error": "",
+           "created_by": "Boss", "created_at": utc(), "updated_at": utc(), "published_at": None, "status": "scheduled"}
+    run(env.db.ai_posts.insert_many([{**old, "post_id": "a", "scheduled_at": at}, {**old, "post_id": "b", "scheduled_at": utc(seconds=-5)}]))
+    a = next(p for p in month_posts(env) if p["post_id"] == "a")
+    assert (a["time"], a["format"]) == ("10:30", "text")
+    run(agents.publish_due_posts())
+    assert post_status(env, "b") == "published"
+    assert env.api.post("/ai-agents/posts/a/unschedule").json()["date"] == a["date"]
+
+
+def test_bulk_delete_keeps_posted_ones(env):
+    go_live(env)
+    fake_publish(env)
+    pid = due_post(env)
+    run(agents.publish_due_posts())
+    tool("ai_agents_save_posts", posts=[cal_post(1)])
+    ids = [p["post_id"] for p in env.api.get("/ai-agents/posts").json()]
+    assert env.api.post("/ai-agents/posts/delete", json={"post_ids": ids}).json() == {"deleted": 1}
+    assert post_status(env, pid) == "published"
+
+
+def test_posting_times_setting(env):
+    assert env.api.put("/ai-agents/settings", json={"post_times": ["18:00", "09:00", "09:00"]}).json()["post_times"] == ["09:00", "18:00"]
+    assert len(tool("ai_agents_calendar", month=next_month())["open_slots"]) >= 56
+    for bad in ([], ["25:00"], ["9"], [f"{h}:00" for h in range(10, 16)]):
+        assert env.api.put("/ai-agents/settings", json={"post_times": bad}).status_code == 400
+
+
+# ---- pictures
+
+@pytest.mark.parametrize("fmt,magic", [("image", b"\x89PNG"), ("carousel", b"%PDF")])
+def test_picture_goes_out_with_the_post(env, fmt, magic):
+    go_live(env)
+    fake_publish(env)
+    pid = due_post(env, format=fmt, slides=SLIDES[:1] if fmt == "image" else SLIDES)
+    png = env.api.get(f"/ai-agents/posts/{pid}/slides/0")
+    assert png.headers["content-type"] == "image/png" and png.content[:4] == b"\x89PNG"
+    assert env.api.get(f"/ai-agents/posts/{pid}/slides/9").status_code == 404
+    run(agents.publish_due_posts())
+    assert post_status(env, pid) == "published"
+    assert env.media["kind"] == fmt and env.media["data"][:4] == magic
+
+
+def test_picture_problem_posts_nothing(env):
+    go_live(env)
+    calls = fake_publish(env)
+    pid = due_post(env, format="image", slides=SLIDES[:1])
+
+    def broken(*a):
+        raise OSError("font")
+    env.monkeypatch.setattr(post_cards, "slide_png", broken)
+    run(agents.publish_due_posts())
+    assert calls == [] and post_status(env, pid) == "failed"
+
+
+def test_longest_slide_fits_the_card():
+    wide = {"heading": "W" * 90, "text": "W " * 120, "points": ["W" * 90] * 5}
+    scale, height = 1.0, 9999
+    while height > post_cards.H - 390 and scale > 0.4:
+        scale -= 0.04
+        height = post_cards._layout(wide, scale, False)[1]
+    assert height <= post_cards.H - 390
+
+
+def media_api(env, answers):
+    """A stand-in LinkedIn. `answers`: status codes for each try at creating the post."""
+    env.monkeypatch.setattr(linkedin_routes, "MEDIA_WAIT", 0)
+    log = []
+
+    def post(url, **kw):
+        if "initializeUpload" in url:
+            log.append(url)
+            return SimpleNamespace(status_code=200, json=lambda: {"value": {"uploadUrl": "https://up", "document": "urn:li:document:1", "image": "urn:li:image:1"}})
+        log.append(kw["json"]["content"])
+        return SimpleNamespace(status_code=answers.pop(0), text="x", headers={"x-restli-id": "urn:li:share:9"})
+    env.monkeypatch.setattr(linkedin_routes.requests, "post", post)
+    env.monkeypatch.setattr(linkedin_routes.requests, "put", lambda url, **kw: SimpleNamespace(status_code=env.put_status))
+    env.put_status = 201
+    return log
+
+
+def test_linkedin_media_upload(env):
+    go_live(env)
+    log = media_api(env, [400, 201])  # still processing, then accepted
+    media = {"kind": "carousel", "data": b"%PDF", "title": "Guide"}
+    assert run(linkedin_routes.publish_linkedin_post("u1", "Hi", media=media)) == "urn:li:share:9"
+    assert "/rest/documents" in log[0] and log[1:] == [{"media": {"id": "urn:li:document:1", "title": "Guide"}}] * 2
+
+
+def test_linkedin_media_never_reposts_after_an_unclear_answer(env):
+    go_live(env)
+    log = media_api(env, [503, 201])
+    with pytest.raises(linkedin_routes.LinkedInUncertainError):
+        run(linkedin_routes.publish_linkedin_post("u1", "Hi", media={"kind": "image", "data": b"x", "title": ""}))
+    assert len(log) == 2
+
+
+def test_failed_upload_is_a_plain_failure(env):
+    go_live(env)
+    log = media_api(env, [201])
+    env.put_status = 500
+    with pytest.raises(HTTPException) as e:
+        run(linkedin_routes.publish_linkedin_post("u1", "Hi", media={"kind": "image", "data": b"x", "title": ""}))
+    assert not isinstance(e.value, linkedin_routes.LinkedInUncertainError) and len(log) == 1
+
+
 # ---- LinkedIn API call
 
 @pytest.mark.parametrize("code,error", [(201, None), (400, HTTPException), (503, linkedin_routes.LinkedInUncertainError)])
@@ -319,3 +530,11 @@ def test_oauth_callback_needs_a_state_we_issued(env):
     run(env.db.linkedin_oauth_states.insert_one({"state": "old", "user_id": "u1", "return_to": "my-ai-agents", "created_at": utc(hours=-1)}))
     loc = api.get("/oauth/linkedin/callback?code=c&state=old").headers["location"]
     assert "/my-ai-agents?linkedin_error=invalid_state" in loc
+
+
+def test_linkedin_returns_to_the_live_app_even_if_cors_lists_localhost_first():
+    env = {k: v for k, v in os.environ.items() if k not in ("FRONTEND_URL", "LINKEDIN_REDIRECT_URI")}
+    env["CORS_ORIGINS"] = "http://localhost:3000,https://os.drawlead.com"
+    out = subprocess.run([sys.executable, "-c", "import linkedin_routes as l; print(l.FRONTEND_URL)"],
+                         cwd=os.path.dirname(linkedin_routes.__file__), env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "https://os.drawlead.com"

@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Sparkles, ListTodo, Building2, FileText, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
-  ExternalLink, Loader2, Linkedin, Trash2, CalendarClock, AlertTriangle, MessageSquareReply, Search,
+  ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, MessageSquareReply, Search,
 } from 'lucide-react';
 import Layout from '../components/Layout';
-import { useTheme } from '../contexts/ThemeContext';
 import api from '../utils/api';
+import ContentCalendar from '../components/aiAgents/ContentCalendar';
+import { errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -31,57 +32,9 @@ const KIND = {
   comment: { label: 'Comment', max: 1200 },
   reply: { label: 'Reply', max: 1900 },
 };
-const POST_STATUS = {
-  draft: { label: 'Needs approval', color: '#d97706' },
-  scheduled: { label: 'Scheduled', color: '#3b82f6' },
-  publishing: { label: 'Posting now', color: '#3b82f6' },
-  published: { label: 'Posted', color: '#16a34a' },
-  tested: { label: 'Test only, not posted', color: '#71717a' },
-  failed: { label: 'Failed', color: '#dc2626' },
-  check: { label: 'Check LinkedIn', color: '#dc2626' },
-};
-const POST_MAX = 3000;
 const LINKEDIN_ERRORS = {
   denied: 'LinkedIn sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
-};
-
-const errorText = (e, fallback) => {
-  const d = e.response?.data?.detail;
-  return typeof d === 'string' ? d : fallback;
-};
-const when = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
-// datetime-local wants local wall-clock time without an offset.
-const toLocalInput = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-
-const useStyles = () => {
-  const { isDark } = useTheme();
-  return useMemo(() => ({
-    card: isDark ? 'bg-[#18181b] border-[#3f3f46]' : 'bg-white border-gray-200',
-    soft: isDark ? 'bg-[#27272a]' : 'bg-gray-100',
-    border: isDark ? 'border-[#3f3f46]' : 'border-gray-200',
-    text: isDark ? 'text-[#fafafa]' : 'text-gray-900',
-    muted: isDark ? 'text-[#a1a1aa]' : 'text-gray-600',
-    input: isDark ? 'bg-[#09090b] border-[#3f3f46] text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900',
-    outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100',
-  }), [isDark]);
-};
-const PRIMARY = 'bg-[#6366f1] hover:bg-[#4f46e5] text-white';
-
-const Tag = ({ color, children }) => (
-  <span className="inline-block text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap text-white" style={{ backgroundColor: color }}>
-    {children}
-  </span>
-);
-
-const Empty = ({ title, children }) => {
-  const s = useStyles();
-  return (
-    <div className={`rounded-xl border border-dashed ${s.border} p-8 text-center`}>
-      <p className={`text-sm font-medium ${s.text}`}>{title}</p>
-      <p className={`text-sm mt-1 ${s.muted}`}>{children}</p>
-    </div>
-  );
 };
 
 const copyText = async (text) => {
@@ -464,129 +417,6 @@ const ProspectsTab = ({ counts, openProspect, version }) => {
   );
 };
 
-// ============== POSTS ==============
-
-const PostEditor = ({ post, onClose, onSaved }) => {
-  const s = useStyles();
-  const [form, setForm] = useState({ topic: '', body: '' });
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { if (post) setForm({ topic: post.topic || '', body: post.body || '' }); }, [post]);
-  const save = async () => {
-    setBusy(true);
-    try {
-      await (post.post_id ? api.put(`/ai-agents/posts/${post.post_id}`, form) : api.post('/ai-agents/posts', form));
-      toast.success(post.status === 'scheduled' ? 'Saved. Approve it again to put it back on the schedule.' : 'Saved');
-      onSaved();
-    } catch (e) {
-      toast.error(errorText(e, 'Could not save the post'));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open={!!post} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className={`${s.card} ${s.text} max-w-2xl max-h-[90vh] overflow-y-auto`} aria-describedby={undefined}>
-        <DialogHeader><DialogTitle>{post?.post_id ? 'Edit post' : 'New post'}</DialogTitle></DialogHeader>
-        <label className="block text-sm">Topic (only you see this)
-          <Input className={`mt-1 ${s.input}`} value={form.topic} onChange={(e) => setForm({ ...form, topic: e.target.value })} /></label>
-        <label className="block text-sm">Post
-          <Textarea rows={12} className={`mt-1 ${s.input}`} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} /></label>
-        <p className={`text-xs ${form.body.length > POST_MAX ? 'text-red-500' : s.muted}`}>{form.body.length} / {POST_MAX}</p>
-        <DialogFooter><Button className={PRIMARY} disabled={busy || !form.body.trim() || form.body.length > POST_MAX} onClick={save}>Save</Button></DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-};
-
-const PostCard = ({ post, testMode, onEdit, reload }) => {
-  const s = useStyles();
-  const [time, setTime] = useState(null); // null = not choosing a time
-  const [busy, setBusy] = useState(false);
-  const st = POST_STATUS[post.status] || POST_STATUS.draft;
-  const base = `/ai-agents/posts/${post.post_id}`;
-  const act = async (call, done) => {
-    setBusy(true);
-    try {
-      await call();
-      toast.success(done);
-      setTime(null);
-    } catch (e) {
-      toast.error(errorText(e, 'That did not work. Please try again.'));
-    } finally {
-      setBusy(false);
-      reload();
-    }
-  };
-  const editable = ['draft', 'scheduled', 'failed', 'tested'].includes(post.status);
-  return (
-    <div className={`rounded-xl border p-4 ${s.card}`} data-testid={`post-${post.post_id}`}>
-      <div className="flex flex-wrap items-center gap-2 mb-2">
-        <Tag color={st.color}>{st.label}</Tag>
-        {post.status === 'scheduled' && <span className={`text-xs ${s.muted}`}>{when(post.scheduled_at)}</span>}
-        {post.status === 'published' && <span className={`text-xs ${s.muted}`}>{when(post.published_at)}</span>}
-        {post.topic && <span className={`text-xs ${s.muted}`}>{post.topic}</span>}
-      </div>
-      <p className={`text-sm whitespace-pre-wrap break-words ${s.text}`}>{post.body}</p>
-      {post.error && <p className="text-sm text-red-500 mt-2 break-words">{post.error}</p>}
-      {time !== null && (
-        <div className={`mt-3 p-3 rounded-lg ${s.soft}`}>
-          <label className={`text-sm block ${s.text}`}>When should it go out? (your local time)
-            <Input type="datetime-local" value={time} onChange={(e) => setTime(e.target.value)} className={`mt-1 max-w-xs ${s.input}`} /></label>
-          {testMode && <p className={`text-xs mt-2 ${s.muted}`}>Test mode is on, so this will not reach LinkedIn.</p>}
-          <div className="flex gap-2 mt-3">
-            <Button size="sm" className={PRIMARY} disabled={busy || !time}
-              onClick={() => act(() => api.post(`${base}/schedule`, { scheduled_at: new Date(time).toISOString(), body: post.body }), 'Approved and scheduled')}>Approve and schedule</Button>
-            <Button size="sm" variant="outline" className={s.outline} onClick={() => setTime(null)}>Cancel</Button>
-          </div>
-        </div>
-      )}
-      <div className="flex flex-wrap gap-2 mt-3">
-        {editable && time === null && (
-          <>
-            <Button size="sm" className={PRIMARY} onClick={() => setTime(toLocalInput(post.scheduled_at && new Date(post.scheduled_at) > new Date() ? new Date(post.scheduled_at) : new Date(Date.now() + 3600000)))}>
-              <CalendarClock className="h-4 w-4 mr-1.5" />{post.status === 'scheduled' ? 'Change time' : 'Approve'}</Button>
-            {post.status === 'scheduled' && <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/unschedule`), 'Taken off the schedule')}>Take off schedule</Button>}
-            <Button size="sm" variant="outline" className={s.outline} onClick={() => onEdit(post)}><Pencil className="h-4 w-4 mr-1.5" />Edit</Button>
-            <Button size="sm" variant="outline" className={s.outline} disabled={busy}
-              onClick={() => window.confirm('Delete this post?') && act(() => api.delete(base), 'Deleted')}><Trash2 className="h-4 w-4 mr-1.5" />Delete</Button>
-          </>
-        )}
-        {post.status === 'check' && (
-          <>
-            <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: true }), 'Marked as posted')}>It is on LinkedIn</Button>
-            <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: false }), 'Moved back to drafts')}>It is not there</Button>
-          </>
-        )}
-        {post.linkedin_urn && (
-          <Button size="sm" variant="outline" className={s.outline} asChild>
-            <a href={`https://www.linkedin.com/feed/update/${encodeURIComponent(post.linkedin_urn)}/`} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4 mr-1.5" />View on LinkedIn</a>
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-};
-
-const PostsTab = ({ testMode, onChanged }) => {
-  const s = useStyles();
-  const [posts, setPosts] = useState(null);
-  const [editing, setEditing] = useState(null);
-  const load = useCallback(() => {
-    api.get('/ai-agents/posts').then((r) => setPosts(r.data)).catch((e) => { setPosts((p) => p || []); toast.error(errorText(e, 'Could not load posts')); });
-  }, []);
-  useEffect(() => { load(); }, [load]);
-  const reload = () => { load(); onChanged(); };
-  return (
-    <div className="space-y-4 max-w-3xl">
-      <Button className={PRIMARY} onClick={() => setEditing({})}><Plus className="h-4 w-4 mr-1.5" />New post</Button>
-      {posts === null ? <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} /> : posts.length === 0
-        ? <Empty title="No posts yet">Ask Claude to draft posts, or write one yourself. Nothing goes out until you approve it.</Empty>
-        : posts.map((p) => <PostCard key={p.post_id} post={p} testMode={testMode} onEdit={setEditing} reload={reload} />)}
-      <PostEditor post={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />
-    </div>
-  );
-};
-
 // ============== SETTINGS ==============
 
 // A list the owner can add to, edit and remove from.
@@ -730,6 +560,13 @@ const SettingsTab = ({ linkedin, onChanged }) => {
       </div>
 
       <div className={box}>
+        <h2 className={`text-base font-semibold ${s.text}`}>LinkedIn posts</h2>
+        <ListEditor label="Posting times" hint="India time, 24-hour, such as 09:30. Two times means two posts a day."
+          items={form.post_times} onChange={set('post_times')} placeholder="Add a time" />
+        {area('content_plan', 'What to post about')}
+      </div>
+
+      <div className={box}>
         <h2 className={`text-base font-semibold ${s.text}`}>How the agents work</h2>
         {area('voice', 'Writing style')}
         {field('daily_prospect_limit', 'New companies per day', { type: 'number', min: 1, max: 100 })}
@@ -800,7 +637,7 @@ const MyAIAgentsPage = () => {
             )}
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}
             {tab === 'prospects' && <ProspectsTab counts={data.counts} version={version} openProspect={(id, added) => { setOpenId(id); if (added) load(); }} />}
-            {tab === 'posts' && <PostsTab testMode={data.test_mode} onChanged={load} />}
+            {tab === 'posts' && <ContentCalendar data={data} onChanged={load} />}
             {tab === 'settings' && <SettingsTab linkedin={data.linkedin} onChanged={load} />}
           </>
         )}
