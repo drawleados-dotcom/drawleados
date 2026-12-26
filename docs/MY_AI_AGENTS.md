@@ -60,6 +60,19 @@ Finish with a short summary of what you saved and what you skipped.
 - LinkedIn sign-ins last about two months. The calendar warns when posts are planned after that.
 - After a release that adds tools, reconnect the Drawlead connector in Claude if it can't see them.
 
+## Comments on your posts
+
+LinkedIn does not let an app read comments on a personal profile, so they are pasted in once per post.
+
+1. On LinkedIn, copy the whole comment section of the post.
+2. LinkedIn Posts → open the posted post → paste it under **Comments**.
+3. **Write replies** answers in the app, using the API key from AI settings. It costs a little for
+   each use and stops at the daily limit in Settings. The button is hidden when no key is set.
+   **Use my Claude plan** does the same in Claude without API cost.
+4. **Copy reply**, paste it on LinkedIn, then **Mark as replied**. Nothing is sent by the app.
+
+`AI_AGENTS_MODEL` overrides the model from AI settings for these replies.
+
 ## Post statuses
 
 | Status | Meaning |

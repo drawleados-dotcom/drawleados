@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { toast } from 'sonner';
 import { useTheme } from '../../contexts/ThemeContext';
 
 // Shared by the My AI Agents tabs.
@@ -36,4 +37,13 @@ export const Empty = ({ title, children }) => {
       <p className={`text-sm mt-1 ${s.muted}`}>{children}</p>
     </div>
   );
+};
+
+export const copyText = async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success('Copied. Paste it in LinkedIn.');
+  } catch {
+    toast.error('Could not copy. Select the text and copy it yourself.');
+  }
 };

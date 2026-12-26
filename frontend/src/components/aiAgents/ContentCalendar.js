@@ -10,6 +10,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
+import PostComments from './PostComments';
 import { Empty, errorText, PRIMARY, Tag, useStyles } from './shared';
 
 // Dates and times here are always India time, the same as the server's.
@@ -228,6 +229,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
           )}
           <p className="text-sm whitespace-pre-wrap break-words min-w-0 max-w-[68ch]">{post.body}</p>
         </div>
+        {post.status === 'published' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
         <div className={`flex flex-wrap items-center gap-2 border-t pt-4 ${s.border}`}>
           {canApprove && (isFuture(post)
             ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />Approve</Button>
@@ -277,6 +279,7 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
             {post.time && <span className="tabular-nums">{post.time}</span>}
             <Tag color={st.color}>{st.label}</Tag>
             <span>{FORMAT[post.format]}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
+            {post.comments_waiting > 0 && <span className="text-[#6366f1] font-medium">{post.comments_waiting} to reply</span>}
           </span>
           <span className={`block text-sm font-medium mt-1 break-words ${s.text}`}>{post.topic || 'Post without a title'}</span>
           <span className={`text-sm line-clamp-2 break-words ${s.muted}`}>{post.body}</span>
