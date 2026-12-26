@@ -17,6 +17,7 @@ from datetime import datetime, timezone, timedelta
 from anthropic import AsyncAnthropic
 
 from ai_agents_routes import AGENT_TOOLS, is_super_admin
+from ai_analytics import ANALYTICS_TOOLS
 from ai_comments import COMMENT_TOOLS
 
 # Set by init_ai_engine() from server.py (shared Motor database handle).
@@ -1470,8 +1471,8 @@ SELF_TOOLS = [
 SELF_TOOL_NAMES = {t["name"] for t in SELF_TOOLS}
 
 # My AI Agents tools are MCP-only and Super Admin-only (see user_can_use_tool).
-AGENT_TOOL_NAMES = {t["name"] for t in AGENT_TOOLS + COMMENT_TOOLS}
-ALL_TOOLS = TOOLS + WRITE_TOOLS + SELF_TOOLS + AGENT_TOOLS + COMMENT_TOOLS
+AGENT_TOOL_NAMES = {t["name"] for t in AGENT_TOOLS + COMMENT_TOOLS + ANALYTICS_TOOLS}
+ALL_TOOLS = TOOLS + WRITE_TOOLS + SELF_TOOLS + AGENT_TOOLS + COMMENT_TOOLS + ANALYTICS_TOOLS
 MCP_TOOL_SCHEMAS = [_mcp_schema(t) for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 

@@ -48,6 +48,7 @@ from google_calendar_routes import calendar_router, init_calendar_db
 from linkedin_routes import linkedin_router, init_linkedin_db
 from automation_routes import automation_router, init_automation_db
 from ai_agents_routes import ai_agents_router, init_ai_agents_db, ai_agents_scheduler_loop
+from ai_analytics import ai_analytics_router
 from ai_comments import ai_comments_router
 from recruitment_routes import recruitment_router, init_recruitment_db
 from sales_kit_routes import sales_kit_router, init_sales_kit_db
@@ -3143,6 +3144,7 @@ api_router.include_router(linkedin_router)
 api_router.include_router(automation_router)
 api_router.include_router(ai_agents_router)
 api_router.include_router(ai_comments_router)
+api_router.include_router(ai_analytics_router)
 api_router.include_router(recruitment_router)
 api_router.include_router(sales_kit_router)
 api_router.include_router(client_portal_router)

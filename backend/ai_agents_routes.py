@@ -94,8 +94,10 @@ async def ensure_indexes():
     await db.ai_posts.create_index("post_id", unique=True)
     await db.ai_posts.create_index([("status", 1), ("scheduled_at", 1)])
     await db.ai_posts.create_index("planned_at")
-    import ai_comments  # it imports this module
+    import ai_analytics  # these import this module
+    import ai_comments
     await ai_comments.ensure_indexes()
+    await ai_analytics.ensure_indexes()
 
 
 # ============================ helpers ============================
@@ -1035,31 +1037,39 @@ async def _check_slot(when: datetime, own_id: str = ""):
 
 async def _tool_calendar(args: dict) -> dict:
     async def work():
+        from ai_analytics import learnings
         start, end = _month_range(args.get("month"))
         s = await get_settings()
         posts = [_show(p) for p in await db.ai_posts.find(_between(start, end), {"_id": 0}).to_list(1000)]
         posts.sort(key=lambda p: (p["date"], p["time"]))
         taken = {(p["date"], p["time"]) for p in posts}
-        open_slots, day = [], start
+        has_post = {p["date"] for p in posts}
+        open_slots, empty_days, day = [], [], start
         while day < end:
             date = day.strftime("%Y-%m-%d")
             for t in s["post_times"]:
                 if (date, t) not in taken and day.replace(hour=int(t[:2]), minute=int(t[3:])) > _now():
                     open_slots.append(f"{date} {t}")
+                    if date not in has_post and date not in empty_days:
+                        empty_days.append(date)
             day += timedelta(days=1)
         older = await db.ai_posts.find({"planned_at": {"$lt": start.astimezone(timezone.utc)}}, {"_id": 0}).sort("planned_at", -1).to_list(60)
         return {
             "month": args["month"], "today": datetime.now(IST).strftime("%Y-%m-%d"), "times_are": "India time",
             "posts": [{k: p[k] for k in ("post_id", "date", "time", "topic", "format", "status")} for p in posts],
-            "open_slots": open_slots, "topics_used_before": [p["topic"] or p["body"][:80] for p in older],
+            "days_without_post": empty_days, "open_slots": open_slots, "topics_used_before": [p["topic"] or p["body"][:80] for p in older],
             "business": s["business_info"], "services": s["services"], "target_industries": s["industries"],
             "target_countries": s["countries"], "voice": s["voice"], "booking_link": s["booking_url"],
             "content_plan": s["content_plan"] or "Not set. Ask the user.",
             "client_results": s["proof_points"] or "None given. Do not claim any results or clients.",
+            "learnings": await learnings(args["month"]),
             "how_to_work": [
-                "First ask the user, in one message, only what you still need: the goal of the month, topics, the mix of text, image and carousel posts, posts per day and times, days off, special dates or offers. Suggest an answer for each.",
+                "Plan from learnings: do more of what worked, follow the next_month ideas, and answer the questions people asked in the comments. Never quote a commenter by name. Tell the user in the plan which learning you used.",
+                "First ask the user, in one message, only what you still need: the goal of the month, topics, the mix of text, image and carousel posts, posts per day and times, special dates or offers. Suggest an answer for each.",
+                "Every day of the month gets a post, Saturdays and Sundays too. Do not suggest days off or leave a day out unless the user asks for it. If the month already has posts, write only for days_without_post and leave the others as they are.",
                 "Then show a short plan (date, title, format) and wait for a yes.",
-                "Then write every post and save them all with ai_agents_save_posts, a few at a time, until the plan is complete. If the user chose days off or other times, follow the user, not open_slots.",
+                "Then write every post and save them all with ai_agents_save_posts, a few at a time, until the plan is complete. If the user chose other times, follow the user, not open_slots.",
+                "When you think you are done, call ai_agents_calendar again. If days_without_post is not empty, write those too, then tell the user how many days are filled.",
                 "Vary the topics, openings and formats. Do not repeat a used topic. Give the picture its own short words; do not copy the post into it.",
                 "Never invent facts, client names, results or prices. " + UNTRUSTED,
                 "You can only save drafts. The user approves them in My AI Agents, LinkedIn Posts; approved posts go out at their date and time.",

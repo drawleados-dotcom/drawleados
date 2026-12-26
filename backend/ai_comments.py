@@ -129,7 +129,7 @@ def _cost(model: str, usage: Any) -> float:
     return (usage.input_tokens * price[0] + usage.output_tokens * price[1]) / 1_000_000
 
 
-async def _ask_model(system: str, prompt: str) -> Any:
+async def _ask_model(system: str, prompt: str, schema: dict = SCHEMA, hint: str = "Paste fewer comments and try again.") -> Any:
     """One call without tools. Raises HTTPException with a readable reason."""
     import anthropic
     from ai_engine import resolve_api_key, resolve_model
@@ -142,7 +142,7 @@ async def _ask_model(system: str, prompt: str) -> Any:
     if used >= limit:
         raise HTTPException(status_code=429, detail=f"Today's AI limit of ${limit:g} is reached. Use Claude instead, or raise it in Settings.")
     model = os.environ.get("AI_AGENTS_MODEL") or await resolve_model()
-    config: dict = {"format": {"type": "json_schema", "schema": SCHEMA}}
+    config: dict = {"format": {"type": "json_schema", "schema": schema}}
     if re.match(r"claude-(opus|sonnet|haiku|fable)-5", model):
         config["effort"] = "low"
     try:
@@ -152,11 +152,11 @@ async def _ask_model(system: str, prompt: str) -> Any:
                 model=model, max_tokens=8000, system=system, messages=[{"role": "user", "content": prompt}],
                 extra_body={"output_config": config})
     except anthropic.APITimeoutError:
-        raise HTTPException(status_code=504, detail="The AI took too long. Paste fewer comments and try again.")
+        raise HTTPException(status_code=504, detail=f"The AI took too long. {hint}")
     except anthropic.AuthenticationError:
         raise HTTPException(status_code=502, detail="The AI key in AI settings was not accepted")
     except anthropic.APIError as e:
-        logger.error(f"Comment replies: {type(e).__name__}: {str(e)[:300]}")
+        logger.error(f"My AI Agents: {type(e).__name__}: {str(e)[:300]}")
         low = "credit" in str(e).lower()
         raise HTTPException(status_code=502, detail="The AI account has no credit left. Use Claude instead." if low else "The AI could not answer. Please try again.")
     await agents.db.ai_agent_usage.update_one(
@@ -167,8 +167,8 @@ async def _ask_model(system: str, prompt: str) -> Any:
             raise ValueError(resp.stop_reason)
         return json.loads(texts[-1])
     except (ValueError, IndexError) as e:
-        logger.error(f"Comment replies: unusable answer ({e})")
-        raise HTTPException(status_code=502, detail="The AI gave no usable answer. Paste fewer comments and try again.")
+        logger.error(f"My AI Agents: unusable answer ({e})")
+        raise HTTPException(status_code=502, detail=f"The AI gave no usable answer. {hint}")
 
 
 class PasteIn(BaseModel):

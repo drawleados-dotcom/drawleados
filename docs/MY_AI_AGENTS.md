@@ -55,6 +55,8 @@ Finish with a short summary of what you saved and what you skipped.
 
 - Pictures and carousels are drawn by `backend/post_cards.py` from the words Claude writes. They are
   text designs in Drawlead's colours, not photos. A carousel goes to LinkedIn as a PDF.
+- Every day of the month should have a post, Saturdays and Sundays too. Coming days without one show
+  **No post**, and **Write N empty days with Claude** asks Claude to write only those.
 - Claude can only add drafts and change drafts. Editing an approved post removes its approval.
 - A date and time can hold one post from Claude, so running the same request twice adds nothing.
 - LinkedIn sign-ins last about two months. The calendar warns when posts are planned after that.
@@ -71,7 +73,27 @@ LinkedIn does not let an app read comments on a personal profile, so they are pa
    **Use my Claude plan** does the same in Claude without API cost.
 4. **Copy reply**, paste it on LinkedIn, then **Mark as replied**. Nothing is sent by the app.
 
-`AI_AGENTS_MODEL` overrides the model from AI settings for these replies.
+`AI_AGENTS_MODEL` overrides the model from AI settings for these replies and the month analysis.
+
+## Analytics tab
+
+LinkedIn does not give an app the numbers of a personal profile without a separate approval
+(Community Management API), so they are not fetched automatically.
+
+1. On LinkedIn, open your analytics, choose the period, press **Export** and save the `.xlsx` file.
+2. Analytics → **Upload LinkedIn file**. Once a week is enough; the file holds every day. Uploading the
+   same days again updates them.
+3. The file has impressions and engagements per post. For likes, comments and reposts, press the
+   pencil next to a post and type them in.
+4. Choose the period: this month, last month, 2, 3, 6 or 12 months, or your own months.
+5. **Analyse** writes the month's analysis from the numbers, the posts, the comments and our replies.
+   **Regenerate** replaces it. It uses the API key within the daily limit, or your Claude plan.
+
+`ai_agents_calendar` gives Claude the last two analyses, the most and least seen posts, and the
+comments with our replies when it writes the next month.
+
+The file reader (`backend/ai_analytics.py`) finds the tables by their headings, because LinkedIn does
+not document the layout. If LinkedIn changes the headings, change `LABELS` there.
 
 ## Post statuses
 
@@ -97,7 +119,8 @@ These tests need no server, database or LinkedIn account.
 ## Deployment and rollback
 
 Pushing to `main` deploys to production. New collections: `ai_prospects`, `ai_posts`,
-`ai_agent_settings`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
+`ai_agent_settings`, `ai_comments`, `ai_agent_usage`, `ai_linkedin_days`, `ai_linkedin_posts`,
+`ai_linkedin_meta`, `ai_month_reviews`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
 LinkedIn sign-ins made before this release are not carried over; connect again.
 
 To stop everything without a deploy, switch **Agents** and **Live posting** off in Settings.
