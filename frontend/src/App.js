@@ -52,6 +52,7 @@ import BNIFuturePresentationFormPage from './pages/BNIFuturePresentationFormPage
 import BNIMyGiveDetailPage from './pages/BNIMyGiveDetailPage';
 import BNIOutreachPage from './pages/BNIOutreachPage';
 import AutomationPage from './pages/AutomationPage';
+import MyAIAgentsPage from './pages/MyAIAgentsPage';
 import LinkedInPartnershipPage from './pages/LinkedInPartnershipPage';
 import LinkedInConnectionsPage from './pages/LinkedInConnectionsPage';
 import LegalPage from './pages/LegalPage';
@@ -217,6 +218,14 @@ function AppRouter() {
         element={
           <ProtectedRoute module="linkedin">
             <LinkedInConnectionsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/my-ai-agents"
+        element={
+          <ProtectedRoute module="my_ai_agents">
+            <MyAIAgentsPage />
           </ProtectedRoute>
         }
       />

@@ -35,6 +35,7 @@ import {
   Send,
   TrendingUp,
   Github,
+  Sparkles,
 } from 'lucide-react';
 import { Button } from './ui/button';
 import { Badge } from './ui/badge';
@@ -569,6 +570,19 @@ const Sidebar = () => {
           >
             <Bot className="h-5 w-5" strokeWidth={2} />
             {!isCollapsed && 'Automation'}
+          </Link>
+        )}
+
+        {/* My AI Agents — Super Admin only. */}
+        {userRole === 'super_admin' && (
+          <Link
+            to="/my-ai-agents"
+            data-testid="nav-my-ai-agents"
+            className={`${navItemBase} ${isCollapsed ? 'justify-center px-2' : ''} ${location.pathname === '/my-ai-agents' ? navItemActive : navItemInactive}`}
+            title={isCollapsed ? 'My AI Agents' : ''}
+          >
+            <Sparkles className="h-5 w-5" strokeWidth={2} />
+            {!isCollapsed && 'My AI Agents'}
           </Link>
         )}
 

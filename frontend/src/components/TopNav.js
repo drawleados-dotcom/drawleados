@@ -8,7 +8,7 @@ import {
   LayoutDashboard, Users, User, Settings as SettingsIcon, DollarSign,
   UserCircle, Shield, MessageSquare, Megaphone, ClipboardList, ClipboardCheck,
   Globe, FolderOpen, Calendar, Briefcase, FileSpreadsheet, Search,
-  Handshake, Bot, Linkedin, Send, TrendingUp, Github,
+  Handshake, Bot, Linkedin, Send, TrendingUp, Github, Sparkles,
 } from 'lucide-react';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -29,6 +29,8 @@ export default function TopNav() {
   const userRole = user?.role || 'employee';
 
   const hasAccess = useMemo(() => (module) => {
+    // My AI Agents: Super Admin only, whatever module_access says.
+    if (module === 'my_ai_agents') return userRole === 'super_admin';
     // Dashboard is Super Admin/Admin's landing tab — always visible to
     // them, regardless of a designation's configured module_access list.
     if (module === 'dashboard' && (userRole === 'super_admin' || userRole === 'admin')) return true;
@@ -82,6 +84,7 @@ export default function TopNav() {
     { key: 'bni_outreach',  path: '/bni-outreach',    label: 'BNI Outreach',    icon: Send, group: 'marketing' },
     { key: 'automation',    path: '/automation',      label: 'Automation',      icon: Bot, group: 'marketing' },
     { key: 'linkedin',      path: '/linkedin',        label: 'LinkedIn',       icon: Linkedin, group: 'marketing' },
+    { key: 'my_ai_agents',  path: '/my-ai-agents',    label: 'My AI Agents',    icon: Sparkles },
     { key: 'settings',      path: '/settings',        label: 'Settings',        icon: SettingsIcon },
     { key: 'my_profile',    path: '/hr',              label: 'My Profile',      icon: UserCircle },
     { key: 'git_info',      path: '/git-info',        label: 'Git Info',        icon: Github, everyone: true },

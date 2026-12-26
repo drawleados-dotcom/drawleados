@@ -28,6 +28,7 @@ const DEFAULT_MODULES = [
   { key: 'bni',            label: 'BNI' },
   { key: 'automation',     label: 'Automation' },
   { key: 'linkedin',       label: 'LinkedIn' },
+  { key: 'my_ai_agents',   label: 'My AI Agents' },
   { key: 'settings',       label: 'Settings' },
 ];
 

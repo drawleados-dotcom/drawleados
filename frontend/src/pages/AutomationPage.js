@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
 import { useTheme } from '../contexts/ThemeContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   Bot, Linkedin, Mail, MessageCircle, Sparkles, Workflow, Plug, ScrollText, Settings,
 } from 'lucide-react';
@@ -18,7 +19,7 @@ const CARDS = [
   },
   { key: 'email_outreach', title: 'Email Outreach', description: 'AI-drafted cold email sequences.', icon: Mail, color: '#f59e0b' },
   { key: 'whatsapp_automation', title: 'WhatsApp Automation', description: 'Client updates and follow-ups over WhatsApp.', icon: MessageCircle, color: '#22c55e' },
-  { key: 'ai_agents', title: 'AI Agents', description: 'Autonomous assistants for recurring work.', icon: Sparkles, color: '#8b5cf6' },
+  { key: 'ai_agents', title: 'AI Agents', description: 'Autonomous assistants for recurring work.', icon: Sparkles, color: '#8b5cf6', path: '/my-ai-agents', live: true, superAdminOnly: true },
   { key: 'workflow_builder', title: 'Workflow Builder', description: 'Visual builder for multi-step automations.', icon: Workflow, color: '#ec4899' },
   { key: 'integrations', title: 'Integrations', description: 'Connect Google, Slack, n8n and more.', icon: Plug, color: '#14b8a6' },
   { key: 'automation_logs', title: 'Automation Logs', description: 'Every automation run, tracked.', icon: ScrollText, color: '#6366f1' },
@@ -27,6 +28,7 @@ const CARDS = [
 
 const AutomationPage = () => {
   const { isDark } = useTheme();
+  const { isSuperAdmin } = useAuth();
   const navigate = useNavigate();
 
   const bgCard = isDark ? 'bg-[#18181b]' : 'bg-white';
@@ -48,7 +50,7 @@ const AutomationPage = () => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
-          {CARDS.map((card) => {
+          {CARDS.filter((card) => !card.superAdminOnly || isSuperAdmin).map((card) => {
             const Icon = card.icon;
             return (
               <button
