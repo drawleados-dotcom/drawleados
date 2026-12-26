@@ -16,6 +16,8 @@ from datetime import datetime, timezone, timedelta
 
 from anthropic import AsyncAnthropic
 
+from ai_agents_routes import AGENT_TOOLS, AGENT_TOOL_NAMES, is_super_admin
+
 # Set by init_ai_engine() from server.py (shared Motor database handle).
 _db = None
 
@@ -1466,7 +1468,8 @@ SELF_TOOLS = [
 ]
 SELF_TOOL_NAMES = {t["name"] for t in SELF_TOOLS}
 
-ALL_TOOLS = TOOLS + WRITE_TOOLS + SELF_TOOLS
+# My AI Agents tools are MCP-only and Super Admin-only (see user_can_use_tool).
+ALL_TOOLS = TOOLS + WRITE_TOOLS + SELF_TOOLS + AGENT_TOOLS
 MCP_TOOL_SCHEMAS = [_mcp_schema(t) for t in ALL_TOOLS]
 MCP_TOOL_HANDLERS = {t["name"]: t["handler"] for t in ALL_TOOLS}
 
@@ -1545,6 +1548,8 @@ def user_can_use_tool(user: dict, tool_name: str) -> bool:
     if tool_name in SELF_TOOL_NAMES:
         # Own records only — open to every active account, like My Profile.
         return user.get("is_active", True) is not False
+    if tool_name in AGENT_TOOL_NAMES:
+        return is_super_admin(user)
     module = TOOL_MODULE.get(tool_name)
     if module is None:
         return False

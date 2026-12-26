@@ -238,12 +238,15 @@ jobs:
           EMERGENT_LLM_KEY: ${{ secrets.EMERGENT_LLM_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LINKEDIN_CLIENT_ID: ${{ secrets.LINKEDIN_CLIENT_ID }}
+          LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
         run: |
           umask 077
           {
             for v in GIT_SHA BACKEND_IMAGE FRONTEND_IMAGE GHCR_USER GHCR_TOKEN \
                      RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL \
-                     EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY; do
+                     EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY \
+                     LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET; do
               printf 'export %s=%q\n' "$v" "${!v}"
             done
             cat deploy/remote-deploy.sh

@@ -19,6 +19,8 @@ const AUTOMATION_HARDCODED_EMAILS = ['vinoth@drawlead.com'];
 
 function userHasModule(user, isAdmin, module) {
   if (!module) return true;
+  // My AI Agents: Super Admin only, whatever module_access says (the API enforces the same).
+  if (module === 'my_ai_agents') return String(user?.role || '').toLowerCase() === 'super_admin';
   // Dashboard is Super Admin/Admin's landing tab — always accessible to
   // them, regardless of a designation's configured module_access list
   // (which may predate this module and simply never mention it).

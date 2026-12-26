@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Users, Settings as SettingsIcon, Package, DollarSign,
   UserCircle, Megaphone, ClipboardList, ClipboardCheck, Globe, FolderOpen,
   Calendar, Briefcase, FileSpreadsheet, Building2, Handshake, Bot, Linkedin,
-  Send, MoreHorizontal, X, Github,
+  Send, MoreHorizontal, X, Github, Sparkles,
 } from 'lucide-react';
 
 // Mirrors Sidebar.js / TopNav.js / ProtectedRoute.js.
@@ -30,6 +30,7 @@ const ALL_ITEMS = [
   { key: 'bni_outreach', path: '/bni-outreach', label: 'BNI Outreach', icon: Send },
   { key: 'automation', path: '/automation', label: 'Automation', icon: Bot },
   { key: 'linkedin', path: '/linkedin', label: 'LinkedIn', icon: Linkedin },
+  { key: 'my_ai_agents', path: '/my-ai-agents', label: 'My AI Agents', icon: Sparkles },
   { key: 'settings', path: '/settings', label: 'Settings', icon: SettingsIcon },
   { key: 'my_profile', path: '/hr', label: 'My Profile', icon: UserCircle },
   { key: 'git_info', path: '/git-info', label: 'Git Info', icon: Github, everyone: true },
@@ -50,6 +51,8 @@ export default function MobileBottomNav() {
   const userRole = user?.role || 'employee';
 
   const hasAccess = useMemo(() => (module) => {
+    // My AI Agents: Super Admin only, whatever module_access says.
+    if (module === 'my_ai_agents') return userRole === 'super_admin';
     if (module === 'dashboard' && (userRole === 'super_admin' || userRole === 'admin')) return true;
     if ((module === 'client_master' || module === 'service_packages' || module === 'bni' || module === 'bni_outreach' || module === 'linkedin') && userRole === 'super_admin') return true;
     if (module === 'automation') {

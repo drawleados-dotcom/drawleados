@@ -47,6 +47,7 @@ from our_tasks_routes import our_tasks_router
 from google_calendar_routes import calendar_router, init_calendar_db
 from linkedin_routes import linkedin_router, init_linkedin_db
 from automation_routes import automation_router, init_automation_db
+from ai_agents_routes import ai_agents_router, init_ai_agents_db, ai_agents_scheduler_loop
 from recruitment_routes import recruitment_router, init_recruitment_db
 from sales_kit_routes import sales_kit_router, init_sales_kit_db
 from client_portal_routes import client_portal_router, init_client_portal_db
@@ -113,6 +114,7 @@ init_ai_db(db)
 init_mcp(db)
 init_mcp_oauth(db)
 init_automation_db(db)
+init_ai_agents_db(db)
 init_recruitment_db(db)
 init_sales_kit_db(db)
 init_sop_db(db)
@@ -380,6 +382,9 @@ async def startup_tasks():
 
     # Starts scheduled WhatsApp campaigns when their send time arrives.
     asyncio.create_task(campaign_scheduler_loop())
+
+    # Publishes approved LinkedIn posts when they are due (My AI Agents).
+    asyncio.create_task(ai_agents_scheduler_loop())
 
     # Git Info (GitHub deployments -> completed tasks). Idle until an admin
     # switches the module on; a problem here must never stop the app starting.
@@ -3135,6 +3140,7 @@ api_router.include_router(our_tasks_router)
 api_router.include_router(calendar_router)
 api_router.include_router(linkedin_router)
 api_router.include_router(automation_router)
+api_router.include_router(ai_agents_router)
 api_router.include_router(recruitment_router)
 api_router.include_router(sales_kit_router)
 api_router.include_router(client_portal_router)
