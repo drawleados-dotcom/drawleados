@@ -7,7 +7,9 @@ import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
 import Analytics from './Analytics';
+import AutoReply from './AutoReply';
 import ContentCalendar from './ContentCalendar';
+import InstagramComments from './InstagramComments';
 import ListEditor from './ListEditor';
 import PostComments from './PostComments';
 import { Empty, errorText, PRIMARY, useStyles, when } from './shared';
@@ -16,7 +18,7 @@ import { Empty, errorText, PRIMARY, useStyles, when } from './shared';
 
 const VIEWS = {
   linkedin: [['calendar', 'Calendar'], ['comments', 'Comments'], ['analytics', 'Analytics'], ['account', 'Account']],
-  instagram: [['calendar', 'Calendar'], ['account', 'Account']],
+  instagram: [['calendar', 'Calendar'], ['comments', 'Comments'], ['replies', 'Auto Reply'], ['account', 'Account']],
 };
 const ACCOUNT = {
   linkedin: { name: 'LinkedIn', icon: Linkedin, live: 'live_posting', test: 'test_mode', times: 'post_times', plan: 'content_plan' },
@@ -77,6 +79,7 @@ const Account = ({ channel, account, onChanged }) => {
           <div>
             <p className={`text-sm font-medium ${s.text}`}>{name} account</p>
             <p className={`text-sm ${s.muted}`}>{account.connected ? `Connected as ${account.name}${until}` : 'Not connected'}</p>
+            {channel === 'instagram' && account.connected && !account.can_reply && <p className="text-sm text-red-500">Comments and messages are not allowed yet. Press Reconnect and allow everything Instagram asks.</p>}
             {channel === 'instagram' && !account.connected && <p className={`text-sm ${s.muted}`}>It must be a public Creator or Business account.</p>}
           </div>
           <div className="flex gap-2">
@@ -160,7 +163,8 @@ const SocialAgent = ({ channel, data, onChanged }) => {
           <button type="button" className="text-[#6366f1] font-medium" onClick={() => setParams({ tab: channel, view: 'account' })}>Open Account</button></p>
       )}
       {view === 'calendar' && <ContentCalendar channel={channel} data={data} onChanged={onChanged} />}
-      {view === 'comments' && <Comments onChanged={onChanged} />}
+      {view === 'comments' && (channel === 'instagram' ? <InstagramComments account={account} onChanged={onChanged} /> : <Comments onChanged={onChanged} />)}
+      {view === 'replies' && <AutoReply account={account} />}
       {view === 'analytics' && <Analytics />}
       {view === 'account' && <Account channel={channel} account={account} onChanged={onChanged} />}
     </div>

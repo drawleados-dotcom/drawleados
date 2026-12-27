@@ -358,6 +358,7 @@ async def _comments_month() -> Optional[str]:
 
 @ai_agents_router.get("/overview")
 async def overview(request: Request):
+    from ai_instagram import REPLY_SCOPES
     user = await _require(request)
     settings = await get_settings()
     counts = {s: 0 for s in STAGES}
@@ -395,6 +396,8 @@ async def overview(request: Request):
         "agents_enabled": settings["agents_enabled"],
         "instagram": {
             "connected": bool(insta and _aware(insta["token_expiry"]) > _now()),
+            "can_reply": bool(insta) and (not insta.get("permissions") or all(p in insta["permissions"] for p in REPLY_SCOPES)),
+            "comments_waiting": await db.ai_instagram_comments.count_documents({"status": "waiting", "auto": {"$nin": ["pending", "sending"]}}),
             "name": (insta or {}).get("username"), "expires_at": (insta or {}).get("token_expiry"),
         },
         "linkedin": {
@@ -738,7 +741,8 @@ async def list_posts(request: Request, month: Optional[str] = None, channel: str
     posts = await db.ai_posts.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
     waiting = {r["_id"]: r["n"] async for r in db.ai_comments.aggregate([
         {"$match": {"status": "waiting"}}, {"$group": {"_id": "$post_id", "n": {"$sum": 1}}}])}
-    return [{**_show(p), "comments_waiting": waiting.get(p["post_id"], 0)} for p in posts]
+    replying = set(await db.ai_reply_flows.distinct("post_id", {"enabled": True})) if channel == "instagram" else set()
+    return [{**_show(p), "comments_waiting": waiting.get(p["post_id"], 0), "auto_reply": p["post_id"] in replying} for p in posts]
 
 
 @ai_agents_router.post("/posts")
@@ -1150,6 +1154,7 @@ async def _tool_calendar(args: dict) -> dict:
                 *([
                     "Instagram: captions up to 2200 characters, the first line must stop the scroll, at most 30 hashtags (5-8 good ones are enough). Links in a caption can't be clicked, so don't put one there. No text-only posts: use image, carousel or reel.",
                     "For a reel write the caption and a video_script: hook, scenes, words on screen and spoken words. If you can make the video, give its direct https link to an MP4 or MOV file as video_url, now or later with ai_agents_update_post. The app fetches the file. Without a link the user uploads the video. A reel can't be approved before its video is there.",
+                    "To collect leads, a post can ask people to comment one keyword; then prepare the message they get with ai_agents_save_auto_reply. The user switches it on.",
                     "Always pass channel instagram.",
                 ] if insta else ["Plan from learnings: do more of what worked, follow the next_month ideas, and answer the questions people asked in the comments. Never quote a commenter by name. Tell the user in the plan which learning you used."]),
                 "First ask the user, in one message, only what you still need: the goal of the month, topics, " f"the mix of {', '.join(c['formats'])} posts, " "posts per day and times, special dates or offers. Suggest an answer for each.",

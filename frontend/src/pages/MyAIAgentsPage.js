@@ -137,12 +137,12 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
         );
       })}
 
-      {data.comments_waiting > 0 && (
-        <button type="button" onClick={() => goTo('linkedin', 'comments')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
-          <span>{data.comments_waiting} {data.comments_waiting === 1 ? 'comment is' : 'comments are'} waiting for your reply on LinkedIn. </span>
+      {[['linkedin', 'LinkedIn', data.comments_waiting], ['instagram', 'Instagram', data.instagram.comments_waiting]].map(([key, name, count]) => count > 0 && (
+        <button key={key} type="button" onClick={() => goTo(key, 'comments')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+          <span>{count} {count === 1 ? 'comment is' : 'comments are'} waiting for your reply on {name}. </span>
           <span className="text-[#6366f1] font-medium">Open comments</span>
         </button>
-      )}
+      ))}
 
       <div>
         <h2 className={`text-base font-semibold mb-3 ${s.text}`}>To send on LinkedIn ({data.actions.length})</h2>

@@ -47,7 +47,7 @@ Finish with a short summary of what you saved and what you skipped.
 ## Tabs
 
 Today, Prospects, **LinkedIn Agent** (Calendar, Comments, Analytics, Account), **Instagram Agent**
-(Calendar, Account) and Settings. Each agent has its own account, posting times and Live posting switch.
+(Calendar, Comments, Auto Reply, Account) and Settings. Each agent has its own account, posting times and Live posting switch.
 
 ## Instagram Agent
 
@@ -61,7 +61,8 @@ One-time setup:
 3. Business login settings: OAuth redirect URI `https://os.drawlead.com/api/oauth/instagram/callback`.
 4. Copy the **Instagram** app ID and secret (not the Facebook ones) into the GitHub secrets
    `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET`, then deploy.
-5. Instagram Agent → Account → **Connect Instagram**. The sign-in renews itself.
+5. Instagram Agent → Account → **Connect Instagram** and allow everything it asks: profile, publishing,
+   comments and messages. The sign-in renews itself.
 
 How it works:
 
@@ -72,6 +73,21 @@ How it works:
 - Approved posts go out at their time, change to **Posted**, and get **Open post** with the link.
 - Instagram fetches pictures and videos from a random address that works for a few hours.
 - Videos are kept in MongoDB and removed 7 days after posting, or after 2 days if no post uses them.
+
+### Comments and automatic replies
+
+- **Comments**: comments on posts made from this app are read about once a minute, for 30 days after
+  posting. Reply, or let Claude suggest a reply (API key, within the daily limit), and send it from here.
+- **Auto Reply**: per post, choose keywords, a direct message with a link, and public replies. Nothing
+  runs until you switch it on; after that it needs no approval. Claude can prepare one with
+  `ai_agents_save_auto_reply`, always switched off.
+- Each person gets one message per post. Only comments made after the switch-on and at most 7 days old
+  are answered (Instagram's limit), and at most 100 messages go out an hour.
+- The public reply goes out only after the message did. If Instagram's answer was unclear, the app does
+  not try again; look in your Instagram messages.
+- Links are sent as `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
+- Nothing is sent while Live posting is off.
+- Meta's instant comment alerts need App Review, so the app asks for new comments instead.
 
 ## Content calendar (LinkedIn Agent)
 
@@ -150,7 +166,7 @@ These tests need no server, database or LinkedIn account.
 Pushing to `main` deploys to production. New collections: `ai_prospects`, `ai_posts`,
 `ai_agent_settings`, `ai_comments`, `ai_agent_usage`, `ai_linkedin_days`, `ai_linkedin_posts`,
 `ai_linkedin_meta`, `ai_month_reviews`, `instagram_accounts`, `instagram_oauth_states`, `ai_media`, `ai_media_chunks`,
-`ai_public_links`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
+`ai_public_links`, `ai_instagram_comments`, `ai_reply_flows`, `ai_auto_replies`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
 LinkedIn sign-ins made before this release are not carried over; connect again.
 
 To stop everything without a deploy, switch **Agents** off in Settings and **Live posting** off in each Account.

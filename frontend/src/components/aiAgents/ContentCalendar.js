@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, List, Loader2, Pencil, Plus, Sparkles, Trash2, X,
+  AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, List, Loader2, MessageCircle, Pencil, Plus, Sparkles, Trash2, X,
 } from 'lucide-react';
 import api, { API_BASE } from '../../utils/api';
 import { Button } from '../ui/button';
@@ -264,6 +264,7 @@ const VideoPlayer = ({ post }) => {
 
 const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload }) => {
   const s = useStyles();
+  const [, setParams] = useSearchParams();
   const [slide, setSlide] = useState(0);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setSlide(0); }, [post.post_id]);
@@ -341,6 +342,10 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
               <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/resolve`, { is_live: false }), 'Moved back to drafts')}>It is not there</Button>
             </>
           )}
+          {post.channel === 'instagram' && (
+            <Button size="sm" variant="outline" className={s.outline} onClick={() => setParams({ tab: 'instagram', view: 'replies', post: post.post_id })}>
+              <MessageCircle className="h-4 w-4 mr-1.5" />{post.auto_reply ? 'Auto reply is on' : 'Set up auto reply'}</Button>
+          )}
           {post.link && (
             <Button size="sm" variant="outline" className={s.outline} asChild>
               <a href={post.link} target="_blank" rel="noopener noreferrer"><ExternalLink className="h-4 w-4 mr-1.5" />View on {name}</a>
@@ -375,6 +380,7 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
             <Tag color={st.color}>{st.label}</Tag>
             <span>{FORMAT[post.format]}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
             {post.format === 'reel' && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : 'Needs a video'}</span>}
+            {post.auto_reply && <span>Auto reply on</span>}
             {post.comments_waiting > 0 && <span className="text-[#6366f1] font-medium">{post.comments_waiting} to reply</span>}
           </span>
           <span className={`block text-sm font-medium mt-1 break-words ${s.text}`}>{post.topic || 'Post without a title'}</span>
