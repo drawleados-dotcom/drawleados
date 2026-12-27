@@ -46,7 +46,8 @@ REDIRECT_URI = os.environ.get("INSTAGRAM_REDIRECT_URI") or "https://os.drawlead.
 SITE = "/".join(REDIRECT_URI.split("/")[:3])  # Instagram fetches pictures and videos from here
 FRONTEND_URL = (os.environ.get("FRONTEND_URL") or SITE).rstrip("/")
 GRAPH = f"https://graph.instagram.com/{os.environ.get('INSTAGRAM_API_VERSION') or 'v27.0'}"
-SCOPES = ["instagram_business_basic", "instagram_business_content_publish"]
+REPLY_SCOPES = ["instagram_business_manage_comments", "instagram_business_manage_messages"]
+SCOPES = ["instagram_business_basic", "instagram_business_content_publish", *REPLY_SCOPES]
 STATE_TTL = timedelta(minutes=15)
 
 VIDEO_MAX = 300 * 1024 * 1024  # Instagram's own limit for a Reel
@@ -77,7 +78,7 @@ async def ensure_indexes():
 
 # ============================ Instagram calls ============================
 
-def _request(method: str, url: str, token: str = "", **kw) -> dict:
+def _request(method: str, url: str, token: str = "", raw: bool = False, **kw) -> dict:
     try:
         r = requests.request(method, url, timeout=30, headers={"Authorization": f"Bearer {token}"} if token else None, **kw)
     except requests.RequestException as e:  # its text can hold the address with a secret in it
@@ -93,9 +94,9 @@ def _request(method: str, url: str, token: str = "", **kw) -> dict:
     if r.status_code != 200 or error:
         reason = error.get("error_user_msg") or error.get("message") or body.get("error_message") or f"HTTP {r.status_code}"
         raise HTTPException(status_code=502, detail=f"Instagram said no: {str(reason)[:300]}")
-    # Some answers come wrapped as {"data": [{...}]}.
+    # Some single answers come wrapped as {"data": [{...}]}. Lists are read with raw=True.
     data = body.get("data")
-    return data[0] if isinstance(data, list) and len(data) == 1 and "paging" not in body else body
+    return data[0] if not raw and isinstance(data, list) and len(data) == 1 else body
 
 
 async def _call(method: str, path: str, token: str, **kw) -> dict:
@@ -165,25 +166,26 @@ async def publish_instagram_post(user_id: str, post: dict) -> dict:
                 live = False
             if not live:
                 raise InstagramUncertainError(status_code=504, detail="Instagram did not answer. Look at your profile before posting again.")
-        return {"instagram_media_id": media_id, "permalink": await _permalink(acct, media_id, post["body"])}
+        return await _live_post(acct, media_id, post["body"])
     finally:
         await agents.db.ai_public_links.delete_many({"post_id": post["post_id"]})
 
 
-async def _permalink(acct: dict, media_id: str, caption: str) -> str:
-    """The post's address on Instagram, or "" (tried again later)."""
+async def _live_post(acct: dict, media_id: str, caption: str) -> dict:
+    """The live post's id and address, "" where unknown (tried again later)."""
+    url = ""
     try:
         if media_id:
             url = (await _call("GET", media_id, acct["access_token"], params={"fields": "permalink"})).get("permalink")
         else:
-            found = await asyncio.to_thread(_request, "GET", f"{GRAPH}/{acct['ig_id']}/media", acct["access_token"],
-                                            params={"fields": "caption,permalink", "limit": 5})
-            rows = found.get("data") or [found]
-            url = next((r.get("permalink") for r in rows if (r.get("caption") or "").strip() == caption.strip()), "")
+            found = await _call("GET", f"{acct['ig_id']}/media", acct["access_token"], raw=True, params={"fields": "id,caption,permalink", "limit": 5})
+            row = next((r for r in found.get("data") or [] if (r.get("caption") or "").strip() == caption.strip()), {})
+            media_id, url = str(row.get("id") or ""), row.get("permalink")
     except (InstagramUnclear, HTTPException):
-        return ""
+        pass
     host = urlparse(str(url or "")).hostname or ""
-    return url if host == "instagram.com" or host.endswith(".instagram.com") else ""
+    safe = host == "instagram.com" or host.endswith(".instagram.com")
+    return {"instagram_media_id": media_id, "permalink": url if safe else ""}
 
 
 # ============================ connect ============================
@@ -206,7 +208,8 @@ def _sign_in(code: str) -> dict:
     token = _request("GET", "https://graph.instagram.com/access_token", params={
         "grant_type": "ig_exchange_token", "client_secret": APP_SECRET, "access_token": short["access_token"]})
     me = _request("GET", f"{GRAPH}/me", token["access_token"], params={"fields": "user_id,username,account_type"})
-    return {"ig_id": str(me["user_id"]), "username": str(me.get("username") or ""), "account_type": str(me.get("account_type") or ""),
+    granted = short.get("permissions") or ""
+    return {"permissions": granted if isinstance(granted, list) else [x.strip() for x in str(granted).split(",") if x.strip()], "ig_id": str(me["user_id"]), "username": str(me.get("username") or ""), "account_type": str(me.get("account_type") or ""),
             "access_token": token["access_token"], "token_expiry": agents._now() + timedelta(seconds=int(token.get("expires_in") or 5184000))}
 
 
@@ -466,9 +469,9 @@ async def fill_links():
     since = agents._now() - timedelta(days=2)
     async for p in agents.db.ai_posts.find({"channel": "instagram", "status": "published", "permalink": "", "published_at": {"$gt": since}}).limit(10):
         acct = await account(p.get("owner_id"))
-        url = await _permalink(acct, p.get("instagram_media_id") or "", p["body"]) if acct else ""
-        if url:
-            await agents.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"permalink": url}})
+        found = await _live_post(acct, p.get("instagram_media_id") or "", p["body"]) if acct else {}
+        if found.get("permalink"):
+            await agents.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": found})
 
 
 async def clean_up():

@@ -19,6 +19,7 @@ from mongomock_motor import AsyncMongoMockClient
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_agents_routes as agents
 import ai_analytics
+import ai_auto_reply
 import ai_comments
 import ai_engine
 import ai_instagram
@@ -59,6 +60,7 @@ def env(monkeypatch):
     async def seed():
         await agents.ensure_indexes()
         await ai_instagram.ensure_indexes()
+        await ai_auto_reply.ensure_indexes()
         await db.users.insert_one(dict(BOSS))
     run(seed())
     app = FastAPI()
@@ -66,6 +68,7 @@ def env(monkeypatch):
     app.include_router(ai_comments.ai_comments_router)
     app.include_router(ai_analytics.ai_analytics_router)
     app.include_router(ai_instagram.ai_instagram_router)
+    app.include_router(ai_auto_reply.ai_auto_reply_router)
     ai_engine.init_ai_engine(db)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("AI_AGENTS_MODEL", raising=False)
@@ -73,7 +76,7 @@ def env(monkeypatch):
 
 
 def tool(name, user=BOSS, **args):
-    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS if t["name"] == name)
+    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS + ai_auto_reply.AUTO_REPLY_TOOLS if t["name"] == name)
     return run(handler({**args, "_actor": user}))
 
 
@@ -1085,3 +1088,162 @@ def test_old_videos_are_removed(env):
     run(env.db.ai_media.update_many({}, {"$set": {"created_at": utc(days=-3)}}))
     run(ai_instagram.clean_up())
     assert run(env.db.ai_media.distinct("media_id")) == [kept] and run(env.db.ai_media_chunks.distinct("media_id")) == [kept]
+
+
+# ---- Instagram comments and automatic replies
+
+FLOW = {"enabled": True, "keywords": ["ERP"], "replies": ["Sent you a message!"], "message": "Here you go: {link}", "link": "https://drawlead.com/book"}
+
+
+def insta_comment(cid="1", text="erp please", who="sam", at=None, **extra):
+    return {"id": cid, "text": text, "username": who, "from": {"id": f"p-{who}", "username": who},
+            "timestamp": (at or utc(seconds=5)).strftime("%Y-%m-%dT%H:%M:%S%z"), **extra}
+
+
+def flow_env(env, comments, flow=FLOW, **fail):
+    """A live post with a flow, and an Instagram that has these comments."""
+    insta_live(env)
+    now = utc()
+    run(env.db.ai_posts.insert_one({
+        "post_id": "ig1", "channel": "instagram", "topic": "T", "body": "Hi", "format": "image", "slides": [], "status": "published", "owner_id": "u1",
+        "instagram_media_id": "900", "permalink": "https://www.instagram.com/p/a/", "scheduled_at": now, "published_at": now, "created_at": now, "updated_at": now}))
+    if flow:
+        r = env.api.put("/ai-agents/instagram/flows/ig1", json=flow)
+        assert r.status_code == 200, r.text
+    env.sent, env.reads = [], []
+
+    def request(method, url, token="", raw=False, **kw):
+        path = url.split("/v27.0/")[1]
+        if method == "GET":
+            env.reads.append(path)
+            return {"data": [{"id": "900", "comments_count": len(comments)}] if path == "77/media" else list(comments)}
+        env.sent.append((path, kw["json"]))
+        if fail.get(path.split("/")[-1]):
+            raise fail[path.split("/")[-1]]
+        return {"id": "x"}
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+
+
+def round_(env):
+    run(env.db.instagram_accounts.update_many({}, {"$unset": {"comments_read_at": 1}}))
+    run(ai_auto_reply.read_comments())
+    run(ai_auto_reply.answer_comments())
+
+
+def insta_comments(env, show="all"):
+    return {c["comment_id"]: c for c in env.api.get("/ai-agents/instagram/comments", params={"show": show}).json()["comments"]}
+
+
+def test_keyword_gets_one_message_then_a_reply(env):
+    comments = [insta_comment("1"), insta_comment("2", "Nice", "jane"), insta_comment("3", "Enterprise", "bob"), insta_comment("4", "ours ERP", "drawlead")]
+    flow_env(env, comments)
+    round_(env)
+    comments.append(insta_comment("5", "ERP again!"))  # the same person
+    round_(env)
+    round_(env)
+    assert [p for p, _ in env.sent] == ["77/messages", "1/replies"]
+    text = env.sent[0][1]["message"]["text"]
+    assert env.sent[0][1]["recipient"] == {"comment_id": "1"} and text.startswith("Here you go: https://os.drawlead.com/api/go/")
+    c = insta_comments(env)
+    assert (c["1"]["status"], c["1"]["auto"], c["2"]["status"], c["2"]["auto"], c["5"]["auto"], "4" in c) == ("replied", "done", "waiting", None, "repeat", False)
+
+    path = text.split("/api")[1]
+    go = lambda agent, method="GET": env.api.request(method, path, headers={"user-agent": agent}, follow_redirects=False)
+    env.who["user"] = {"role": ""}
+    assert go("Mozilla/5.0 (iPhone)").headers["location"] == "https://drawlead.com/book"
+    go("Mozilla/5.0 (iPhone)"), go("facebookexternalhit/1.1"), go("Mozilla/5.0", "HEAD")
+    assert env.api.get("/go/nope").status_code == 404
+    env.who["user"] = BOSS
+    p = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]
+    assert (p["comments"], p["people"], p["sent"], p["clicked"]) == (4, 1, 1, 1)
+    assert env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["clicks"] == 2
+
+
+def test_only_changed_posts_are_read(env):
+    comments = [insta_comment("1", "Nice")]
+    flow_env(env, comments)
+    round_(env)
+    round_(env)
+    assert env.reads.count("900/comments") == 1
+    comments.append(insta_comment("2", "Good"))
+    round_(env)
+    assert env.reads.count("900/comments") == 2
+    run(ai_auto_reply.read_comments())  # the second server process, seconds later
+    assert env.reads.count("77/media") == 3
+
+
+@pytest.mark.parametrize("error,state,retry", [(HTTPException(502, "Instagram said no: closed inbox"), "failed", 200), (ai_instagram.InstagramUnclear("Timeout"), "unclear", 409)])
+def test_failed_message_makes_no_public_claim(env, error, state, retry):
+    fail = {"messages": error}
+    flow_env(env, [insta_comment()], **fail)
+    round_(env)
+    round_(env)
+    assert [p for p, _ in env.sent] == ["77/messages"]
+    assert insta_comments(env, "waiting")["1"]["auto"] == state
+    assert env.api.post("/ai-agents/instagram/comments/1/retry").status_code == retry
+    round_(env)
+    assert len(env.sent) == (2 if retry == 200 else 1)
+
+
+def test_old_comments_test_mode_and_pause(env):
+    comments = [insta_comment("1", at=utc(minutes=-5))]  # from before the flow was on
+    flow_env(env, comments)
+    round_(env)
+    assert not env.sent and insta_comments(env)["1"]["auto"] is None
+    comments.append(insta_comment("2", who="ann"))
+    env.api.put("/ai-agents/settings", json={"instagram_live_posting": False})
+    round_(env)
+    assert not env.sent and env.api.post("/ai-agents/instagram/comments/1/reply", json={"text": "Hi"}).status_code == 409
+    env.api.put("/ai-agents/settings", json={"instagram_live_posting": True})
+    env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, "enabled": False})
+    round_(env)
+    assert not env.sent and insta_comments(env)["2"]["auto"] is None
+
+
+def test_restart_while_sending_never_repeats(env):
+    flow_env(env, [])
+    run(env.db.ai_instagram_comments.insert_one({"comment_id": "9", "post_id": "ig1", "person": "p", "username": "p", "text": "erp", "at": utc(), "status": "waiting",
+                                                 "auto": "sending", "claimed_at": utc(minutes=-11)}))
+    round_(env)
+    assert not env.sent and insta_comments(env)["9"]["auto"] == "unclear"
+
+
+def test_hourly_limit_waits(env):
+    env.monkeypatch.setattr(ai_auto_reply, "PER_HOUR", 1)
+    flow_env(env, [insta_comment("1"), insta_comment("2", who="ann")])
+    round_(env)
+    assert [p for p, _ in env.sent].count("77/messages") == 1
+    env.monkeypatch.setattr(ai_auto_reply, "PER_HOUR", 5)
+    round_(env)
+    assert [p for p, _ in env.sent].count("77/messages") == 2
+
+
+def test_reply_by_hand(env):
+    comments = [insta_comment("1", "Nice"), insta_comment("2", "Good", "ann", replies={"data": [{"username": "drawlead", "text": "Thanks"}]})]
+    flow_env(env, comments, flow=None)
+    round_(env)
+    assert insta_comments(env)["2"]["status"] == "replied" and env.api.get("/ai-agents/overview").json()["instagram"]["comments_waiting"] == 1
+    url = "/ai-agents/instagram/comments/1"
+    sent = ai_says(env, {"reply": "Thank you! https://evil.example"})
+    assert env.api.post(f"{url}/suggest").json()["reply"] == "Thank you!" and "<comment>" in sent[0]["messages"][0]["content"]
+    assert env.api.put(url, json={"status": "ignored"}).status_code == 200 and env.api.put(url, json={"status": "waiting"}).status_code == 200
+    assert env.api.post(f"{url}/reply", json={"text": "Thanks!"}).status_code == 200
+    assert env.api.post(f"{url}/reply", json={"text": "Thanks!"}).status_code == 409
+    assert env.sent == [("1/replies", {"message": "Thanks!"})]
+
+
+def test_flow_rules_and_claude_cannot_switch_on(env):
+    flow_env(env, [], flow=None)
+    put = lambda **kw: env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, **kw})
+    for bad in ({"link": "javascript:alert(1)"}, {"link": ""}, {"message": "", "replies": []}, {"message": "x" * 1001}, {"keywords": ["x" * 41]}, {"replies": ["x" * 301]}):
+        assert put(**bad).status_code == 400, bad
+    r = tool("ai_agents_save_auto_reply", post_id="ig1", **{**FLOW, "message": "Hello"})
+    assert r["saved"]
+    flow = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["flow"]
+    assert flow["enabled"] is False and flow["message"] == "Hello\n{link}"
+    assert put().status_code == 200
+    assert "error" in tool("ai_agents_save_auto_reply", post_id="ig1", **FLOW)
+    li = env.api.post("/ai-agents/posts", json={"body": "x"}).json()["post_id"]
+    assert env.api.put(f"/ai-agents/instagram/flows/{li}", json=FLOW).status_code == 400
+    env.who["user"] = {**BOSS, "role": "admin"}
+    assert put().status_code == 403 and env.api.get("/ai-agents/instagram/comments").status_code == 403

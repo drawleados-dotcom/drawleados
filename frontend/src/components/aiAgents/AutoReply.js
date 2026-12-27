@@ -1,0 +1,157 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { ArrowLeft, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
+import api from '../../utils/api';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { Switch } from '../ui/switch';
+import { Textarea } from '../ui/textarea';
+import { Empty, errorText, PRIMARY, Tag, useStyles, when } from './shared';
+
+// One automatic reply per Instagram post: keyword -> direct message with a link -> public reply.
+
+const FIRST = {
+  keywords: [],
+  replies: ['Sent you a message! Please check your inbox.', 'Done! Please check your messages.'],
+  message: 'Hi! Thanks for your comment. This is an automatic message.\n\nHere is the link:\n{link}\n\nReply here if you have a question.',
+};
+const MESSAGE = { sent: 'Message sent', failed: 'Message failed', unclear: 'Check your messages', sending: 'Sending', none: 'Public reply only' };
+const postDay = (p) => (p.date ? `${new Date(`${p.date}T00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${p.time}` : 'No date yet');
+const rate = (p) => (p.sent ? `${Math.round((p.clicked / p.sent) * 100)}%` : '–');
+
+const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
+  const s = useStyles();
+  const [form, setForm] = useState({ keywords: start.keywords.join(', '), replies: start.replies.join('\n'), message: start.message, link: start.link });
+  const [dirty, setDirty] = useState(!post.flow);
+  const [busy, setBusy] = useState(false);
+  const [people, setPeople] = useState([]);
+  useEffect(() => {
+    api.get(`/ai-agents/instagram/flows/${post.post_id}/people`).then((r) => setPeople(r.data)).catch(() => toast.error('Could not load the people'));
+  }, [post.post_id]);
+  const on = !!post.flow?.enabled;
+  const keywords = form.keywords.split(',').map((k) => k.trim()).filter(Boolean);
+  const replies = form.replies.split('\n').map((r) => r.trim()).filter(Boolean);
+  const edit = (k) => (e) => { setForm({ ...form, [k]: e.target.value }); setDirty(true); };
+  const who = keywords.length ? `Everyone who comments ${keywords.map((k) => `"${k}"`).join(' or ')}` : 'EVERYONE who comments anything';
+
+  const save = async (enabled) => {
+    const what = form.message.trim() ? 'gets this message' : 'gets this public reply';
+    if (enabled && (!on || !keywords.length) && !window.confirm(`${who} on this post ${what} automatically, without asking you again. Continue?`)) return;
+    setBusy(true);
+    try {
+      await api.put(`/ai-agents/instagram/flows/${post.post_id}`, { enabled, keywords, replies, message: form.message, link: form.link });
+      toast.success(enabled === on ? 'Saved' : enabled ? 'Automatic reply is on' : 'Automatic reply is off');
+      setDirty(false);
+      await onSaved();
+    } catch (e) {
+      toast.error(errorText(e, 'Could not save'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const preview = form.message.includes('{link}') || !form.link.trim() || !form.message.trim() ? form.message : `${form.message}\n{link}`;
+  const label = `block text-sm font-medium ${s.text}`;
+  const hint = `block text-xs font-normal ${s.muted}`;
+  return (
+    <div className="space-y-5" data-testid="auto-reply-editor">
+      <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 text-sm text-[#6366f1]"><ArrowLeft className="h-4 w-4" />All posts</button>
+      <div className={`rounded-xl border p-5 flex items-center justify-between gap-4 ${s.card}`}>
+        <div className="min-w-0">
+          <h2 className={`text-base font-semibold break-words ${s.text}`}>{post.topic || 'Post without a title'}</h2>
+          <p className={`text-sm ${s.muted}`}>{postDay(post)}{post.link && <a href={post.link} target="_blank" rel="noopener noreferrer" className="ml-2 inline-flex items-center gap-1 text-[#6366f1]">Open post<ExternalLink className="h-3 w-3" /></a>}</p>
+          {on && testMode && <p className={`text-sm ${s.text}`}>Nothing is sent while test mode is on. Turn on Live posting in Account.</p>}
+          {!canReply && <p className={`text-sm ${s.text}`}>Connect Instagram in Account and allow comments and messages, so replies can go out.</p>}
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span id="auto-reply-on" className={`text-sm ${s.text}`}>{on ? 'On' : 'Off'}<span className="sr-only">: automatic reply</span></span>
+          <Switch aria-labelledby="auto-reply-on" checked={on} disabled={busy} onCheckedChange={save} />
+        </div>
+      </div>
+      <div className="grid lg:grid-cols-[1fr_320px] gap-5 items-start">
+        <div className={`rounded-xl border p-5 space-y-4 ${s.card}`}>
+          <label className={label}>1. When a comment has one of these words
+            <span className={hint}>Separate words with commas. Leave it empty to answer every comment.</span>
+            <Input className={`mt-1 font-normal ${s.input}`} placeholder="ERP, PRICE" value={form.keywords} onChange={edit('keywords')} />
+          </label>
+          <label className={label}>2. Send this direct message
+            <span className={hint}>Write {'{link}'} where the link should be. Each person gets it once per post.</span>
+            <Textarea rows={7} className={`mt-1 font-normal ${s.input}`} value={form.message} onChange={edit('message')} />
+          </label>
+          <label className={label}>Link
+            <span className={hint}>The app sends a short link, so it can count who opened it.</span>
+            <Input type="url" className={`mt-1 font-normal ${s.input}`} placeholder="https://" value={form.link} onChange={edit('link')} />
+          </label>
+          <label className={label}>3. Then reply to the comment
+            <span className={hint}>One reply per line, up to 5. One of them is picked each time.</span>
+            <Textarea rows={3} className={`mt-1 font-normal ${s.input}`} value={form.replies} onChange={edit('replies')} />
+          </label>
+          <Button className={PRIMARY} disabled={busy || !dirty} onClick={() => save(on)}>{busy && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}Save</Button>
+          {!on && <p className={`text-xs ${s.muted}`}>Saving does not start it. Use the switch above.</p>}
+        </div>
+        <div className={`rounded-xl border p-5 text-sm space-y-3 ${s.card} ${s.text}`}>
+          <h3 className="font-medium">Example</h3>
+          <div><p className={`text-xs ${s.muted}`}>Comment</p><p>{keywords[0] || 'Nice post'}</p></div>
+          {preview.trim() && <div><p className={`text-xs mb-1 ${s.muted}`}>Direct message</p>
+            <p className={`rounded-2xl px-3 py-2 whitespace-pre-wrap break-words ${s.soft}`}>{preview.split('{link}').join('https://os.drawlead.com/api/go/…')}</p></div>}
+          {replies[0] && <div><p className={`text-xs ${s.muted}`}>Public reply</p><p className="break-words">{replies[0]}</p></div>}
+        </div>
+      </div>
+      {people.length > 0 && (
+        <div className={`rounded-xl border p-5 overflow-x-auto ${s.card}`}>
+          <h3 className={`text-sm font-medium mb-2 ${s.text}`}>People ({people.length})</h3>
+          <table className={`w-full text-sm text-left ${s.text}`}>
+            <thead><tr className={`text-xs ${s.muted}`}>{['Person', 'Time', 'Message', 'Opened the link'].map((h) => <th key={h} className="font-medium py-2 pr-4 whitespace-nowrap">{h}</th>)}</tr></thead>
+            <tbody>{people.map((p, i) => (
+              <tr key={i} className={`border-t ${s.border}`}>
+                <td className="py-2 pr-4">{p.username ? `@${p.username}` : 'Instagram user'}</td>
+                <td className="py-2 pr-4 whitespace-nowrap">{when(p.at)}</td>
+                <td className={`py-2 pr-4 whitespace-nowrap ${['failed', 'unclear'].includes(p.message) ? 'text-red-500' : ''}`}>{MESSAGE[p.message] || p.message}</td>
+                <td className="py-2 whitespace-nowrap">{p.clicked_at ? when(p.clicked_at) : 'Not yet'}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const AutoReply = ({ account }) => {
+  const s = useStyles();
+  const [params, setParams] = useSearchParams();
+  const [data, setData] = useState(null);
+  const load = useCallback(() => api.get('/ai-agents/instagram/flows').then((r) => setData(r.data))
+    .catch((e) => { setData((d) => d || { posts: [] }); toast.error(errorText(e, 'Could not load the automatic replies')); }), []);
+  useEffect(() => { load(); }, [load]);
+  if (!data) return <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} />;
+  const open = (id) => setParams({ tab: 'instagram', view: 'replies', ...(id ? { post: id } : {}) });
+  const post = data.posts.find((p) => p.post_id === params.get('post'));
+  if (post) {
+    // A new one starts from the texts used last; keywords are chosen per post.
+    const last = data.posts.map((p) => p.flow).filter(Boolean).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0];
+    const start = post.flow || { ...FIRST, link: data.booking_url || '', ...(last && { replies: last.replies, message: last.message, link: last.link }) };
+    return <Editor key={post.post_id} post={post} start={start} testMode={data.test_mode} canReply={account.can_reply} onBack={() => open()} onSaved={load} />;
+  }
+  if (!data.posts.length) return <Empty title="No Instagram posts yet">Add a post in Calendar first. Then set up its automatic reply here.</Empty>;
+  const posts = [...data.posts].sort((a, b) => (b.flow?.enabled ? 1 : 0) - (a.flow?.enabled ? 1 : 0));
+  return (
+    <div className="space-y-4">
+      <p className={`text-sm max-w-[68ch] ${s.muted}`}>Someone comments your keyword, and the app sends them your link in a direct message and replies to the comment. Choose a post to set it up.</p>
+      <div className={`rounded-xl border px-4 ${s.card} ${s.text}`}>
+        {posts.map((p) => (
+          <button key={p.post_id} type="button" onClick={() => open(p.post_id)} data-testid={`flow-${p.post_id}`} className={`w-full text-left py-3 border-t first:border-t-0 flex items-center gap-3 ${s.border}`}>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium break-words">{p.topic || 'Post without a title'}</span>
+              <span className={`block text-xs ${s.muted}`}>{postDay(p)}{p.status === 'published' ? ', posted' : ''}{p.flow?.keywords.length ? `. Keyword: ${p.flow.keywords.join(', ')}` : p.flow ? '. Every comment' : ''}</span>
+              {(p.comments > 0 || p.people > 0) && <span className={`block text-xs mt-0.5 tabular-nums ${s.muted}`}>{p.comments} comments, {p.sent} messages sent, {p.clicked} opened the link ({rate(p)})</span>}
+            </span>
+            {p.flow ? <Tag color={p.flow.enabled ? '#15803d' : '#71717a'}>{p.flow.enabled ? 'On' : 'Off'}</Tag> : <span className="text-sm text-[#6366f1] shrink-0">Set up</span>}
+            <ChevronRight className={`h-4 w-4 shrink-0 ${s.muted}`} />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+export default AutoReply;
