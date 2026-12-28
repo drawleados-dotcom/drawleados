@@ -49,7 +49,7 @@ fi
 # They go in deploy/.env: that is the backend container's env_file
 # (backend/.env is not part of the image). A changed key restarts the backend.
 ai_env_changed=0
-for k in EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET EMAIL_AGENT_ADDRESS EMAIL_AGENT_PASSWORD; do
+for k in EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET INSTAGRAM_CONFIG_ID EMAIL_AGENT_ADDRESS EMAIL_AGENT_PASSWORD; do
   # Google shows app passwords with spaces, which an env file can't hold safely.
   [ "$k" = EMAIL_AGENT_PASSWORD ] && EMAIL_AGENT_PASSWORD="${EMAIL_AGENT_PASSWORD//[[:space:]]/}"
   if [ -n "${!k:-}" ] && ! grep -qxF "$k=${!k}" deploy/.env 2>/dev/null; then

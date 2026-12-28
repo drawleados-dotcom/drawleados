@@ -40,6 +40,8 @@ const KIND = {
 const SIGN_IN_ERRORS = {
   denied: 'The sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
+  no_account: 'No Instagram account was shared. Press Connect again and choose your Instagram account.',
+  several_accounts: 'More than one Instagram account was shared. Press Connect again and choose only your own.',
 };
 const OLD_TABS = { posts: 'linkedin', analytics: 'linkedin' }; // links from before the agents had their own tabs
 
