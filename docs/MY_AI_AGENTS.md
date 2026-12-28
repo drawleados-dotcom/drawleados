@@ -84,6 +84,11 @@ How it works:
 - **Auto Reply**: per post, choose keywords, a direct message with a link, and public replies. Nothing
   runs until you switch it on; after that it needs no approval. Claude can prepare one with
   `ai_agents_save_auto_reply`, always switched off.
+- **Ask to follow first** (per post, optional): the first message asks for a follow and has a button to
+  your profile. Instagram says whether someone follows only after they wrote to you, so the person taps
+  *I follow you* or answers anything. The app checks, then sends the link, or reminds them at most twice.
+  Someone who already follows and wrote to you before gets the link at once. If Instagram refuses to say,
+  the link goes out. The app looks in the inbox only while someone is waiting for a link.
 - Each person gets one message per post. Only comments made after the switch-on and at most 7 days old
   are answered (Instagram's limit), and at most 100 messages go out an hour.
 - The public reply goes out only after the message did. If Instagram's answer was unclear, the app does

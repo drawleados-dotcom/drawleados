@@ -14,6 +14,9 @@ Rules kept here, not in a prompt:
   that failed.
 - Nothing is sent while Instagram is in test mode.
 - A comment is only compared with keywords. Its text never decides what we send.
+- "Follow first": the first message asks for a follow and has a button to our
+  profile. Instagram tells us whether someone follows only after they wrote to us,
+  so the person answers (any text, or the button), and then the link goes out.
 
 New comments are found by asking Instagram once a minute; its instant alerts
 need a separate approval from Meta.
@@ -47,6 +50,9 @@ PER_HOUR = 100  # messages per account; Instagram allows more, but a flood looks
 PER_ROUND = 20
 REPLY_MAX = 300
 MESSAGE_MAX = 1000  # bytes, Instagram's limit
+ASK_MAX = 600  # characters; Instagram allows 640 above a button
+REMINDERS = 2  # for someone who answers without following
+ANSWER_WINDOW = timedelta(hours=23)  # Instagram allows 24 hours after the person wrote
 BOTS = re.compile(r"bot|crawl|spider|preview|facebookexternalhit|meta-external|whatsapp|slack|curl|python|wget", re.I)
 
 
@@ -71,6 +77,8 @@ class FlowIn(BaseModel):
     replies: List[str] = []  # one is picked at random
     message: str = ""
     link: str = ""
+    follow_first: bool = False
+    follow_message: str = ""
 
 
 def _clean(items: Any, limit: int) -> List[str]:
@@ -95,7 +103,14 @@ def _flow(data: dict) -> dict:
         raise HTTPException(status_code=400, detail="Add the link, or take {link} out of the message")
     if len(message.replace("{link}", _short("x" * 11)).encode()) > MESSAGE_MAX:
         raise HTTPException(status_code=400, detail="The direct message is too long")
-    return {"keywords": keywords, "replies": replies, "message": message, "link": link}
+    follow_first, ask = bool(data.get("follow_first")), str(data.get("follow_message") or "").strip()
+    if follow_first and not message:
+        raise HTTPException(status_code=400, detail="Write the direct message people get after they follow")
+    if follow_first and not ask:
+        raise HTTPException(status_code=400, detail="Write the message that asks people to follow")
+    if len(ask) > ASK_MAX or "{link}" in ask:
+        raise HTTPException(status_code=400, detail=f"The follow message can have at most {ASK_MAX} characters and no {{link}}")
+    return {"keywords": keywords, "replies": replies, "message": message, "link": link, "follow_first": follow_first, "follow_message": ask}
 
 
 def _short(code: str) -> str:
@@ -133,10 +148,10 @@ def _when(value: Any) -> datetime:
         return agents._now()
 
 
-async def _pages(path: str, token: str, fields: str, most: int):
+async def _pages(path: str, token: str, fields: str, most: int, **params):
     after = None
     for _ in range(most):
-        body = await insta._call("GET", path, token, raw=True, params={"fields": fields, "limit": 50, **({"after": after} if after else {})})
+        body = await insta._call("GET", path, token, raw=True, params={"fields": fields, "limit": 50, **params, **({"after": after} if after else {})})
         rows = body.get("data") if isinstance(body.get("data"), list) else []
         yield rows
         after = ((body.get("paging") or {}).get("cursors") or {}).get("after")
@@ -211,6 +226,32 @@ async def _set(comment_id: str, **fields):
     await agents.db.ai_instagram_comments.update_one({"comment_id": comment_id}, {"$set": fields})
 
 
+async def _follows(acct: dict, person: Any) -> Any:
+    """True or False, or None when Instagram won't say (they never wrote to us)."""
+    if not str(person or "").isdigit():
+        return None
+    try:
+        found = (await insta._call("GET", str(person), acct["access_token"], params={"fields": "is_user_follow_business"})).get("is_user_follow_business")
+    except HTTPException:
+        return None
+    return found if isinstance(found, bool) else None
+
+
+async def _ask_follow(acct: dict, recipient: dict, text: str) -> dict:
+    """Ask for a follow, with a button to our profile."""
+    profile = f"https://www.instagram.com/{acct['username']}/"
+
+    async def send(message: dict) -> dict:
+        return await insta._call("POST", f"{acct['ig_id']}/messages", acct["access_token"], json={"recipient": recipient, "message": message})
+    try:
+        return await send({
+            "attachment": {"type": "template", "payload": {"template_type": "button", "text": text,
+                                                           "buttons": [{"type": "web_url", "url": profile, "title": "Open profile"}]}},
+            "quick_replies": [{"content_type": "text", "title": "I follow you", "payload": "FOLLOWED"}]})
+    except HTTPException:  # a clear no, so nothing went out: the same as plain text
+        return await send({"text": f"{text}\n\n{profile}"})
+
+
 async def _answer(acct: dict, comment: dict, flow: dict):
     """Message first, then the public reply. `comment` is already claimed."""
     db, cid = agents.db, comment["comment_id"]
@@ -222,15 +263,21 @@ async def _answer(acct: dict, comment: dict, flow: dict):
     except DuplicateKeyError:
         return await _set(cid, auto="repeat")
     if flow["message"]:
+        result = {"message": "sent"}
         try:
-            await insta._call("POST", f"{acct['ig_id']}/messages", acct["access_token"], json={
-                "recipient": {"comment_id": cid}, "message": {"text": flow["message"].replace("{link}", _short(code))}})
+            if flow.get("follow_first") and await _follows(acct, comment["person"]) is not True:
+                asked = agents._now()
+                made = await _ask_follow(acct, {"comment_id": cid}, flow["follow_message"])
+                result = {"message": "asked", "handled_at": asked, "reminders": 0, "igsid": str(made.get("recipient_id") or comment["person"])}
+            else:
+                await insta._call("POST", f"{acct['ig_id']}/messages", acct["access_token"], json={
+                    "recipient": {"comment_id": cid}, "message": {"text": flow["message"].replace("{link}", _short(code))}})
         except Exception as e:
             sure = isinstance(e, HTTPException)  # Instagram said no: it was not sent
             state = "failed" if sure else "unclear"
             await db.ai_auto_replies.update_one(key, {"$set": {"message": state}})
             return await _set(cid, auto=state, error=e.detail if sure else "Instagram did not answer. Look in your messages before writing again.")
-        await db.ai_auto_replies.update_one(key, {"$set": {"message": "sent"}})
+        await db.ai_auto_replies.update_one(key, {"$set": result})
     done = {"auto": "done", "status": "replied", "error": ""}
     if flow["replies"]:
         text = random.choice(flow["replies"])
@@ -268,6 +315,78 @@ async def answer_comments():
             await _set(c["comment_id"], auto="pending")
             return
         await _answer(acct, c, flow)
+
+
+# ============================ follow first ============================
+
+async def _handle_answer(acct: dict, row: dict, wrote_at: datetime):
+    """Someone we asked to follow wrote back: send the link, or remind them."""
+    db, key = agents.db, {"key": row["key"]}
+    flow = await db.ai_reply_flows.find_one({"post_id": row["post_id"], "enabled": True})
+    if not flow or not flow["message"]:
+        return
+    if wrote_at < agents._now() - ANSWER_WINDOW:  # too late for Instagram; they can write again
+        await db.ai_auto_replies.update_one({**key, "message": "asked"}, {"$set": {"handled_at": wrote_at}})
+        return
+    follows = await _follows(acct, row["igsid"])  # no clear answer raises, and is tried again next round
+    # None: Instagram refuses to say. They did what we asked, so they get the link.
+    remind = follows is False
+    if remind and row.get("reminders", 0) >= REMINDERS:
+        await db.ai_auto_replies.update_one({**key, "message": "asked"}, {"$set": {"handled_at": wrote_at}})
+        return
+    if not await db.ai_auto_replies.find_one_and_update(
+            {**key, "message": "asked", "handled_at": row["handled_at"]},
+            {"$set": {"message": "sending", "handled_at": wrote_at, "claimed_at": agents._now()}}):
+        return
+    try:
+        if remind:
+            await _ask_follow(acct, {"id": row["igsid"]}, flow["follow_message"])
+        else:
+            await insta._call("POST", f"{acct['ig_id']}/messages", acct["access_token"], json={
+                "recipient": {"id": row["igsid"]}, "message": {"text": flow["message"].replace("{link}", _short(row["code"]))}})
+    except Exception as e:
+        await db.ai_auto_replies.update_one(key, {"$set": {"message": "failed" if isinstance(e, HTTPException) else "unclear"}})
+        logger.warning(f"Instagram follow-up not sent: {type(e).__name__}")
+        return
+    await db.ai_auto_replies.update_one(key, {"$set": {"message": "asked", "reminders": row.get("reminders", 0) + 1} if remind else {"message": "sent", "followed": follows}})
+
+
+async def read_answers():
+    """Look in the inbox, only while someone we asked to follow has not got the link."""
+    db, now = agents.db, agents._now()
+    # Stopped half-way by a restart: it may have gone out, so never again.
+    await db.ai_auto_replies.update_many({"message": "sending", "claimed_at": {"$lt": now - STUCK_AFTER}}, {"$set": {"message": "unclear"}})
+    if await _test_mode():
+        return
+    for owner in await db.ai_auto_replies.distinct("owner_id", {"message": "asked", "at": {"$gt": now - WATCH}}):
+        acct = await insta.account(owner)
+        if not acct or not await db.instagram_accounts.find_one_and_update(
+                {"user_id": owner, "inbox_read_at": {"$not": {"$gt": now - timedelta(seconds=15)}}}, {"$set": {"inbox_read_at": now}}):
+            continue
+        waiting: dict = {}
+        async for r in db.ai_auto_replies.find({"owner_id": owner, "message": "asked", "at": {"$gt": now - WATCH}}, {"_id": 0}):
+            waiting.setdefault(r["igsid"], []).append(r)
+        oldest = min(agents._aware(r["handled_at"]) for rows in waiting.values() for r in rows)
+        error = ""
+        try:
+            async for talks in _pages(f"{acct['ig_id']}/conversations", acct["access_token"],
+                                      "updated_time,messages.limit(10){id,created_time,from}", 5, platform="instagram", limit=20):
+                for talk in talks:
+                    latest = {}
+                    for m in (talk.get("messages") or {}).get("data") or []:
+                        who = str((m.get("from") or {}).get("id") or "")
+                        if who in waiting and m.get("created_time"):
+                            latest[who] = max(latest.get(who) or _when(m["created_time"]), _when(m["created_time"]))
+                    for who, wrote_at in latest.items():
+                        for row in waiting[who]:
+                            if wrote_at > agents._aware(row["handled_at"]):
+                                await _handle_answer(acct, row, wrote_at)
+                if talks and _when(talks[-1].get("updated_time")) < oldest:
+                    break  # newest first: the rest is older than anything we wait for
+        except (insta.InstagramUnclear, HTTPException) as e:
+            error = str(getattr(e, "detail", None) or "Instagram did not answer")[:300]
+            logger.warning(f"Instagram inbox not read: {type(e).__name__}")
+        await db.instagram_accounts.update_one({"user_id": owner}, {"$set": {"inbox_error": error}})
 
 
 # ============================ link ============================
@@ -309,7 +428,7 @@ async def list_comments(request: Request, show: str = "waiting"):
     limit = (await agents.get_settings())["daily_ai_limit_usd"]
     return agents._out({
         "comments": [{**r, "post": (posts.get(r["post_id"]) or {}).get("topic") or "Post", "link": (posts.get(r["post_id"]) or {}).get("permalink", "")} for r in rows],
-        "read_at": a.get("comments_read_at"), "error": a.get("comments_error", ""), "test_mode": await _test_mode(),
+        "read_at": a.get("comments_read_at"), "error": a.get("comments_error") or a.get("inbox_error") or "", "test_mode": await _test_mode(),
         "instant": bool(limit > 0 and await resolve_api_key())})
 
 
@@ -390,13 +509,14 @@ async def list_flows(request: Request):
         {"status": {"$ne": "published"}}, {"published_at": {"$gt": since}}, {"post_id": {"$in": list(flows)}}]}, {"_id": 0}).to_list(1000)
     stats = {r["_id"]: r async for r in db.ai_auto_replies.aggregate([{"$group": {
         "_id": "$post_id", "people": {"$sum": 1}, "sent": {"$sum": {"$cond": [{"$eq": ["$message", "sent"]}, 1, 0]}},
+        "asked": {"$sum": {"$cond": [{"$eq": ["$message", "asked"]}, 1, 0]}},
         "clicked": {"$sum": {"$cond": [{"$gt": ["$clicks", 0]}, 1, 0]}}}}])}
     counts = {r["_id"]: r["n"] async for r in db.ai_instagram_comments.aggregate([{"$group": {"_id": "$post_id", "n": {"$sum": 1}}}])}
     out = []
     for p in sorted((agents._show(p) for p in posts), key=lambda p: f"{p['date'] or '9999'} {p['time']}"):
         r = stats.get(p["post_id"], {})
         out.append({**{k: p[k] for k in ("post_id", "topic", "date", "time", "format", "status", "link")}, "flow": flows.get(p["post_id"]),
-                    "comments": counts.get(p["post_id"], 0), **{k: r.get(k, 0) for k in ("people", "sent", "clicked")}})
+                    "comments": counts.get(p["post_id"], 0), **{k: r.get(k, 0) for k in ("people", "sent", "asked", "clicked")}})
     s = await agents.get_settings()
     return agents._out({"posts": out, "booking_url": s["booking_url"], "test_mode": await _test_mode()})
 
@@ -437,6 +557,8 @@ AUTO_REPLY_TOOLS: List[dict] = [{
         "replies": {"type": "array", "items": {"type": "string"}, "description": f"1-5 versions of the public reply, max {REPLY_MAX} characters each, such as 'Sent you a message!'"},
         "message": {"type": "string", "description": "The direct message, under 900 characters, with {link} where the link belongs. Say that it is an automatic message."},
         "link": {"type": "string", "description": "https link; the app shortens it and counts clicks"},
+        "follow_first": {"type": "boolean", "description": "true = first ask the person to follow us; the message with the link goes out after they follow and answer"},
+        "follow_message": {"type": "string", "description": f"Needed with follow_first, max {ASK_MAX} characters, no link: ask to follow, then to tap 'I follow you' or answer DONE. The app adds a button to our profile."},
     }},
     "handler": _tool_save_flow,
 }]
@@ -447,4 +569,4 @@ async def auto_reply_loop():
         await ensure_indexes()
     except Exception as e:
         logger.error(f"Auto reply indexes not created: {e}")
-    await insta._every(20, read_comments, answer_comments)
+    await insta._every(20, read_comments, answer_comments, read_answers)
