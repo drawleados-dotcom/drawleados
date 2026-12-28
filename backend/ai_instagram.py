@@ -42,7 +42,15 @@ ai_instagram_router = APIRouter(tags=["My AI Agents"])
 
 APP_ID = os.environ.get("INSTAGRAM_APP_ID", "")
 APP_SECRET = os.environ.get("INSTAGRAM_APP_SECRET", "")
-CONFIG_ID = os.environ.get("INSTAGRAM_CONFIG_ID", "")  # the list of permissions, made in the Meta app
+
+
+def _config_id(value: str) -> str:
+    """The number itself, also when Meta's whole Login URL was pasted."""
+    found = re.search(r"config_id=(\d+)", value) or re.fullmatch(r"\s*(\d+)\s*", value)
+    return found.group(1) if found else ""
+
+
+CONFIG_ID = _config_id(os.environ.get("INSTAGRAM_CONFIG_ID", ""))  # the list of permissions, made in the Meta app
 REDIRECT_URI = os.environ.get("INSTAGRAM_REDIRECT_URI") or "https://os.drawlead.com/api/oauth/instagram/callback"
 SITE = "/".join(REDIRECT_URI.split("/")[:3])  # Instagram fetches pictures and videos from here
 FRONTEND_URL = (os.environ.get("FRONTEND_URL") or SITE).rstrip("/")
@@ -199,8 +207,9 @@ async def connect(request: Request):
         raise HTTPException(status_code=409, detail="The Instagram app is not set up on the server yet")
     state = secrets.token_urlsafe(32)
     await agents.db.instagram_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "created_at": agents._now()})
-    return {"authorization_url": f"https://www.facebook.com/{API_VERSION}/dialog/oauth?" + urlencode({
-        "client_id": APP_ID, "config_id": CONFIG_ID, "redirect_uri": REDIRECT_URI, "response_type": "code", "prompt": "login", "state": state})}
+    return {"authorization_url": "https://www.facebook.com/dialog/oauth?" + urlencode({
+        "client_id": APP_ID, "config_id": CONFIG_ID, "redirect_uri": REDIRECT_URI, "response_type": "code",
+        "display": "popup", "prompt": "login", "state": state})}
 
 
 class SignInProblem(Exception):
