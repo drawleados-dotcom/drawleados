@@ -18,7 +18,7 @@ export const useStyles = () => {
     text: isDark ? 'text-[#fafafa]' : 'text-gray-900',
     muted: isDark ? 'text-[#a1a1aa]' : 'text-gray-600',
     input: isDark ? 'bg-[#09090b] border-[#3f3f46] text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900',
-    outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100',
+    outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a] hover:text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100 hover:text-gray-900',
   }), [isDark]);
 };
 export const PRIMARY = 'bg-[#6366f1] hover:bg-[#4f46e5] text-white';
