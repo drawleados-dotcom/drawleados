@@ -1068,7 +1068,7 @@ def test_instagram_sign_in(env):
 
     def start():
         url = env.api.get("/oauth/instagram/connect").json()["authorization_url"]
-        assert url.startswith("https://www.facebook.com/") and "config_id=9" in url
+        assert url.startswith("https://www.facebook.com/dialog/oauth?") and "config_id=9" in url
         return url.split("state=")[1]
     mine = {"id": "77", "username": "drawlead"}
     meta = {"accounts": [mine], "info": {"is_valid": True, "expires_at": 0, "scopes": ["instagram_basic", *ai_instagram.REPLY_SCOPES]}, "strict": False}
@@ -1114,6 +1114,12 @@ def test_instagram_sign_in(env):
     run(ai_instagram.check_tokens())
     run(ai_instagram.check_tokens())
     assert len(alerts) == 1 and not env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
+
+
+def test_instagram_config_number():
+    pick = ai_instagram._config_id
+    assert pick(" 123 ") == "123" == pick("https://www.facebook.com/dialog/oauth?client_id=5&config_id=123&redirect_uri=x")
+    assert pick("") == "" == pick("my config")
 
 
 def test_old_videos_are_removed(env):
