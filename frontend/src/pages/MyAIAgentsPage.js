@@ -3,10 +3,11 @@ import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Sparkles, ListTodo, Building2, Instagram, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
-  ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, MessageSquareReply, Search,
+  ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, Mail, MessageSquareReply, Search,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import api from '../utils/api';
+import EmailAgent from '../components/aiAgents/EmailAgent';
 import ListEditor from '../components/aiAgents/ListEditor';
 import SocialAgent from '../components/aiAgents/SocialAgent';
 import { copyText, errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
@@ -21,6 +22,7 @@ const TABS = [
   { key: 'prospects', label: 'Prospects', icon: Building2 },
   { key: 'linkedin', label: 'LinkedIn Agent', icon: Linkedin },
   { key: 'instagram', label: 'Instagram Agent', icon: Instagram },
+  { key: 'email', label: 'Email Agent', icon: Mail },
   { key: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 const STAGES = ['New', 'Researched', 'Drafted', 'Contacted', 'Replied', 'Booked', 'Not fit', 'Opted out'];
@@ -33,6 +35,7 @@ const KIND = {
   message: { label: 'Message', max: 1900 },
   comment: { label: 'Comment', max: 1200 },
   reply: { label: 'Reply', max: 1900 },
+  email: { label: 'Email', max: 5000 },
 };
 const SIGN_IN_ERRORS = {
   denied: 'The sign-in was cancelled',
@@ -143,6 +146,14 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
           <span className="text-[#6366f1] font-medium">Open comments</span>
         </button>
       ))}
+
+      {(data.email.replies_waiting > 0 || data.email.paused_reason) && (
+        <button type="button" onClick={() => goTo('email', data.email.replies_waiting > 0 ? 'replies' : 'settings')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+          {data.email.paused_reason && <span className="text-red-500 font-medium">Emails are stopped. </span>}
+          {data.email.replies_waiting > 0 && <span>{data.email.replies_waiting} {data.email.replies_waiting === 1 ? 'company' : 'companies'} answered your email. </span>}
+          <span className="text-[#6366f1] font-medium">Open Email Agent</span>
+        </button>
+      )}
 
       <div>
         <h2 className={`text-base font-semibold mb-3 ${s.text}`}>To send on LinkedIn ({data.actions.length})</h2>
@@ -571,6 +582,7 @@ const MyAIAgentsPage = () => {
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}
             {tab === 'prospects' && <ProspectsTab counts={data.counts} version={version} openProspect={(id, added) => { setOpenId(id); if (added) load(); }} />}
             {data.channels[tab] && <SocialAgent key={tab} channel={tab} data={data} onChanged={load} />}
+            {tab === 'email' && <EmailAgent data={data} onChanged={load} />}
             {tab === 'settings' && <SettingsTab onChanged={load} />}
           </>
         )}

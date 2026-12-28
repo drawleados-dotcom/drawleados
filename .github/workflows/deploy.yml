@@ -242,6 +242,8 @@ jobs:
           LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
           INSTAGRAM_APP_ID: ${{ secrets.INSTAGRAM_APP_ID }}
           INSTAGRAM_APP_SECRET: ${{ secrets.INSTAGRAM_APP_SECRET }}
+          EMAIL_AGENT_ADDRESS: ${{ secrets.EMAIL_AGENT_ADDRESS }}
+          EMAIL_AGENT_PASSWORD: ${{ secrets.EMAIL_AGENT_PASSWORD }}
         run: |
           umask 077
           {
@@ -249,7 +251,8 @@ jobs:
                      RESEND_API_KEY VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY VAPID_CLAIMS_EMAIL \
                      EMERGENT_LLM_KEY OPENAI_API_KEY ANTHROPIC_API_KEY \
                      LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET \
-                     INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET; do
+                     INSTAGRAM_APP_ID INSTAGRAM_APP_SECRET \
+                     EMAIL_AGENT_ADDRESS EMAIL_AGENT_PASSWORD; do
               printf 'export %s=%q\n' "$v" "${!v}"
             done
             cat deploy/remote-deploy.sh

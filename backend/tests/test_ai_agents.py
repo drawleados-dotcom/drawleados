@@ -21,6 +21,7 @@ import ai_agents_routes as agents
 import ai_analytics
 import ai_auto_reply
 import ai_comments
+import ai_email
 import ai_engine
 import ai_instagram
 import leads_v2_routes
@@ -61,6 +62,7 @@ def env(monkeypatch):
         await agents.ensure_indexes()
         await ai_instagram.ensure_indexes()
         await ai_auto_reply.ensure_indexes()
+        await ai_email.ensure_indexes()
         await db.users.insert_one(dict(BOSS))
     run(seed())
     app = FastAPI()
@@ -69,6 +71,7 @@ def env(monkeypatch):
     app.include_router(ai_analytics.ai_analytics_router)
     app.include_router(ai_instagram.ai_instagram_router)
     app.include_router(ai_auto_reply.ai_auto_reply_router)
+    app.include_router(ai_email.ai_email_router)
     ai_engine.init_ai_engine(db)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("AI_AGENTS_MODEL", raising=False)
@@ -76,7 +79,7 @@ def env(monkeypatch):
 
 
 def tool(name, user=BOSS, **args):
-    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS + ai_auto_reply.AUTO_REPLY_TOOLS if t["name"] == name)
+    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS + ai_auto_reply.AUTO_REPLY_TOOLS + ai_email.EMAIL_TOOLS if t["name"] == name)
     return run(handler({**args, "_actor": user}))
 
 
@@ -1247,3 +1250,310 @@ def test_flow_rules_and_claude_cannot_switch_on(env):
     assert env.api.put(f"/ai-agents/instagram/flows/{li}", json=FLOW).status_code == 400
     env.who["user"] = {**BOSS, "role": "admin"}
     assert put().status_code == 403 and env.api.get("/ai-agents/instagram/comments").status_code == 403
+
+
+# ---- Email Agent
+
+def email_env(env, emails=30, companies=2, live=True, **plan):
+    """A plan, an approved template, companies, and a Gmail that keeps what it is given."""
+    env.monkeypatch.setenv("EMAIL_AGENT_ADDRESS", "boss@drawlead.com")
+    env.monkeypatch.setenv("EMAIL_AGENT_PASSWORD", "abcd efgh")
+    env.monkeypatch.setattr(ai_email, "_mail_domain", lambda d: d != "dead.com")
+    env.monkeypatch.setattr(ai_email, "_on_page", lambda url, email: "nowhere" not in url)
+    env.monkeypatch.setattr(ai_email, "_working_now", lambda *a: True)
+    env.monkeypatch.setattr(ai_email, "_days_left", lambda *a: 1)
+    env.out, env.fail = [], None
+
+    def smtp(msg):
+        if env.fail:
+            raise env.fail
+        env.out.append(msg)
+    env.monkeypatch.setattr(ai_email, "_smtp_send", smtp)
+    env.month = ai_email._month_now()
+    r = env.api.post("/ai-agents/email/plan", json={"month": env.month, "countries": ["UAE"], "industries": ["Construction"], "emails": emails, **plan})
+    assert r.status_code == 200, r.text
+    env.plan = env.api.get("/ai-agents/email/plan").json()["plans"][0]["plan_id"]
+    approve(env)
+    if live:
+        assert put_mail(env, sender_name="Boss", address="1 Main Street, Chennai", live=True).status_code == 200
+    if companies:
+        r = tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[firm(i) for i in range(companies)])
+        assert len(r["saved"]) == companies, r
+
+
+def firm(i=0, **extra):
+    return {"company": f"Firm {i}", "website": f"https://firm{i}.com", "email": f"Info@firm{i}.com", "email_source_url": f"https://firm{i}.com/contact", "score": 90 - i,
+            "score_reasons": "Fits", "facts": [{"fact": "Builds schools", "source_url": f"https://firm{i}.com"}], "opening": f"I saw that Firm {i} builds schools.",
+            "contact_name": "Jane Roe", **extra}
+
+
+def put_mail(env, **kw):
+    return env.api.put("/ai-agents/email/settings", json=kw)
+
+
+def approve(env, tid="start_construction"):
+    t = next(t for t in env.api.get("/ai-agents/email/templates").json() if t["template_id"] == tid)
+    assert env.api.post(f"/ai-agents/email/templates/{tid}/approve", json={"rev": t["rev"]}).status_code == 200
+
+
+def mail_tick(env, n=1):
+    for _ in range(n):
+        run(env.db.ai_agent_settings.update_one({"key": "email"}, {"$unset": {"next_at": 1}}))
+        run(ai_email.send_due())
+
+
+def firms(env):
+    return {p["company"]: p for p in env.api.get("/ai-agents/email/companies").json()}
+
+
+def later(env, days=8):
+    run(env.db.ai_prospects.update_many({"email.next_at": {"$ne": None}}, {"$set": {"email.next_at": utc(minutes=-1)}}))
+
+
+def incoming(env, sender, text, ref="", subject="Re: hello", **headers):
+    """One new email in our inbox."""
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"], m["Subject"], m["Message-ID"] = sender, subject, f"<{abs(hash((sender, text)))}@them>"
+    if ref:
+        m["In-Reply-To"] = ref
+    for k, v in headers.items():
+        m[k.replace("_", "-")] = v
+    m.set_content(text)
+    uid = (run(env.db.ai_agent_settings.find_one({"key": "email"})).get("last_uid") or 0) + 1
+    opened = []
+    env.monkeypatch.setattr(ai_email, "_new_headers", lambda v, last: (1, {uid: m} if uid > last else {}))
+    env.monkeypatch.setattr(ai_email, "_bodies", lambda uids: opened.extend(uids) or {u: m for u in uids})
+    run(env.db.ai_agent_settings.update_one({"key": "email"}, {"$unset": {"read_claim": 1}}))
+    run(ai_email.read_mail())
+    return opened
+
+
+def test_cold_email_has_name_address_optout_and_no_link(env):
+    email_env(env)
+    mail_tick(env)
+    m = env.out[0]
+    text = m.get_content()
+    assert m["To"] == "info@firm0.com" and m["Subject"] == "site updates at Firm 0" and m["From"] == "Boss <boss@drawlead.com>"
+    assert "Hi Jane," in text and "I saw that Firm 0 builds schools." in text and "1 Main Street, Chennai" in text and 'reply "no"' in text
+    assert "http" not in text and "{" not in text and "/api/e/" in m["List-Unsubscribe"]
+    p = firms(env)["Firm 0"]
+    assert (p["stage"], p["email"]["state"], p["email"]["step"]) == ("Contacted", "active", 1)
+
+
+def test_emails_are_spaced_and_limited(env):
+    email_env(env, companies=5)
+    run(ai_email.send_due())
+    run(ai_email.send_due())  # the other server process, or a minute later
+    assert len(env.out) == 1
+    put_mail(env, daily_limit=3)
+    mail_tick(env, 6)
+    assert len(env.out) == 3 and len({m["To"] for m in env.out}) == 3
+    assert put_mail(env, daily_limit=51).status_code == 400
+
+
+def test_follow_ups_stay_in_the_conversation_and_end(env):
+    email_env(env, companies=1)
+    for _ in range(5):
+        mail_tick(env)
+        later(env)
+    assert len(env.out) == 3
+    assert env.out[1]["In-Reply-To"] == env.out[0]["Message-ID"] and env.out[1]["Subject"] == "Re: site updates at Firm 0"
+    assert "drawlead.com/book?ref=" in env.out[2].get_content() and firms(env)["Firm 0"]["email"]["state"] == "done"
+
+
+def test_target_counts_follow_ups(env):
+    email_env(env, emails=6, companies=2)  # 6 emails = 2 companies with 3 emails each
+    assert "all its companies" in tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[firm(7)])["error"]
+    p = env.api.get("/ai-agents/email/plan").json()["plans"][0]
+    assert (p["companies"], p["found"], p["to_find"]) == (2, 2, 0)
+
+
+def test_nothing_is_sent_without_approval_or_switch(env):
+    email_env(env, live=False)
+    mail_tick(env)
+    assert not env.out and put_mail(env, live=True).status_code == 400  # no name and address yet
+    put_mail(env, sender_name="Boss", address="1 Main Street, Chennai", live=True)
+    t = next(t for t in env.api.get("/ai-agents/email/templates").json() if t["template_id"] == "start_construction")
+    steps = [{**t["steps"][0], "body": "Hi {first_name}, new text"}]
+    env.api.put("/ai-agents/email/templates/start_construction", json={"name": "A", "industry": "Construction", "steps": steps})
+    mail_tick(env)
+    assert not env.out  # the edit took the approval away
+    assert env.api.post("/ai-agents/email/templates/start_construction/approve", json={"rev": t["rev"]}).status_code == 409
+    approve(env)
+    env.monkeypatch.setenv("AI_AGENTS_DRY_RUN", "true")
+    mail_tick(env)
+    assert not env.out
+    env.monkeypatch.delenv("AI_AGENTS_DRY_RUN")
+    mail_tick(env)
+    assert len(env.out) == 1
+
+
+def test_answer_stops_follow_ups_and_is_answered_in_thread(env):
+    email_env(env, companies=1)
+    mail_tick(env)
+    opened = incoming(env, "Jane Roe <jane@firm0.com>", "Sounds good. What does it cost?\n\nOn Mon, 4 Jan 2027 Boss wrote:\n> Hi Jane", ref=env.out[0]["Message-ID"])
+    assert opened and len(env.alerts) == 1
+    later(env)
+    mail_tick(env)
+    assert len(env.out) == 1
+    c = env.api.get("/ai-agents/email/replies").json()["companies"][0]
+    assert c["messages"][-1]["body"] == "Sounds good. What does it cost?" and c["stage"] == "Replied"
+    assert env.api.get("/ai-agents/overview").json()["email"]["replies_waiting"] == 1
+    assert tool("ai_agents_email_plan")["answers_that_need_a_draft"][0]["company"] == "Firm 0"
+    tool("ai_agents_save_message_draft", prospect_id=c["prospect_id"], kind="reply", body="Pick a time: {booking_link}")
+    assert "ref=" in env.api.get("/ai-agents/email/replies").json()["companies"][0]["draft"] and not env.api.get("/ai-agents/overview").json()["actions"]
+    url = f"/ai-agents/email/replies/{c['prospect_id']}"
+    assert env.api.post(url, json={"text": "It depends."}).status_code == 200
+    assert env.api.post(url, json={"text": "It depends."}).status_code == 409
+    assert env.out[1]["To"] == "jane@firm0.com" and env.out[1]["In-Reply-To"].endswith("@them>") and len(env.out) == 2
+    assert env.api.get("/ai-agents/email/replies").json()["companies"] == []
+    env.api.post(f"{url}/booked")
+    t = env.api.get("/ai-agents/email/analytics").json()
+    assert t["total"] == {"companies": 1, "emails": 1, "bounced": 0, "replied": 1, "opted_out": 0, "booked": 1} and t["by"]["country"][0]["name"] == "UAE"
+
+
+@pytest.mark.parametrize("text", ["No", "no thanks.", "Please remove me from your list", "Not interested\n\nSam", "STOP"])
+def test_no_means_never_again(env, text):
+    email_env(env, companies=1)
+    mail_tick(env)
+    incoming(env, "info@firm0.com", text)
+    p = firms(env)["Firm 0"]
+    assert p["stage"] == "Opted out"
+    later(env)
+    mail_tick(env)
+    assert len(env.out) == 1 and env.api.post(f"/ai-agents/email/replies/{p['prospect_id']}", json={"text": "But"}).status_code == 409
+    assert "opted out" in tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[firm(5, email="info@firm0.com")])["not_saved"][0]["error"]
+
+
+def test_a_no_inside_a_sentence_is_an_answer(env):
+    email_env(env, companies=1)
+    mail_tick(env)
+    incoming(env, "info@firm0.com", "No problem, call me tomorrow")
+    assert firms(env)["Firm 0"]["stage"] == "Replied"
+
+
+def test_opt_out_link_needs_a_press(env):
+    email_env(env, companies=1)
+    mail_tick(env)
+    path = env.out[0]["List-Unsubscribe"].split("/api")[1].split(">")[0]
+    env.who["user"] = {"role": ""}
+    assert env.api.get(path).status_code == 200
+    env.who["user"] = BOSS
+    assert firms(env)["Firm 0"]["stage"] == "Contacted"
+    assert env.api.post(path).status_code == 200 and firms(env)["Firm 0"]["stage"] == "Opted out" and env.api.post("/e/x").status_code == 404
+
+
+def test_other_mail_is_never_opened_and_auto_replies_are_no_answer(env):
+    email_env(env, companies=1)
+    mail_tick(env)
+    assert incoming(env, "friend@example.com", "Dinner?") == []
+    incoming(env, "info@firm0.com", "I am away", Auto_Submitted="auto-replied")
+    assert firms(env)["Firm 0"]["email"]["state"] == "active"
+
+
+def test_bounces_stop_everything(env):
+    email_env(env, companies=4)
+    mail_tick(env, 4)
+    for i in range(3):
+        incoming(env, "Mail Delivery <mailer-daemon@googlemail.com>", f"Address not found {env.out[i]['Message-ID']}", X_Failed_Recipients=env.out[i]["To"])
+    assert [p["email"]["state"] for p in firms(env).values()].count("bounced") == 3
+    s = env.api.get("/ai-agents/email/settings").json()
+    assert not s["live"] and "3 of the last 4" in s["paused_reason"] and env.alerts
+
+
+@pytest.mark.parametrize("error,state,again", [
+    (ai_email.MailRefused("network", "down"), "ready", 1), (ai_email.MailRefused("login", "bad"), "ready", 0),
+    (ai_email.MailUnclear("Timeout"), "stopped", 0), (ai_email.MailRefused("recipient", "no such user"), "bounced", 0)])
+def test_gmail_trouble(env, error, state, again):
+    email_env(env, companies=1)
+    env.fail = error
+    mail_tick(env)
+    assert firms(env)["Firm 0"]["email"]["state"] == state
+    env.fail = None
+    mail_tick(env)
+    assert len(env.out) == again
+
+
+def test_restart_while_sending_an_email(env):
+    email_env(env, companies=1)
+    run(env.db.ai_prospects.update_one({}, {"$set": {"email.state": "sending", "email.claimed_at": utc(minutes=-11)}}))
+    mail_tick(env, 2)
+    assert not env.out and firms(env)["Firm 0"]["email"]["state"] == "stopped"
+
+
+def test_company_checks(env):
+    email_env(env, companies=0)
+    save("https://known.com")
+    r = tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[
+        firm(1, email_source_url="https://nowhere.com"), firm(2, email="x@dead.com"), firm(3, email="jane"), firm(4, opening="See https://evil.example"),
+        firm(5, website="https://known.com"), firm(6, email_source_url="")])
+    assert [(s["company"], s["state"]) for s in r["saved"]] == [("Firm 1", "check"), ("Firm 5", "ready")] and len(r["not_saved"]) == 4
+    known = firms(env)
+    mail_tick(env, 3)
+    assert [m["To"] for m in env.out] == ["info@firm5.com"]  # the unconfirmed one waits
+    pid = known["Firm 1"]["prospect_id"]
+    assert env.api.get(f"/ai-agents/email/companies/{pid}/preview").json()["approved"]
+    assert env.api.post(f"/ai-agents/email/companies/{pid}/use").json()["state"] == "ready"
+    mail_tick(env)
+    assert len(env.out) == 2
+
+
+def test_addresses_from_contact_tools(env):
+    email_env(env, companies=0)
+    found = {"email_source_url": "", "email_tool": "hunter"}
+    r = tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[
+        firm(1, **found, email_verified=True), firm(2, **found), firm(3, **found, email_verified=True, email="sam@other.com"),
+        firm(4, **{**found, "email_tool": "guess"}, email_verified=True)])
+    assert [s["state"] for s in r["saved"]] == ["ready", "check", "check"] and len(r["not_saved"]) == 1
+    assert firms(env)["Firm 1"]["email"]["tool"] == "Hunter"
+
+
+def test_deleted_company_is_not_written_to_again(env):
+    email_env(env, companies=1)
+    mail_tick(env)
+    env.api.delete(f"/ai-agents/prospects/{firms(env)['Firm 0']['prospect_id']}")
+    r = tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[firm(0, email="other@firm0.com")])
+    mail_tick(env)
+    assert r["saved"] and len(env.out) == 1
+
+
+def test_plan_split_and_two_versions(env):
+    email_env(env, companies=0)
+    env.api.post("/ai-agents/email/plan", json={"month": env.month, "countries": ["UAE", "India"], "industries": ["Construction"], "emails": 30})
+    plans = {p["country"]: p["plan_id"] for p in env.api.get("/ai-agents/email/plan").json()["plans"]}
+    for n, pid in enumerate(plans.values()):
+        tool("ai_agents_save_email_companies", plan_id=pid, companies=[firm(n * 10 + i) for i in range(2)])
+    save_template = next(x["handler"] for x in ai_email.EMAIL_TOOLS if x["name"] == "ai_agents_save_email_template")
+    tid = run(save_template({"_actor": BOSS, "name": "B", "industry": "Construction", "steps": [{"subject": "b", "body": "Hi {first_name}"}]}))["template_id"]
+    approve(env, tid)
+    mail_tick(env, 4)
+    assert len(env.out) == 4 and sorted(m["Subject"] == "b" for m in env.out) == [False, False, True, True]
+    assert {r["name"]: r["companies"] for r in env.api.get("/ai-agents/email/analytics").json()["by"]["country"]} == {"UAE": 2, "India": 2}
+
+
+@pytest.mark.parametrize("steps", [[], [{"subject": "", "body": "x"}], [{"subject": "a", "body": "http://x.com"}], [{"subject": "a", "body": "{price}"}],
+                                   [{"subject": "a", "body": "x"}, {"body": "y", "wait_days": 1}], [{"subject": "a", "body": "x"}] * 4])
+def test_bad_templates_are_refused(env, steps):
+    assert env.api.post("/ai-agents/email/templates", json={"name": "T", "steps": steps}).status_code == 400
+
+
+def test_email_agent_is_super_admin_only(env):
+    env.who["user"] = {**BOSS, "role": "admin"}
+    for path in ("plan", "companies", "templates", "replies", "settings", "analytics"):
+        assert env.api.get(f"/ai-agents/email/{path}").status_code == 403
+    assert put_mail(env, live=True).status_code == 403 and "Super Admin" in tool("ai_agents_email_plan", user=env.who["user"])["error"]
+
+
+def test_hidden_addresses_and_quotes():
+    code = "2a" + "".join(f"{ord(c) ^ 0x2a:02x}" for c in "info@a.com")
+    assert ai_email._cf_emails(f'<a data-cfemail="{code}">') == "info@a.com"
+    assert ai_email._new_text("Yes\n\n-----Original Message-----\nold") == "Yes" and ai_email._first_name("Dr. Jane Roe") == "Dr. Jane Roe"
+
+
+def test_inbox_answer_format():
+    class Box:
+        def uid(self, *a):
+            return "OK", [(b"1 (UID 23 BODY[HEADER] {20}", b"From: a@b.com\r\nSubject: Hi\r\n\r\n"), b")", (b"2 (UID 24 BODY[HEADER] {9}", b"From: c@d.com\r\n\r\n"), b")"]
+    got = ai_email._fetch(Box(), [23, 24], "BODY.PEEK[HEADER]")
+    assert got[23]["Subject"] == "Hi" and got[24]["From"] == "c@d.com"
