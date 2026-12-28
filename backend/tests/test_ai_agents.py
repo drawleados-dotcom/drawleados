@@ -1557,3 +1557,11 @@ def test_inbox_answer_format():
             return "OK", [(b"1 (UID 23 BODY[HEADER] {20}", b"From: a@b.com\r\nSubject: Hi\r\n\r\n"), b")", (b"2 (UID 24 BODY[HEADER] {9}", b"From: c@d.com\r\n\r\n"), b")"]
     got = ai_email._fetch(Box(), [23, 24], "BODY.PEEK[HEADER]")
     assert got[23]["Subject"] == "Hi" and got[24]["From"] == "c@d.com"
+
+
+@pytest.mark.parametrize("full,short", [
+    ("Platinum House Contracting LLC", "Platinum House Contracting"), ("Richmond General Contracting L.L.C.", "Richmond General Contracting"),
+    ("Al Ahd General Contracting & Maintenance LLC (AGCM)", "Al Ahd General Contracting & Maintenance"), ("Lim Steel Pte. Ltd.", "Lim Steel"),
+    ("Morals General Contracting", "Morals General Contracting"), ("Costco", "Costco"), ("(LLC)", "(LLC)")])
+def test_company_name_in_an_email(full, short):
+    assert ai_email._short_name(full) == short
