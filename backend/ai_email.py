@@ -421,12 +421,12 @@ def _look(url: str, email: str, agent: str) -> bool:
             u = urlparse(url)
             if u.scheme not in ("http", "https") or not u.hostname or u.port not in (None, 80, 443):
                 return False
-            ip, common = insta._addresses(u.hostname)[0], {"timeout": urllib3.Timeout(connect=8, read=10), "retries": False}
+            ip, common = sorted(insta._addresses(u.hostname), key=lambda a: ":" in a)[0], {"timeout": urllib3.Timeout(connect=8, read=10), "retries": False}
             pool = urllib3.HTTPSConnectionPool(ip, u.port or 443, server_hostname=u.hostname, assert_hostname=u.hostname, cert_reqs="CERT_REQUIRED",
                                                ca_certs=certifi.where(), **common) if u.scheme == "https" else urllib3.HTTPConnectionPool(ip, u.port or 80, **common)
             with pool:
                 r = pool.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                                 headers={"Host": u.hostname, "User-Agent": agent, "Accept": "text/html,*/*;q=0.8", "Accept-Encoding": "gzip, deflate"}, preload_content=False, redirect=False)
+                                 headers={"Host": u.hostname, "User-Agent": agent, "Accept": "text/html,*/*;q=0.8", "Accept-Encoding": "identity"}, preload_content=False, redirect=False)
                 if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):
                     url = urljoin(url, r.headers["location"])
                     continue
