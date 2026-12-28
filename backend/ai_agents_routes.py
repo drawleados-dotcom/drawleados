@@ -358,6 +358,7 @@ async def _comments_month() -> Optional[str]:
 
 @ai_agents_router.get("/overview")
 async def overview(request: Request):
+    from ai_email import overview as email_overview
     from ai_instagram import REPLY_SCOPES
     user = await _require(request)
     settings = await get_settings()
@@ -371,7 +372,7 @@ async def overview(request: Request):
         {"stage": {"$nin": list(CLOSED_STAGES)}, "messages.status": "draft"}, {"_id": 0},
     ).sort("score", -1).limit(200):
         for m in p["messages"]:
-            if m["status"] == "draft":
+            if m["status"] == "draft" and not (p.get("email") or {}).get("replied_at"):  # those are in Email Agent, Replies
                 actions.append({**m, **{k: p.get(k) for k in (
                     "prospect_id", "company", "country", "contact_name", "contact_title", "linkedin_url", "score")}})
     # Someone is waiting on a reply; then the rest in score order.
@@ -394,6 +395,7 @@ async def overview(request: Request):
         "comments_waiting": await db.ai_comments.count_documents({"status": "waiting"}),
         "comments_month": await _comments_month(),
         "agents_enabled": settings["agents_enabled"],
+        "email": await email_overview(),
         "instagram": {
             "connected": bool(insta and _aware(insta["token_expiry"]) > _now()),
             "can_reply": bool(insta) and (not insta.get("permissions") or all(p in insta["permissions"] for p in REPLY_SCOPES)),

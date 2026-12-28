@@ -47,7 +47,8 @@ Finish with a short summary of what you saved and what you skipped.
 ## Tabs
 
 Today, Prospects, **LinkedIn Agent** (Calendar, Comments, Analytics, Account), **Instagram Agent**
-(Calendar, Comments, Auto Reply, Account) and Settings. Each agent has its own account, posting times and Live posting switch.
+(Calendar, Comments, Auto Reply, Account), **Email Agent** (Plan, Companies, Emails, Replies, Analytics,
+Settings) and Settings. Each agent has its own account, posting times and Live posting switch.
 
 ## Instagram Agent
 
@@ -88,6 +89,39 @@ How it works:
 - Links are sent as `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
 - Nothing is sent while Live posting is off.
 - Meta's instant comment alerts need App Review, so the app asks for new comments instead.
+
+## Email Agent
+
+Cold email from your own Gmail, for no extra cost. Claude finds the companies, the app sends.
+
+Setup:
+
+1. Turn on 2-Step Verification for the mailbox, then create an **app password** in the Google account
+   (Security → App passwords). In Google Workspace the admin may have to allow it.
+2. GitHub secrets `EMAIL_AGENT_ADDRESS` and `EMAIL_AGENT_PASSWORD`, then deploy.
+3. Email Agent → Settings: your name, postal address, daily limit → **Check the connection**. It also shows
+   whether the SPF, DKIM and DMARC records exist.
+4. **Emails**: read a template, **Send a test to me**, edit, **Approve**.
+5. **Plan**: add countries, industries, emails per month and conditions → **Find companies with Claude**.
+6. Settings → **Sending** on.
+
+How it works:
+
+- The number in the plan counts follow-ups: 300 emails with a three-email template reach 100 companies.
+- The daily limit (15, at most 50) covers first emails and follow-ups. They go out one at a time, 9 to 5 in the
+  company's country, and the days left in the month share the rest of the plan.
+- The app opens the page Claude names and looks for the address. If it is not there, the company waits
+  under **Check the address**.
+- Editing a template takes its approval away. Two approved templates for one industry take turns.
+- The inbox is read every two minutes. Only answers to our emails and bounces are opened. An answer stops
+  the follow-ups; "no", "unsubscribe" and similar are permanent opt-outs, the same list LinkedIn uses.
+- Three or more bounces, and at least 5% of the last 100, stop all sending.
+- An unclear answer from Gmail is never repeated.
+- **Booked** is set by hand; bookings on drawlead.com are not connected yet.
+
+Know before you use it: Gmail's policies do not allow unsolicited commercial mail, so Google can limit or
+close the mailbox. Keep the volume low, or use a separate domain. Resend forbids cold email, so it is not
+used here. Laws differ by country; Germany, Canada and Australia usually need a yes first.
 
 ## Content calendar (LinkedIn Agent)
 
@@ -166,7 +200,7 @@ These tests need no server, database or LinkedIn account.
 Pushing to `main` deploys to production. New collections: `ai_prospects`, `ai_posts`,
 `ai_agent_settings`, `ai_comments`, `ai_agent_usage`, `ai_linkedin_days`, `ai_linkedin_posts`,
 `ai_linkedin_meta`, `ai_month_reviews`, `instagram_accounts`, `instagram_oauth_states`, `ai_media`, `ai_media_chunks`,
-`ai_public_links`, `ai_instagram_comments`, `ai_reply_flows`, `ai_auto_replies`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
+`ai_public_links`, `ai_instagram_comments`, `ai_reply_flows`, `ai_auto_replies`, `ai_email_plans`, `ai_email_templates`, `ai_emails`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
 LinkedIn sign-ins made before this release are not carried over; connect again.
 
 To stop everything without a deploy, switch **Agents** off in Settings and **Live posting** off in each Account.
