@@ -1,7 +1,7 @@
 """
 My AI Agents: the Instagram account, videos for Reels, and posting to Instagram.
 
-Uses Meta's official "Instagram API with Instagram login" for the owner's own
+Uses Meta's official "Instagram API with Unified Login" for the owner's own
 professional account. The calendar, approval and scheduling are the same ones
 LinkedIn uses (ai_agents_routes, posts with channel "instagram").
 
@@ -23,7 +23,7 @@ import secrets
 import socket
 import tempfile
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional
 from urllib.parse import urlencode, urljoin, urlparse
 
@@ -42,12 +42,14 @@ ai_instagram_router = APIRouter(tags=["My AI Agents"])
 
 APP_ID = os.environ.get("INSTAGRAM_APP_ID", "")
 APP_SECRET = os.environ.get("INSTAGRAM_APP_SECRET", "")
+CONFIG_ID = os.environ.get("INSTAGRAM_CONFIG_ID", "")  # the list of permissions, made in the Meta app
 REDIRECT_URI = os.environ.get("INSTAGRAM_REDIRECT_URI") or "https://os.drawlead.com/api/oauth/instagram/callback"
 SITE = "/".join(REDIRECT_URI.split("/")[:3])  # Instagram fetches pictures and videos from here
 FRONTEND_URL = (os.environ.get("FRONTEND_URL") or SITE).rstrip("/")
-GRAPH = f"https://graph.instagram.com/{os.environ.get('INSTAGRAM_API_VERSION') or 'v27.0'}"
-REPLY_SCOPES = ["instagram_business_manage_comments", "instagram_business_manage_messages"]
-SCOPES = ["instagram_business_basic", "instagram_business_content_publish", *REPLY_SCOPES]
+API_VERSION = os.environ.get("INSTAGRAM_API_VERSION") or "v27.0"
+GRAPH = f"https://graph.facebook.com/{API_VERSION}"
+REPLY_SCOPES = ["instagram_manage_comments", "instagram_manage_messages"]
+NEVER = timedelta(days=3650)  # stored for a sign-in without an end date
 STATE_TTL = timedelta(minutes=15)
 
 VIDEO_MAX = 300 * 1024 * 1024  # Instagram's own limit for a Reel
@@ -193,24 +195,42 @@ async def _live_post(acct: dict, media_id: str, caption: str) -> dict:
 @ai_instagram_router.get("/oauth/instagram/connect")
 async def connect(request: Request):
     user = await agents._require(request)
-    if not APP_ID or not APP_SECRET:
+    if not APP_ID or not APP_SECRET or not CONFIG_ID:
         raise HTTPException(status_code=409, detail="The Instagram app is not set up on the server yet")
     state = secrets.token_urlsafe(32)
     await agents.db.instagram_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "created_at": agents._now()})
-    return {"authorization_url": "https://www.instagram.com/oauth/authorize?" + urlencode({
-        "client_id": APP_ID, "redirect_uri": REDIRECT_URI, "response_type": "code", "scope": ",".join(SCOPES), "state": state})}
+    return {"authorization_url": f"https://www.facebook.com/{API_VERSION}/dialog/oauth?" + urlencode({
+        "client_id": APP_ID, "config_id": CONFIG_ID, "redirect_uri": REDIRECT_URI, "response_type": "code", "prompt": "login", "state": state})}
+
+
+class SignInProblem(Exception):
+    """The person can fix this; the text is a code the page knows."""
+
+
+def _inspect(token: str) -> dict:
+    """What Meta knows about a token: is_valid, scopes, expires_at (0 = never)."""
+    info = _request("GET", f"{GRAPH}/debug_token", params={"input_token": token, "access_token": f"{APP_ID}|{APP_SECRET}"}).get("data")
+    return info if isinstance(info, dict) else {}
+
+
+def _expiry(info: dict):
+    at = int(info.get("expires_at") or 0)
+    return datetime.fromtimestamp(at, timezone.utc) if at else agents._now() + NEVER
 
 
 def _sign_in(code: str) -> dict:
-    """Trade the code for a 60-day token and read who it belongs to."""
-    short = _request("POST", "https://api.instagram.com/oauth/access_token", data={
-        "client_id": APP_ID, "client_secret": APP_SECRET, "grant_type": "authorization_code", "redirect_uri": REDIRECT_URI, "code": code})
-    token = _request("GET", "https://graph.instagram.com/access_token", params={
-        "grant_type": "ig_exchange_token", "client_secret": APP_SECRET, "access_token": short["access_token"]})
-    me = _request("GET", f"{GRAPH}/me", token["access_token"], params={"fields": "user_id,username,account_type"})
-    granted = short.get("permissions") or ""
-    return {"permissions": granted if isinstance(granted, list) else [x.strip() for x in str(granted).split(",") if x.strip()], "ig_id": str(me["user_id"]), "username": str(me.get("username") or ""), "account_type": str(me.get("account_type") or ""),
-            "access_token": token["access_token"], "token_expiry": agents._now() + timedelta(seconds=int(token.get("expires_in") or 5184000))}
+    """Trade the code for a token and read which Instagram account was shared."""
+    ask = {"client_id": APP_ID, "client_secret": APP_SECRET, "code": code}
+    try:
+        token = _request("GET", f"{GRAPH}/oauth/access_token", params=ask)["access_token"]
+    except HTTPException:  # Meta's guide leaves the address out; its older sign-in insists on it
+        token = _request("GET", f"{GRAPH}/oauth/access_token", params={**ask, "redirect_uri": REDIRECT_URI})["access_token"]
+    shared = _request("GET", f"{GRAPH}/me/assigned_instagram_accounts", token, raw=True, params={"fields": "id,username"}).get("data") or []
+    if len(shared) != 1:  # never guess: a client's account may be among them
+        raise SignInProblem("several_accounts" if shared else "no_account")
+    info = _inspect(token)
+    return {"permissions": [str(x) for x in info.get("scopes") or []], "ig_id": str(shared[0]["id"]),
+            "username": str(shared[0].get("username") or ""), "access_token": token, "token_expiry": _expiry(info)}
 
 
 @ai_instagram_router.get("/oauth/instagram/callback")
@@ -223,12 +243,14 @@ async def callback(code: str = "", state: str = "", error: str = ""):
         return RedirectResponse(f"{back}instagram_error=invalid_state")
     try:
         found = await asyncio.to_thread(_sign_in, code.split("#")[0])
+    except SignInProblem as e:
+        return RedirectResponse(f"{back}instagram_error={e}")
     except (InstagramUnclear, HTTPException, KeyError, ValueError) as e:
         logger.error(f"Instagram sign-in failed: {getattr(e, 'detail', None) or type(e).__name__}")
         return RedirectResponse(f"{back}instagram_error=failed")
     now = agents._now()
     await agents.db.instagram_accounts.update_one({"user_id": pending["user_id"]}, {"$set": {
-        **found, "is_active": True, "connected_at": now, "refreshed_at": now, "expiry_warned": False}}, upsert=True)
+        **found, "is_active": True, "connected_at": now, "tried_at": now, "expiry_warned": False}}, upsert=True)
     return RedirectResponse(f"{back}instagram_connected=true")
 
 
@@ -442,27 +464,27 @@ async def fetch_videos():
 
 # ============================ background work ============================
 
-async def refresh_tokens():
-    """A 60-day token can be renewed as long as it still works."""
+async def check_tokens():
+    """The sign-in normally never ends, but it stops when the app is removed or the account moves."""
     db = agents.db
     while True:
         now = agents._now()
         a = await db.instagram_accounts.find_one_and_update(
-            {"is_active": True, "token_expiry": {"$gt": now}, "refreshed_at": {"$lt": now - timedelta(days=7)}, "tried_at": {"$not": {"$gt": now - timedelta(hours=12)}}},
+            {"is_active": True, "token_expiry": {"$gt": now}, "tried_at": {"$not": {"$gt": now - timedelta(hours=12)}}},
             {"$set": {"tried_at": now}}, return_document=ReturnDocument.AFTER)
         if not a:
             return
         try:
-            new = await asyncio.to_thread(_request, "GET", "https://graph.instagram.com/refresh_access_token",
-                                          params={"grant_type": "ig_refresh_token", "access_token": a["access_token"]})
-            await db.instagram_accounts.update_one({"user_id": a["user_id"], "access_token": a["access_token"]}, {"$set": {
-                "access_token": new["access_token"], "refreshed_at": now, "expiry_warned": False,
-                "token_expiry": now + timedelta(seconds=int(new.get("expires_in") or 5184000))}})
-        except (InstagramUnclear, HTTPException, KeyError, ValueError) as e:
-            logger.warning(f"Instagram token not renewed: {type(e).__name__}")
-            if agents._aware(a["token_expiry"]) < now + agents.TOKEN_WARN and not a.get("expiry_warned"):
-                await db.instagram_accounts.update_one({"user_id": a["user_id"]}, {"$set": {"expiry_warned": True}})
-                await agents._alert(a["user_id"], "Reconnect Instagram", "The Instagram sign-in ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
+            info = await asyncio.to_thread(_inspect, a["access_token"])
+            ends = now if info.get("is_valid") is False else _expiry(info)
+        except (InstagramUnclear, HTTPException, ValueError) as e:
+            logger.warning(f"Instagram token not checked: {type(e).__name__}")
+            continue
+        soon = ends < now + agents.TOKEN_WARN
+        await db.instagram_accounts.update_one({"user_id": a["user_id"], "access_token": a["access_token"]},
+                                               {"$set": {"token_expiry": ends, "expiry_warned": soon}})
+        if soon and not a.get("expiry_warned"):
+            await agents._alert(a["user_id"], "Reconnect Instagram", "The Instagram sign-in has ended or ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
 
 
 async def fill_links():
@@ -506,4 +528,4 @@ async def instagram_loop():
         await ensure_indexes()
     except Exception as e:
         logger.error(f"Instagram indexes not created: {e}")
-    await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, refresh_tokens, fill_links, clean_up))
+    await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, check_tokens, fill_links, clean_up))

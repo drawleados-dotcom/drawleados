@@ -57,13 +57,15 @@ Posts images, carousels and Reels to your own Instagram through Meta's official 
 One-time setup:
 
 1. The Instagram account must be a public Creator or Business account.
-2. On <https://developers.facebook.com/apps> create an app of type *Business* and add the *Instagram*
-   product with *API setup with Instagram login*. Add your Instagram account there.
-3. Business login settings: OAuth redirect URI `https://os.drawlead.com/api/oauth/instagram/callback`.
-4. Copy the **Instagram** app ID and secret (not the Facebook ones) into the GitHub secrets
-   `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET`, then deploy.
-5. Instagram Agent → Account → **Connect Instagram** and allow everything it asks: profile, publishing,
-   comments and messages. The sign-in renews itself.
+2. On <https://developers.facebook.com/apps> create an app with the use case *Manage messaging & content
+   on Instagram*, owned by your business portfolio. The Instagram account must be in a portfolio too.
+3. Use cases → Customize → *API setup with Unified login* → *Create new configuration*. Remove the ad
+   permissions, keep profile, publishing, comments and messages, then *Use this configuration*.
+   Redirect URL: `https://os.drawlead.com/api/oauth/instagram/callback`.
+4. GitHub secrets: `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` (App settings → Basic) and
+   `INSTAGRAM_CONFIG_ID` (the number after `config_id=` in the Login URL), then deploy.
+5. Instagram Agent → Account → **Connect Instagram**. Share only your own Instagram account and allow
+   everything it asks. The app checks twice a day that the sign-in still works and alerts you if not.
 
 How it works:
 

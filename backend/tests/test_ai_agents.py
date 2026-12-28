@@ -1061,28 +1061,59 @@ def test_claude_fills_instagram_with_reels(env):
 
 
 def test_instagram_sign_in(env):
-    assert env.api.get("/oauth/instagram/connect").status_code == 409
     env.monkeypatch.setattr(ai_instagram, "APP_ID", "1")
     env.monkeypatch.setattr(ai_instagram, "APP_SECRET", "s")
-    url = env.api.get("/oauth/instagram/connect").json()["authorization_url"]
-    state = url.split("state=")[1]
+    assert env.api.get("/oauth/instagram/connect").status_code == 409  # no configuration yet
+    env.monkeypatch.setattr(ai_instagram, "CONFIG_ID", "9")
 
-    def request(method, u, token="", **kw):
-        return {"access_token": "short"} if "oauth" in u else {"access_token": "long", "expires_in": 5184000} if u.endswith("access_token") else \
-            {"user_id": 77, "username": "drawlead", "account_type": "MEDIA_CREATOR"}
+    def start():
+        url = env.api.get("/oauth/instagram/connect").json()["authorization_url"]
+        assert url.startswith("https://www.facebook.com/") and "config_id=9" in url
+        return url.split("state=")[1]
+    mine = {"id": "77", "username": "drawlead"}
+    meta = {"accounts": [mine], "info": {"is_valid": True, "expires_at": 0, "scopes": ["instagram_basic", *ai_instagram.REPLY_SCOPES]}, "strict": False}
+
+    def request(method, u, token="", raw=False, **kw):
+        if u.endswith("/oauth/access_token"):
+            if meta["strict"] and "redirect_uri" not in kw["params"]:
+                raise HTTPException(502, "redirect_uri")
+            return {"access_token": "long"}
+        if u.endswith("/debug_token"):
+            return {"data": meta["info"]}
+        assert u.endswith("/me/assigned_instagram_accounts") and token == "long" and raw
+        return {"data": meta["accounts"]}
     env.monkeypatch.setattr(ai_instagram, "_request", request)
     go = lambda s: env.api.get("/oauth/instagram/callback", params={"code": "c", "state": s}, follow_redirects=False).headers["location"]
     assert "instagram_error" in go("other")
+    # Never guesses which account to post to.
+    meta["accounts"] = [mine, {"id": "78", "username": "client"}]
+    assert go(start()).endswith("instagram_error=several_accounts")
+    meta["accounts"] = []
+    assert go(start()).endswith("instagram_error=no_account")
+    assert run(env.db.instagram_accounts.count_documents({})) == 0
+    meta["accounts"], meta["strict"] = [mine], True
+    state = start()
     assert go(state) == "https://os.drawlead.com/my-ai-agents?instagram_connected=true"
     assert "instagram_error" in go(state)  # works once
     o = env.api.get("/ai-agents/overview")
-    assert o.json()["instagram"]["name"] == "drawlead" and "long" not in o.text
-    # Renewed after a week without the owner.
-    run(env.db.instagram_accounts.update_one({}, {"$set": {"refreshed_at": utc(days=-8), "token_expiry": utc(days=52)}}))
-    run(ai_instagram.refresh_tokens())
-    assert agents._aware(run(env.db.instagram_accounts.find_one({}))["token_expiry"]) > utc(days=59)
-    env.api.post("/oauth/instagram/disconnect")
-    assert not env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
+    assert o.json()["instagram"]["name"] == "drawlead" and o.json()["instagram"]["can_reply"] and "long" not in o.text
+    saved = run(env.db.instagram_accounts.find_one({}))
+    assert saved["ig_id"] == "77" and agents._aware(saved["token_expiry"]) > utc(days=3000)
+    # The app was removed on Meta's side: noticed, and told once.
+    alerts = []
+
+    async def alert(*a, **k):
+        alerts.append(a)
+    env.monkeypatch.setattr(agents, "_alert", alert)
+    old = lambda: run(env.db.instagram_accounts.update_one({}, {"$set": {"tried_at": utc(days=-1)}}))
+    old()
+    run(ai_instagram.check_tokens())
+    assert not alerts and env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
+    meta["info"] = {"is_valid": False}
+    old()
+    run(ai_instagram.check_tokens())
+    run(ai_instagram.check_tokens())
+    assert len(alerts) == 1 and not env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
 
 
 def test_old_videos_are_removed(env):

@@ -71,7 +71,7 @@ const Account = ({ channel, account, onChanged }) => {
     }
   };
   const box = `rounded-xl border p-5 space-y-5 ${s.card}`;
-  const until = channel === 'linkedin' ? ` until ${when(account.expires_at)}` : '. The sign-in renews itself.';
+  const until = channel === 'linkedin' || new Date(account.expires_at) - Date.now() < 366 * 864e5 ? ` until ${when(account.expires_at)}` : '';
   return (
     <div className="space-y-5 max-w-3xl">
       <div className={box}>
