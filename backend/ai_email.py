@@ -10,7 +10,9 @@ permanent opt-out for LinkedIn and email.
 Rules kept here, not in a prompt:
 - Nothing goes out before the owner approved the template and switched sending
   on. Editing a template takes its approval away.
-- An address Claude gives must be on the page it names, or wait for the owner.
+- An address Claude gives must be on the page it names, or come verified from a
+  contact tool (Clay, Hunter, Apollo) and belong to the company's own domain.
+  Any other address waits for the owner.
 - Every cold email carries our name, postal address and an opt-out. Opt-outs are
   permanent and checked again just before sending.
 - One email per company and step, claimed in the database first. An unclear
@@ -62,6 +64,7 @@ SETTINGS = {"live": False, "daily_limit": 15, "weekends": False, "sender_name": 
 DAILY_MAX = 50  # one normal mailbox; more needs a second one
 ADDRESS = re.compile(r"[A-Za-z0-9._%+'-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 PLACEHOLDERS = {"first_name", "company", "opening", "booking_link"}
+TOOLS = {"clay": "Clay", "hunter": "Hunter", "apollo": "Apollo"}  # contact tools the owner may connect to Claude
 STARTABLE = ["New", "Researched", "Drafted"]
 OPEN = {"$nin": ["Not fit", "Opted out", "Replied", "Booked"]}
 STUCK_AFTER = timedelta(minutes=10)
@@ -432,9 +435,9 @@ async def add_company(plan: dict, raw: Any) -> dict:
     """One company from Claude, as a prospect with an email address."""
     raw = raw if isinstance(raw, dict) else {}
     db, email = agents.db, _flat(raw.get("email"), 200).strip("<>.").lower()
-    source = agents.http_url(raw.get("email_source_url"))
-    if not ADDRESS.fullmatch(email) or not source:
-        raise HTTPException(status_code=400, detail="An email address and the page it is on (email_source_url) are needed")
+    source, tool = agents.http_url(raw.get("email_source_url")), TOOLS.get(_flat(raw.get("email_tool"), 20).lower(), "")
+    if not ADDRESS.fullmatch(email) or not (source or tool):
+        raise HTTPException(status_code=400, detail="An email address is needed, with the page it is on (email_source_url) or the tool it came from (email_tool)")
     opening = _flat(raw.get("opening"), 400)
     if len(opening) > 220 or re.search(r"https?://|www\.|[{}]", opening):
         raise HTTPException(status_code=400, detail="opening must be one or two short sentences (max 220 characters), without links")
@@ -442,11 +445,13 @@ async def add_company(plan: dict, raw: Any) -> dict:
         raise HTTPException(status_code=400, detail="An opening needs the fact it is based on, with its source_url")
     if await db.ai_prospects.find_one({"public_email": email, "stage": "Opted out"}) or await db.ai_emails.find_one({"to": email}):
         raise HTTPException(status_code=409, detail="This address was contacted before or opted out")
-    receives, seen = await asyncio.gather(asyncio.to_thread(_mail_domain, email.split("@")[1]), asyncio.to_thread(_on_page, source, email))
+    receives, seen = await asyncio.gather(asyncio.to_thread(_mail_domain, email.split("@")[1]), asyncio.to_thread(_on_page, source, email) if source else asyncio.sleep(0, False))
+    if tool and raw.get("email_verified") is True and email.split("@")[1] == agents.domain_of(raw.get("website")):
+        seen = True
     if receives is False:
         raise HTTPException(status_code=400, detail="This address can't receive email")
     state = {"plan_id": plan["plan_id"], "state": "ready" if seen and receives else "check", "step": 0, "opening": opening,
-             "source_url": source, "projects": _flat(raw.get("projects"), 120) or "Unknown", "added_at": agents._now()}
+             "source_url": source, "tool": tool, "projects": _flat(raw.get("projects"), 120) or "Unknown", "added_at": agents._now()}
     data = {**raw, "country": plan["country"], "industry": plan["industry"], "public_email": email}
     try:
         p = await agents.add_prospect(data, "Claude", enforce_limit=False)
@@ -1184,7 +1189,9 @@ async def _tool_plan(args: dict) -> dict:
                 agents.UNTRUSTED,
                 "Find companies with web search: trade directories, association member lists, chamber of commerce lists, tender and project news, then open each company's own website. Do not open or scrape LinkedIn.",
                 "Only take companies that meet the plan's size, projects and conditions as far as public pages show. If something is not public, write Unknown. Never guess it.",
-                "The email must be written on a public page: give that exact page as email_source_url. The app opens the page and looks for the address. Never build an address from a name. If a site has none, skip the company.",
+                "Best is an email written on a public page: give that exact page as email_source_url. The app opens the page and looks for the address. Never build an address from a name. If neither the site nor a tool has one, skip the company.",
+                "If the user has connected Clay, Hunter or Apollo, use them too: to find companies that fit, and for the decision maker's work address when the website only has a general one or none. Set email_tool, and email_verified only when the tool itself says the address is valid. Their free credits are few: look on the website first, and tell the user when credits run out. Never buy credits.",
+                "Google Maps and LinkedIn pages may show up in search results. Use them only to learn that a company exists, then take the details from its own website or a contact tool.",
                 "Prefer the address of the owner or operations; an office address such as info@ is fine. Skip careers, support and privacy addresses.",
                 "opening: one or two short sentences about something specific on their site, from a fact you saved with its page. No praise, no links. Leave it empty if there is nothing real.",
                 "Save up to 10 companies per call with ai_agents_save_email_companies and stop when to_find is 0. Say honestly how many you could not find.",
@@ -1212,7 +1219,7 @@ async def _tool_companies(args: dict) -> dict:
         done = await asyncio.gather(*(one(c) for c in items[:room]))
         saved = [d for d in done if "error" not in d]
         return {"saved": saved, "not_saved": [d for d in done if "error" in d], "still_to_find": now["to_find"] - len(saved),
-                "note": "state check means the address was not seen on the page; the user decides."}
+                "note": "state check means the address could not be confirmed; the user decides."}
     return await agents._agent_call(args, work)
 
 
@@ -1229,10 +1236,12 @@ EMAIL_TOOLS: List[dict] = [
      "description": "Start here for Email Agent work. Returns the month's plan per country and industry (how many companies are still to find and their conditions), templates, answers that need a draft, and how to work.",
      "input_schema": {"type": "object", "properties": {"month": {"type": "string", "description": "YYYY-MM, default this month"}}}, "handler": _tool_plan},
     {"name": "ai_agents_save_email_companies",
-     "description": "Save up to 10 researched companies with a public email address for one plan. The app checks that the address is on the page you name.",
+     "description": "Save up to 10 researched companies with an email address for one plan. The app checks that the address is on the page you name, or takes a verified one from Clay, Hunter or Apollo.",
      "input_schema": {"type": "object", "required": ["plan_id", "companies"], "properties": {"plan_id": _S, "companies": {"type": "array", "maxItems": 10, "items": {
-         "type": "object", "required": ["company", "website", "email", "email_source_url", "score", "score_reasons", "facts"], "properties": {
+         "type": "object", "required": ["company", "website", "email", "score", "score_reasons", "facts"], "properties": {
              "company": _S, "website": _S, "email": _S, "email_source_url": {"type": "string", "description": "The public page where the address is written"},
+             "email_tool": {"type": "string", "enum": list(TOOLS), "description": "Instead of a page: the connected tool that gave the address"},
+             "email_verified": {"type": "boolean", "description": "True only if that tool reports the address as valid"},
              "contact_name": {"type": "string", "description": "Only if the address belongs to this person"}, "contact_title": _S,
              "company_size": {"type": "string", "description": "e.g. 50-200, or Unknown"}, "projects": {"type": "string", "description": "e.g. 12 current projects, or Unknown"},
              "opening": {"type": "string", "description": "Max 220 characters about this company, from a saved fact"},

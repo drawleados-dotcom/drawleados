@@ -1499,6 +1499,16 @@ def test_company_checks(env):
     assert len(env.out) == 2
 
 
+def test_addresses_from_contact_tools(env):
+    email_env(env, companies=0)
+    found = {"email_source_url": "", "email_tool": "hunter"}
+    r = tool("ai_agents_save_email_companies", plan_id=env.plan, companies=[
+        firm(1, **found, email_verified=True), firm(2, **found), firm(3, **found, email_verified=True, email="sam@other.com"),
+        firm(4, **{**found, "email_tool": "guess"}, email_verified=True)])
+    assert [s["state"] for s in r["saved"]] == ["ready", "check", "check"] and len(r["not_saved"]) == 1
+    assert firms(env)["Firm 1"]["email"]["tool"] == "Hunter"
+
+
 def test_deleted_company_is_not_written_to_again(env):
     email_env(env, companies=1)
     mail_tick(env)

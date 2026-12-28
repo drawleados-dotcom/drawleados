@@ -112,6 +112,8 @@ How it works:
   company's country, and the days left in the month share the rest of the plan.
 - The app opens the page Claude names and looks for the address. If it is not there, the company waits
   under **Check the address**.
+- Clay, Hunter and Apollo can be connected in Claude (Settings → Connectors) as extra sources. An address one of them
+  marks as valid, on the company's own domain, is used directly; others wait for you. The app stores no keys for them.
 - Editing a template takes its approval away. Two approved templates for one industry take turns.
 - The inbox is read every two minutes. Only answers to our emails and bounces are opened. An answer stops
   the follow-ups; "no", "unsubscribe" and similar are permanent opt-outs, the same list LinkedIn uses.
