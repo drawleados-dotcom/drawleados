@@ -349,11 +349,21 @@ def _first_name(name: str) -> str:
     return " ".join(words) if words[0].rstrip(".").lower() in ("dr", "mr", "mrs", "ms", "eng", "prof", "sheikh") else words[0]
 
 
+def _short_name(company: str) -> str:
+    """The name as a person would write it: without (ABC), LLC, Pte Ltd and the like."""
+    full = _flat(company, 80)
+    name = re.sub(r"\s*\([^)]*\)", "", full)
+    legal = r"[\s,]+(?:l\.?l\.?c|ltd|limited|inc|incorporated|corp|corporation|llp|plc|pte|pvt|private|fzco|fz-?llc|fze|w\.?l\.?l|co)\.?$"
+    while re.search(legal, name, re.I):
+        name = re.sub(legal, "", name, flags=re.I)
+    return name.strip(" ,-") or full
+
+
 def _fill(text: str, p: dict, base: dict) -> str:
     opening = (p.get("email") or {}).get("opening") or ""
     if not opening:
         text = re.sub(r"[ \t]*\{opening\}[ \t]*\n*", "", text)
-    values = {"first_name": _first_name(p.get("contact_name", "")), "company": _flat(p["company"], 80), "opening": opening,
+    values = {"first_name": _first_name(p.get("contact_name", "")), "company": _short_name(p["company"]), "opening": opening,
               "booking_link": agents.booking_link(base, p["ref"])}
     return re.sub(r"\{(first_name|company|opening|booking_link)\}", lambda m: values[m.group(1)], text)
 
@@ -396,22 +406,27 @@ def _cf_emails(page: str) -> str:
 
 
 def _on_page(url: str, email: str) -> bool:
+    """Some sites turn away the one way of naming ourselves, some the other."""
+    return any(_look(url, email, agent) for agent in ("address-check/1.0", "Mozilla/5.0 (compatible; address-check)"))
+
+
+def _look(url: str, email: str, agent: str) -> bool:
     """Is the address really on the page Claude named? The link is not trusted:
     public addresses only, and the checked address is the one we connect to."""
     import certifi
     import urllib3
-    stop = time.monotonic() + 25
+    stop = time.monotonic() + 15
     try:
         for _ in range(4):
             u = urlparse(url)
             if u.scheme not in ("http", "https") or not u.hostname or u.port not in (None, 80, 443):
                 return False
-            ip, common = insta._addresses(u.hostname)[0], {"timeout": urllib3.Timeout(connect=8, read=10), "retries": False}
+            ip, common = sorted(insta._addresses(u.hostname), key=lambda a: ":" in a)[0], {"timeout": urllib3.Timeout(connect=8, read=10), "retries": False}
             pool = urllib3.HTTPSConnectionPool(ip, u.port or 443, server_hostname=u.hostname, assert_hostname=u.hostname, cert_reqs="CERT_REQUIRED",
                                                ca_certs=certifi.where(), **common) if u.scheme == "https" else urllib3.HTTPConnectionPool(ip, u.port or 80, **common)
             with pool:
                 r = pool.request("GET", (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                                 headers={"Host": u.hostname, "User-Agent": "Mozilla/5.0 (compatible; address-check)"}, preload_content=False, redirect=False)
+                                 headers={"Host": u.hostname, "User-Agent": agent, "Accept": "text/html,*/*;q=0.8", "Accept-Encoding": "identity"}, preload_content=False, redirect=False)
                 if r.status in (301, 302, 303, 307, 308) and r.headers.get("location"):
                     url = urljoin(url, r.headers["location"])
                     continue
