@@ -1199,6 +1199,106 @@ def test_keyword_gets_one_message_then_a_reply(env):
     assert env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["clicks"] == 2
 
 
+ASK = {**FLOW, "follow_first": True, "follow_message": "Please follow us, then answer DONE"}
+
+
+def follow_env(env, comments, follows=None, refuse_buttons=False):
+    """An Instagram with an inbox. env.follows is what it says about a person; env.inbox is who wrote when."""
+    flow_env(env, comments, flow=ASK)
+    plain, env.follows, env.inbox = ai_instagram._request, follows, []
+
+    def request(method, url, token="", raw=False, **kw):
+        path = url.split("/v27.0/")[1]
+        if path == "77/conversations":
+            assert kw["params"]["platform"] == "instagram"
+            env.reads.append(path)
+            return {"data": [{"id": "t", "updated_time": at.strftime("%Y-%m-%dT%H:%M:%S%z"), "messages": {"data": [
+                {"id": "m", "created_time": at.strftime("%Y-%m-%dT%H:%M:%S%z"), "from": {"id": who}}]}} for who, at in env.inbox]}
+        if method == "GET" and kw.get("params", {}).get("fields") == "is_user_follow_business":
+            if isinstance(env.follows, Exception):
+                raise env.follows
+            return {"is_user_follow_business": env.follows}
+        out = plain(method, url, token, raw, **kw)
+        if refuse_buttons and "attachment" in (kw.get("json") or {}).get("message", {}):
+            raise HTTPException(502, "Instagram said no: buttons")
+        return {**out, "recipient_id": "555"} if path == "77/messages" else out
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+
+
+def inbox_round(env):
+    run(env.db.instagram_accounts.update_many({}, {"$unset": {"inbox_read_at": 1}}))
+    run(ai_auto_reply.read_answers())
+
+
+def dms(env):
+    return [j for p, j in env.sent if p == "77/messages"]
+
+
+def ig_person(cid="1", **kw):
+    return {**insta_comment(cid, **kw), "from": {"id": "555", "username": "sam"}}
+
+
+def test_follow_first_then_link(env):
+    follow_env(env, [ig_person()], HTTPException(502, "User consent is required"))
+    inbox_round(env)
+    assert "77/conversations" not in env.reads  # nobody is waiting
+    round_(env)
+    ask = dms(env)[0]
+    assert ask["recipient"] == {"comment_id": "1"} and "api/go" not in str(ask)
+    assert ask["message"]["attachment"]["payload"]["buttons"][0]["url"] == "https://www.instagram.com/drawlead/"
+    env.inbox = [("555", utc(minutes=-30)), ("999", utc(seconds=9))]  # an older message, and someone else
+    inbox_round(env)
+    assert len(dms(env)) == 1
+    # Answers without following: reminded, twice at most.
+    env.follows = False
+    for n in range(1, 5):
+        env.inbox = [("555", utc(seconds=10 * n))]
+        inbox_round(env)
+        inbox_round(env)
+    assert len(dms(env)) == 3 and "api/go" not in str(dms(env))
+    p = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]
+    assert (p["asked"], p["sent"]) == (1, 0)
+    env.follows, env.inbox = True, [("555", utc(seconds=90))]
+    inbox_round(env)
+    inbox_round(env)
+    assert len(dms(env)) == 4 and dms(env)[3]["recipient"] == {"id": "555"} and "/api/go/" in dms(env)[3]["message"]["text"]
+    assert env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["sent"] == 1
+
+
+def test_follower_we_know_gets_the_link_at_once(env):
+    follow_env(env, [ig_person()], True)
+    round_(env)
+    assert len(dms(env)) == 1 and "/api/go/" in dms(env)[0]["message"]["text"]
+
+
+def test_follow_first_when_instagram_is_difficult(env):
+    follow_env(env, [ig_person()], HTTPException(502, "no"), refuse_buttons=True)
+    round_(env)
+    assert dms(env)[1]["message"]["text"].endswith("https://www.instagram.com/drawlead/")  # plain text instead of buttons
+    env.inbox = [("555", utc(seconds=9))]
+    env.follows = ai_instagram.InstagramUnclear("Timeout")
+    inbox_round(env)
+    assert len(dms(env)) == 2 and env.api.get("/ai-agents/instagram/comments").json()["error"]
+    env.api.put("/ai-agents/settings", json={"instagram_live_posting": False})
+    env.follows = HTTPException(502, "not allowed")
+    inbox_round(env)
+    assert len(dms(env)) == 2  # test mode
+    env.api.put("/ai-agents/settings", json={"instagram_live_posting": True})
+    inbox_round(env)
+    assert len(dms(env)) == 3 and "/api/go/" in dms(env)[2]["message"]["text"]  # they did what we asked
+
+
+def test_follow_message_rules_and_restart(env):
+    follow_env(env, [ig_person()], None)
+    for bad in ({"follow_message": ""}, {"follow_message": "x" * 601}, {"follow_message": "Go {link}"}, {"message": "", "link": ""}):
+        assert env.api.put("/ai-agents/instagram/flows/ig1", json={**ASK, **bad}).status_code == 400, bad
+    round_(env)
+    run(env.db.ai_auto_replies.update_one({}, {"$set": {"message": "sending", "claimed_at": utc(minutes=-11)}}))
+    env.follows, env.inbox = True, [("555", utc(seconds=9))]
+    inbox_round(env)
+    assert len(dms(env)) == 1 and env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["message"] == "unclear"
+
+
 def test_only_changed_posts_are_read(env):
     comments = [insta_comment("1", "Nice")]
     flow_env(env, comments)
