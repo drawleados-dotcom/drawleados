@@ -1611,6 +1611,104 @@ def test_only_changed_posts_are_read(env):
     assert env.reads.count("77/media") == 3
 
 
+def three_posts(env, bad):
+    """ig0 is read first and answers with env.bad; ig1 and ig2 are live."""
+    flow_env(env, [])
+    first = run(env.db.ai_posts.find_one({"post_id": "ig1"}, {"_id": 0}))
+    run(env.db.ai_posts.delete_many({}))
+    run(env.db.ai_posts.insert_many([{**first, "post_id": f"ig{n}", "instagram_media_id": f"90{n}"} for n in range(3)]))
+    for n in range(3):
+        assert env.api.put(f"/ai-agents/instagram/flows/ig{n}", json={**FLOW, "any_comment": True}).status_code == 200
+    env.bad, env.listed = bad, ["901", "902"]
+    env.comments = {"900": [insta_comment("a", who="zoe")], "901": [insta_comment("b"), insta_comment("c", "Welcome")], "902": [insta_comment("d", "🔥")]}
+
+    def request(method, url, token="", raw=False, **kw):
+        path = url.split("/v27.0/")[1]
+        if method != "GET":
+            env.sent.append((path, kw["json"]))
+            return {"id": "x"}
+        env.reads.append(path)
+        if path == "77/media":
+            return {"data": [{"id": i, "comments_count": len(env.comments[i])} for i in env.listed]}
+        if path == "900/comments" and env.bad:
+            raise env.bad
+        return {"data": list(env.comments[path.split("/")[0]])}
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+    return lambda: {p["post_id"]: (p["gone"], bool(p["comments_error"])) for p in env.api.get("/ai-agents/instagram/flows").json()["posts"]}
+
+
+GONE = "Unsupported get request. Object with ID '900' does not exist, cannot be loaded due to missing permissions"
+
+
+def test_archived_post_does_not_stop_the_others(env):
+    state = three_posts(env, ai_instagram.InstagramGone(502, GONE))
+    round_(env)
+    round_(env)
+    # The missed comments are answered, once per person and post.
+    assert sorted(j["recipient"]["comment_id"] for j in dms(env)) == ["b", "d"]
+    assert state() == {"ig0": (True, True), "ig1": (False, False), "ig2": (False, False)}
+    assert env.reads.count("900/comments") == 1  # marked, so not asked again
+    assert env.api.get("/ai-agents/instagram/comments").json()["error"] == ""  # not the account's problem
+    # Switched on while still archived: marked again. Back on Instagram: read and answered.
+    assert env.api.post("/ai-agents/instagram/flows/ig0/check").status_code == 200
+    assert state()["ig0"][0] is False
+    round_(env)
+    assert state()["ig0"][0] is True and env.reads.count("900/comments") == 2
+    env.bad = None
+    env.listed.append("900")
+    round_(env)
+    assert len(dms(env)) == 2
+    env.api.post("/ai-agents/instagram/flows/ig0/check")
+    round_(env)
+    assert state()["ig0"] == (False, False) and [j["recipient"]["comment_id"] for j in dms(env)][2:] == ["a"]
+
+
+@pytest.mark.parametrize("error,listed", [(ai_instagram.InstagramUnclear("Timeout"), False), (HTTPException(502, "Instagram said no: busy"), False),
+                                          (KeyError("odd"), False), (ai_instagram.InstagramGone(502, GONE), True)])
+def test_other_post_errors_are_tried_again(env, error, listed):
+    state = three_posts(env, error)
+    if listed:
+        env.listed.append("900")
+    round_(env)
+    assert len(dms(env)) == 2 and state() == {"ig0": (False, True), "ig1": (False, False), "ig2": (False, False)}
+    env.bad = None
+    round_(env)
+    assert len(dms(env)) == 3 and state()["ig0"] == (False, False)
+
+
+def test_unread_pages_after_a_failure(env):
+    flow_env(env, [])
+    pages, broken = {None: [insta_comment("1")], "p2": [insta_comment("2", who="ann")]}, [True]
+
+    def request(method, url, token="", raw=False, **kw):
+        path = url.split("/v27.0/")[1]
+        if method != "GET":
+            env.sent.append((path, kw["json"]))
+            return {"id": "x"}
+        if path == "77/media":
+            return {"data": [{"id": "900", "comments_count": 2}]}
+        after = kw["params"].get("after")
+        if after and broken:
+            raise ai_instagram.InstagramUnclear("Timeout")
+        return {"data": pages[after], "paging": {"cursors": {"after": None if after else "p2"}}}
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+    round_(env)
+    broken.clear()
+    round_(env)
+    assert len(dms(env)) == 2
+
+
+def test_instagram_says_the_post_does_not_exist(env):
+    def answer(**error):
+        body = SimpleNamespace(status_code=400, json=lambda: {"error": error})
+        env.monkeypatch.setattr(ai_instagram.requests, "request", lambda *a, **kw: body)
+        with pytest.raises(HTTPException) as e:
+            ai_instagram._request("GET", "https://x")
+        return isinstance(e.value, ai_instagram.InstagramGone)
+    assert answer(code=100, error_subcode=33, message=GONE) and answer(code=100, message=GONE)
+    assert not answer(code=100, message="Invalid parameter") and not answer(code=190, message="Token expired")
+
+
 @pytest.mark.parametrize("error,state,retry", [(HTTPException(502, "Instagram said no: closed inbox"), "failed", 200), (ai_instagram.InstagramUnclear("Timeout"), "unclear", 409)])
 def test_failed_message_makes_no_public_claim(env, error, state, retry):
     fail = {"messages": error}

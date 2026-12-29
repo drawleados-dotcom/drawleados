@@ -125,6 +125,9 @@ How it works:
   not try again; look in your Instagram messages.
 - Links are sent as `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
 - Nothing is sent while Live posting is off.
+- Posts are read one by one, so a post that fails never stops the others; its error is shown next to it in
+  Auto Reply. A post that was deleted or archived is marked *Not on Instagram* and no longer checked. If it is
+  back, open it and press **Check again**.
 - Meta's instant comment alerts need App Review, so the app asks for new comments instead.
 
 ## Email Agent

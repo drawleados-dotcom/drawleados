@@ -19,6 +19,10 @@ Rules kept here, not in a prompt:
   profile. Instagram tells us whether someone follows only after they wrote to us,
   so the person answers (any text, or the button), and then the link goes out.
 
+Every post is read on its own: one that fails shows its error next to that post
+and never stops the others. A post Instagram no longer has (deleted or archived)
+gets `gone_at` and is left alone until the owner switches checking on again.
+
 New comments are found by asking Instagram once a minute; its instant alerts
 need a separate approval from Meta.
 
@@ -194,8 +198,23 @@ async def _read_post(acct: dict, post: dict):
             elif ours is not None:  # answered in the Instagram app
                 await db.ai_instagram_comments.update_one(
                     {"comment_id": str(c["id"]), "status": "waiting", "auto": {"$nin": ["pending", "sending"]}}, {"$set": {"status": "replied", "reply": ours}})
-        if not new:
+        if not new and not post.get("comments_error"):  # after a failure the later pages may be unread
             return
+
+
+async def _read_one(acct: dict, post: dict, listed: bool, count: Any, now: datetime):
+    """Read one post and note the result on it. Never raises, so the next post is always read."""
+    try:
+        await _read_post(acct, post)
+        result = {"comments_count": count, "comments_checked_at": now, "comments_error": ""}
+    except Exception as e:
+        reason = e.detail if isinstance(e, HTTPException) else "Instagram did not answer" if isinstance(e, insta.InstagramUnclear) else "The comments could not be read"
+        result = {"comments_error": str(reason)[:300]}
+        # Still in the account's own list: then it is a hiccup, and is tried again.
+        if isinstance(e, insta.InstagramGone) and not listed:
+            result["gone_at"] = now
+        logger.warning(f"Instagram comments of {post['post_id']} not read: {type(e).__name__}{', not on Instagram' if 'gone_at' in result else ''}")
+    await agents.db.ai_posts.update_one({"post_id": post["post_id"]}, {"$set": result})
 
 
 async def read_comments():
@@ -209,7 +228,7 @@ async def read_comments():
         acct = await insta.account(a["user_id"], a["ig_id"])
         posts = {p["instagram_media_id"]: p async for p in db.ai_posts.find({
             "channel": "instagram", "status": "published", "owner_id": a["user_id"], "ig_id": a["ig_id"], "instagram_media_id": {"$nin": [None, ""]},
-            "published_at": {"$gt": now - WATCH}}, {"_id": 0})}
+            "gone_at": None, "published_at": {"$gt": now - WATCH}}, {"_id": 0})}
         if not acct or not posts:
             continue
         try:
@@ -222,8 +241,7 @@ async def read_comments():
                 count, checked = counts.get(media_id), agents._aware(post.get("comments_checked_at"))
                 if count is not None and count == post.get("comments_count") and checked and checked > now - timedelta(hours=1):
                     continue
-                await _read_post(acct, post)
-                await db.ai_posts.update_one({"post_id": post["post_id"]}, {"$set": {"comments_count": count, "comments_checked_at": now}})
+                await _read_one(acct, post, media_id in counts, count, now)
             await db.instagram_accounts.update_one(me, {"$set": {"comments_error": ""}})
         except (insta.InstagramUnclear, HTTPException) as e:
             reason = getattr(e, "detail", None) or "Instagram did not answer"
@@ -534,6 +552,7 @@ async def list_flows(request: Request, account: str = ""):
     for p in sorted((agents._show(p) for p in posts), key=lambda p: f"{p['date'] or '9999'} {p['time']}"):
         r = stats.get(p["post_id"], {})
         out.append({**{k: p[k] for k in ("post_id", "topic", "date", "time", "format", "status", "link", "keyword", "keyword_link")}, "flow": flows.get(p["post_id"]),
+                    "gone": bool(p.get("gone_at")), "comments_error": p.get("comments_error") or "",
                     "comments": counts.get(p["post_id"], 0), **{k: r.get(k, 0) for k in ("people", "sent", "asked", "clicked")}})
     s = await agents.get_settings()
     return agents._out({"posts": out, "booking_url": s["booking_url"], "test_mode": agents.ig_test_mode(acct)})
@@ -546,6 +565,15 @@ async def put_flow(post_id: str, payload: FlowIn, request: Request):
     if left:  # a note from the draft, such as "[paste the LINK here]"
         raise HTTPException(status_code=400, detail=f"The message still says {left.group()}. Write {{link}} there and put the address in the Link box.")
     return await save_flow(post_id, payload.model_dump(), payload.enabled, user.get("name", ""))
+
+
+@ai_auto_reply_router.post("/ai-agents/instagram/flows/{post_id}/check")
+async def check_again(post_id: str, request: Request):
+    """The post is back on Instagram: read its comments again, from the next round on."""
+    await agents._require(request)
+    await _insta_post(post_id)
+    await agents.db.ai_posts.update_one({"post_id": post_id}, {"$unset": {"gone_at": "", "comments_count": "", "comments_checked_at": ""}})
+    return {"checking": True}
 
 
 @ai_auto_reply_router.get("/ai-agents/instagram/flows/{post_id}/people")

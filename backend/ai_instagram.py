@@ -75,6 +75,10 @@ class InstagramUnclear(Exception):
     """No clear answer (timeout, 5xx)."""
 
 
+class InstagramGone(HTTPException):
+    """Instagram says this post, or other object, does not exist (deleted or archived)."""
+
+
 class InstagramUncertainError(HTTPException):
     """The post MAY be live. Never repeated automatically."""
 
@@ -123,7 +127,9 @@ def _request(method: str, url: str, token: str = "", raw: bool = False, **kw) ->
         raise InstagramUnclear(f"HTTP {r.status_code}")
     if r.status_code != 200 or error:
         reason = error.get("error_user_msg") or error.get("message") or body.get("error_message") or f"HTTP {r.status_code}"
-        raise HTTPException(status_code=502, detail=f"Instagram said no: {str(reason)[:300]}")
+        # Meta's code for "Object with ID ... does not exist".
+        gone = error.get("code") == 100 and (error.get("error_subcode") == 33 or re.search(r"Object with ID .* does not exist", str(error.get("message"))))
+        raise (InstagramGone if gone else HTTPException)(status_code=502, detail=f"Instagram said no: {str(reason)[:300]}")
     # Some single answers come wrapped as {"data": [{...}]}. Lists are read with raw=True.
     data = body.get("data")
     return data[0] if not raw and isinstance(data, list) and len(data) == 1 else body

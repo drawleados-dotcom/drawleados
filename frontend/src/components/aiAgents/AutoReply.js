@@ -57,6 +57,18 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
       setBusy(false);
     }
   };
+  const checkAgain = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/ai-agents/instagram/flows/${post.post_id}/check`);
+      toast.success('Checking is on again. If Instagram still does not have the post, it stops again in about a minute.');
+      await onSaved();
+    } catch (e) {
+      toast.error(errorText(e, 'Could not switch checking on'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const preview = form.message.includes('{link}') || !form.link.trim() || !form.message.trim() ? form.message : `${form.message}\n{link}`;
   const label = `block text-sm font-medium ${s.text}`;
   const hint = `block text-xs font-normal ${s.muted}`;
@@ -75,6 +87,17 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
           <Switch aria-labelledby="auto-reply-on" checked={on} disabled={busy} onCheckedChange={save} />
         </div>
       </div>
+      {post.gone && (
+        <div role="status" data-testid="post-gone" className={`rounded-xl border p-5 flex flex-wrap items-center justify-between gap-4 ${s.card}`}>
+          <div className="min-w-0 max-w-[60ch]">
+            <p className={`text-sm font-medium ${s.text}`}>Not on Instagram</p>
+            <p className={`text-sm ${s.muted}`}>This post was deleted or archived, so its comments are not checked. Is it back on Instagram? Then switch checking on again.</p>
+            {post.comments_error && <p className={`text-xs mt-1 break-words ${s.muted}`}>{post.comments_error}</p>}
+          </div>
+          <Button variant="outline" disabled={busy} onClick={checkAgain}>Check again</Button>
+        </div>
+      )}
+      {!post.gone && post.comments_error && <p role="alert" className="text-sm text-red-500 break-words">Comments on this post could not be read: {post.comments_error} The app keeps trying.</p>}
       <div className="grid lg:grid-cols-[1fr_320px] gap-5 items-start">
         <div className={`rounded-xl border p-5 space-y-4 ${s.card}`}>
           <div className={`rounded-lg border p-4 flex items-start justify-between gap-4 ${s.border}`}>
@@ -171,8 +194,9 @@ const AutoReply = ({ account }) => {
               <span className="block text-sm font-medium break-words">{p.topic || 'Post without a title'}</span>
               <span className={`block text-xs ${s.muted}`}>{postDay(p)}{p.status === 'published' ? ', posted' : ''}{(p.flow?.keywords[0] || p.keyword) && `. Word: ${(p.flow?.keywords.length ? p.flow.keywords : [p.keyword]).join(', ')}`}{p.flow && (p.flow.any_comment || !p.flow.keywords.length) && '. Any comment'}</span>
               {(p.comments > 0 || p.people > 0) && <span className={`block text-xs mt-0.5 tabular-nums ${s.muted}`}>{p.comments} comments, {p.asked > 0 ? `${p.asked} asked to follow, ` : ''}{p.sent} messages sent, {p.clicked} opened the link ({rate(p)})</span>}
+              {!p.gone && p.comments_error && <span className="block text-xs mt-0.5 text-red-500 break-words">Comments could not be read: {p.comments_error}</span>}
             </span>
-            {p.flow ? <Tag color={p.flow.enabled ? '#15803d' : '#71717a'}>{p.flow.enabled ? 'On' : 'Off'}</Tag> : <span className="text-sm text-[#6366f1] shrink-0">Set up</span>}
+            {p.gone ? <Tag color="#b45309">Not on Instagram</Tag> : p.flow ? <Tag color={p.flow.enabled ? '#15803d' : '#71717a'}>{p.flow.enabled ? 'On' : 'Off'}</Tag> : <span className="text-sm text-[#6366f1] shrink-0">Set up</span>}
             <ChevronRight className={`h-4 w-4 shrink-0 ${s.muted}`} />
           </button>
         ))}
