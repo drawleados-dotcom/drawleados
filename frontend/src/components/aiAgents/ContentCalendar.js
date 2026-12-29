@@ -61,11 +61,11 @@ Call ai_agents_calendar for ${month} with ${where(channel, account)} first. Thes
 const claudePrompt = (channel, account, month) => `Use the Drawlead tools to write my ${whose(channel, account)} content calendar for ${monthText(month)}.
 Call ai_agents_calendar for ${month} with ${where(channel, account)} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} I will approve them in Drawlead OS.`;
 
-const seriesPrompt = (channel, account, name, month, videos) => {
+const seriesPrompt = (channel, account, name, month, videos, dates) => {
   const at = `series "${name}", month ${month} and ${where(channel, account)}`;
   return videos
     ? `Use the Drawlead tools. Call ai_agents_series with ${at}. For every post whose next step is "make the video", make the video in the style of this series, one after the other, and upload each one with ai_agents_video_upload. Then tell me which ones are done. I will approve them in Drawlead OS.`
-    : `Use the Drawlead tools to plan my "${name}" series for ${monthText(month)} on ${whose(channel, account)}. Call ai_agents_series with ${at} first. Choose a different subject for every date without a post. Show me a short plan (date, title, keyword), and after I say yes save them all with ai_agents_save_posts and this series name. Do not make videos yet: I check the plan in Drawlead OS first.`;
+    : `Use the Drawlead tools to plan my "${name}" series for ${monthText(month)} on ${whose(channel, account)}. Call ai_agents_series with ${at} first. These dates need a post: ${dates.join(', ')}. Choose a different subject for each. Show me a short plan (date, title, keyword), and after I say yes save them all with ai_agents_save_posts and this series name. Do not make videos yet: I check the plan in Drawlead OS first.`;
 };
 const planStage = (p) => (p.status === 'draft' && p.format === 'reel' && !['ready', 'fetching'].includes(p.video?.status) ? p.plan : undefined);
 const badge = (p) => ({ waiting: { label: 'Check the plan', color: '#7c3aed' }, ok: { label: 'Video to make', color: '#0f766e' } }[planStage(p)] || STATUS[p.status] || STATUS.draft);
@@ -586,7 +586,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   };
   const askSeries = (forVideos) => {
     const link = sets.series.find((x) => x.series_id === cal.series_id)?.claude_link;
-    const text = seriesPrompt(channel, igId && accountName, cal.name, month, forVideos);
+    const text = seriesPrompt(channel, igId && accountName, cal.name, month, forVideos, empty);
     navigator.clipboard?.writeText(text).catch(() => {});
     window.open(link || `https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
     toast.success(link ? 'Your Claude chat is open. Paste the copied request there.' : 'Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -717,7 +717,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
         </>
       )}
 
-      {dialog === 'series' && <SeriesDialog channel={channel} account={igId} series={sets.series} onClose={() => setDialog('')} onChanged={load} />}
+      {dialog === 'series' && <SeriesDialog channel={channel} account={igId} month={isPast ? '' : month} onCalendar={(c) => { setDialog(''); reload(); goCal(c.calendar_id); }} series={sets.series} onClose={() => setDialog('')} onChanged={load} />}
       {(dialog === 'add' || (dialog === 'change' && cal)) && (
         <CalendarDialog month={month} monthName={monthText(month)} calendar={dialog === 'change' ? cal : null} series={sets.series} used={sets.calendars.map((c) => c.series_id)}
           onClose={() => setDialog('')} onSeries={() => setDialog('series')} onSaved={(c) => { setDialog(''); reload(); goCal(c.calendar_id); }} />

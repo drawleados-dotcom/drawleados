@@ -1566,6 +1566,23 @@ def test_series_is_locked_and_calendars_have_their_own_days(env):
     assert env.api.get("/ai-agents/series").status_code == 403
 
 
+def test_calendar_on_picked_dates(env):
+    insta_live(env)
+    sid, m = series(env), next_ym()
+    pick = lambda *d: {"kind": "dates", "dates": [f"{m}-{x}" for x in d]}
+    assert env.api.post("/ai-agents/series", json={"name": "Y", "reply": REPLY, "pattern": pick("01")}).status_code == 400  # a series is for every month
+    for bad in (pick(), {"kind": "dates", "dates": ["2020-01-01"]}, {"kind": "dates", "dates": ["x"]}):
+        calendar(env, sid, 400, pattern=bad)
+    c = calendar(env, sid, pattern=pick("05", "01", "03", "03"))
+    assert c["dates"] == [f"{m}-01", f"{m}-03", f"{m}-05"]
+    assert tool("ai_agents_series", series="E-commerce", month=m)["calendar"]["dates_without_post"] == c["dates"]
+    assert len(plan(env, [*c["dates"], f"{m}-02"])["saved"]) == 3
+    r = env.api.put(f"/ai-agents/calendars/{c['calendar_id']}", json={"time": "18:00", "pattern": pick("10", "12", "14", "20")})
+    assert r.json()["moved"] == 3 and sorted(p["date"][-2:] for p in insta_posts(env, month=m)) == ["10", "12", "14"]
+    series(env, "OS")
+    assert len(tool("ai_agents_add_series_calendar", series="OS", month=m, dates=[f"{m}-02", f"{m}-04"])["dates"]) == 2
+
+
 def test_claude_plans_waits_then_uploads_the_video(env):
     insta_live(env)
     series(env)

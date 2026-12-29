@@ -38,9 +38,10 @@ async def ensure_indexes():
 
 
 class Pattern(BaseModel):
-    kind: str = "every"  # every N days, or fixed weekdays
+    kind: str = "every"  # every N days, fixed weekdays, or "dates" picked one by one (calendars only)
     every: int = 1
     days: List[int] = []  # 0 = Monday
+    dates: List[str] = []  # 2027-01-05
 
 
 class Reply(BaseModel):
@@ -82,7 +83,16 @@ class LockIn(BaseModel):
 
 # ============================ dates ============================
 
-def _pattern(p: Pattern) -> dict:
+def _pattern(p: Pattern, month: str = "") -> dict:
+    if p.kind == "dates" and month:
+        first, end = agents._month_range(month)
+        try:
+            picked = sorted({datetime.strptime(d, "%Y-%m-%d").replace(tzinfo=agents.IST) for d in p.dates[:31]})
+        except ValueError:
+            raise HTTPException(status_code=400, detail="A date must look like 2027-01-05")
+        if not picked or picked[0] < first or picked[-1] >= end:
+            raise HTTPException(status_code=400, detail="Choose at least one date, all in this month")
+        return {"kind": "dates", "every": 1, "days": [], "dates": [d.strftime("%Y-%m-%d") for d in picked]}
     if p.kind == "weekdays":
         days = sorted({d for d in p.days if 0 <= d <= 6})
         if not days:
@@ -101,6 +111,8 @@ def _time(value: str) -> str:
 
 def dates(cal: dict) -> List[str]:
     """Every date of the month this calendar posts on."""
+    if cal["pattern"]["kind"] == "dates":
+        return cal["pattern"]["dates"]
     first, end = agents._month_range(cal["month"])
     day = max(first, datetime.strptime(cal["start"], "%Y-%m-%d").replace(tzinfo=agents.IST))
     out, p = [], cal["pattern"]
@@ -130,14 +142,16 @@ def _plan(series: dict, month: str, given: CalendarIn) -> dict:
     if not 0 <= given.count <= 31:
         raise HTTPException(status_code=400, detail="The number of posts must be 0 to 31")
     plan = {"month": month, "start": start, "count": given.count, "time": clock,
-            "pattern": _pattern(given.pattern) if given.pattern else series["pattern"]}
-    if not dates(plan):
-        raise HTTPException(status_code=400, detail="These choices give no date in this month")
+            "pattern": _pattern(given.pattern, month) if given.pattern else series["pattern"]}
+    if not any(_at(d, clock) > agents._now() for d in dates(plan)):
+        raise HTTPException(status_code=400, detail="These choices give no open date in this month")
     return plan
 
 
 def _days_text(cal: dict) -> str:
     p = cal["pattern"]
+    if p["kind"] == "dates":
+        return f"on {', '.join(p['dates'])} at {cal['time']}, India time"
     how = ", ".join(DAYS[d] for d in p["days"]) if p["kind"] == "weekdays" else "every day" if p["every"] == 1 else f"every {p['every']} days"
     return f"{how} at {cal['time']}, India time"
 
@@ -435,7 +449,7 @@ async def _tool_add_calendar(args: dict) -> dict:
         bad = [d for d in days or [] if d not in DAYS]
         if bad:
             raise HTTPException(status_code=400, detail=f"weekdays must be from {', '.join(DAYS)}")
-        pattern = Pattern(kind="weekdays", days=[DAYS.index(d) for d in days]) if days else Pattern(every=int(args["every"])) if args.get("every") else None
+        pattern = Pattern(kind="dates", dates=[str(d) for d in args["dates"]]) if args.get("dates") else Pattern(kind="weekdays", days=[DAYS.index(d) for d in days]) if days else Pattern(every=int(args["every"])) if args.get("every") else None
         c = await add_calendar(s, CalendarIn(month=str(args.get("month") or ""), start=str(args.get("start") or ""), count=int(args.get("count") or 0),
                                              time=str(args.get("time") or ""), pattern=pattern))
         return {"added": True, "schedule": _days_text(c), "dates": dates(c), "next": "Plan a post for each date, show the user, then save them with ai_agents_save_posts."}
@@ -498,6 +512,7 @@ SERIES_TOOLS: List[dict] = [
         "input_schema": {"type": "object", "required": ["series", "month"], "properties": {
             **_WHERE, "start": {"type": "string", "description": "First date, 2027-01-05"}, "count": {"type": "integer", "description": "How many posts; leave out for the whole month"},
             "time": {"type": "string", "description": "09:30, India time"}, "every": {"type": "integer", "description": "1 = every day, 2 = every second day"},
+            "dates": {"type": "array", "items": _S, "description": "Exact dates instead of a pattern, e.g. 2027-01-01, 2027-01-03"},
             "weekdays": {"type": "array", "items": {"type": "string", "enum": DAYS}, "description": "Instead of every, e.g. Saturday and Sunday"}}},
         "handler": _tool_add_calendar,
     },
