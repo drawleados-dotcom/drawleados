@@ -1035,7 +1035,6 @@ def video_comes(env, error=None):
 
 def test_approved_plan_is_made_and_scheduled_by_itself(env):
     insta_live(env)
-    insta_set(env, "77", reel_prompt="My recipe")
     one, two = reel_plan(env, 1), reel_plan(env, 2)
     assert (one["reel_no"], two["reel_no"]) == (1, 2)
     assert tool("ai_agents_next_reel")["reel"] is None  # nothing before the owner says yes
@@ -1044,7 +1043,7 @@ def test_approved_plan_is_made_and_scheduled_by_itself(env):
     assert (r["approved"], r["making"]) == (2, 2) and reel_now(env, one)["status"] == "making"
     assert approve_plan(env, one)["approved"] == 0
     got = tool("ai_agents_next_reel")
-    assert got["reel"]["reel_no"] == 1 and got["reel_prompt"] == "My recipe" and got["still_waiting_after_this"] == 1
+    assert got["reel"]["reel_no"] == 1 and got["still_waiting_after_this"] == 1
     assert tool("ai_agents_next_reel")["reel"]["reel_no"] == 2  # never the same one twice
     assert tool("ai_agents_next_reel")["reel"] is None
     assert tool("ai_agents_save_reel", post_id=one["post_id"], video_url="https://cdn.example/v.mp4")["saved"]
@@ -1082,8 +1081,7 @@ def test_claude_uploads_a_reel_from_its_own_computer(env, tmp_path):
     insta_live(env)
     one, two = reel_plan(env, 1), reel_plan(env, 2)
     approve_plan(env, one, two)
-    first, second = tool("ai_agents_next_reel"), tool("ai_agents_next_reel", have_prompt=True)
-    assert "same as before" in second["reel_prompt"]
+    first, second = tool("ai_agents_next_reel"), tool("ai_agents_next_reel")
     assert "upload_token" not in reel_now(env, one)
     env.who["user"] = {"role": ""}  # no login there
     assert "Only MP4" in run_upload(env, first["upload_code"], b"<html>" * 900, tmp_path)
@@ -1097,23 +1095,6 @@ def test_claude_uploads_a_reel_from_its_own_computer(env, tmp_path):
     assert env.api.post(f"/ai-agents/posts/{two['post_id']}/change", json={"text": "Shorter"}).status_code == 200
     assert "no longer works" in run_upload(env, second["upload_code"], MP4, tmp_path)
     assert env.api.post("/ai-agents/reel-upload//start?size=5").status_code == 404
-
-
-def test_reel_kit(env):
-    insta_live(env)
-    data = b"PK\x03\x04" + b"k" * 50
-    up = lambda d: (m := env.api.post("/ai-agents/media", json={"name": "kit.zip", "size": len(d), "kind": "kit"}).json()["media_id"], env.api.put(f"/ai-agents/media/{m}/0", content=d).status_code)
-    assert up(MP4[:50])[1] == 400
-    kit, _ = up(data)
-    assert env.api.put("/ai-agents/instagram/accounts/77", json={"reel_kit": kit}).status_code == 400  # not finished
-    env.api.post(f"/ai-agents/media/{kit}/finish")
-    insta_set(env, "77", reel_kit=kit)
-    assert env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_id": kit}).status_code == 400
-    run(env.db.ai_media.update_many({}, {"$set": {"created_at": utc(days=-9)}}))
-    run(ai_instagram.clean_up())
-    approve_plan(env, reel_plan(env))
-    r = env.api.get(tool("ai_agents_next_reel")["reel_kit"].removeprefix("https://os.drawlead.com/api"))
-    assert r.content == data and r.headers["content-type"] == "application/zip"
 
 
 def test_failed_video_can_be_made_again(env):
@@ -2150,3 +2131,36 @@ def test_series_reels_keep_their_own_two_approvals(env):
     env.api.put(f"/ai-agents/posts/{p['post_id']}", json={"body": "x", "video_id": upload_video(env)})
     assert reel_now(env, p)["status"] == "draft"
     assert approve_plan(env, reel_now(env, p)) == {"approved": 1, "making": 0, "skipped": []}
+
+
+def test_reel_prompt_and_kit_belong_to_the_series(env):
+    insta_live(env)
+    data = b"PK\x03\x04" + b"k" * 50
+    up = lambda d: (m := env.api.post("/ai-agents/media", json={"name": "kit.zip", "size": len(d), "kind": "kit"}).json()["media_id"], env.api.put(f"/ai-agents/media/{m}/0", content=d).status_code)
+    assert up(MP4[:50])[1] == 400
+    kit, _ = up(data)
+    body = {"name": "E-commerce", "reply": REPLY, "reel_prompt": " My recipe ", "reel_kit": kit}
+    assert env.api.post("/ai-agents/series", json=body).status_code == 400  # not finished
+    env.api.post(f"/ai-agents/media/{kit}/finish")
+    assert env.api.post("/ai-agents/series", json={**body, "reel_prompt": "x" * 60001}).status_code == 400
+    s = env.api.post("/ai-agents/series", json=body).json()
+    assert (s["reel_prompt"], s["reel_kit"]) == ("My recipe", kit)
+    other = env.api.post("/ai-agents/series", json={"name": "OS", "reply": REPLY, "time": "10:00"}).json()
+    assert env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_id": kit}).status_code == 400
+    run(env.db.ai_media.update_many({}, {"$set": {"created_at": utc(days=-9)}}))
+    run(ai_instagram.clean_up())  # a kit in use is kept
+    m = next_ym()
+    for x in (s, other):
+        assert env.api.post(f"/ai-agents/series/{x['series_id']}/calendars", json={"month": m, "count": 1}).status_code == 200
+        saved = tool("ai_agents_save_posts", channel="instagram", series=x["name"], posts=[{"date": f"{m}-01", "title": "Rice", "body": "Comment RICE", "format": "reel", "keyword": "RICE", "video_script": "Hook"}])
+        assert "error" not in saved, saved
+    look = lambda name, **kw: tool("ai_agents_series", series=name, month=m, **kw)
+    assert "reel_prompt" not in look("E-commerce")  # not before the owner says yes
+    ids = [p["post_id"] for p in insta_posts(env, month=m)]
+    env.api.post("/ai-agents/plan-ok", json={"post_ids": ids})
+    got = look("E-commerce")
+    assert got["posts"][0]["next_step"] == "make the video" and got["reel_prompt"] == "My recipe"
+    assert look("E-commerce", have_prompt=True)["reel_prompt"] == "The same as before."
+    r = env.api.get(got["reel_kit"].removeprefix("https://os.drawlead.com/api"))
+    assert r.content == data and r.headers["content-type"] == "application/zip"
+    assert look("OS")["reel_prompt"].startswith("Not set") and look("OS")["reel_kit"].startswith("Not saved")

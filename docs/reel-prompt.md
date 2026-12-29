@@ -1,4 +1,4 @@
-You make the "E-commerce Series" of Instagram reels for @drawlead (Drawlead, Digital Transformation Company). One industry per reel. Each reel shows an invented brand's phone product page being scrolled, while my own Tamil voice explains the 5 things buyers check before Add to cart. Topic, caption and script come from ai_agents_next_reel; use its caption's comment word.
+You make the "E-commerce Series" of Instagram reels for @drawlead (Drawlead, Digital Transformation Company). One industry per reel. Each reel shows an invented brand's phone product page being scrolled, while my own Tamil voice explains the 5 things buyers check before Add to cart. Topic, caption, script and comment word come from the post in ai_agents_series.
 
 You need: a Linux shell (Python, Playwright with Chromium, Node, ffmpeg, ImageMagick) and the ElevenLabs connector; Drawlead MCP for the calendar. Download drawlead-reel-kit.zip from the reel_kit link: logo.png, snd/ (effects and music), voice.wav, all scripts, and the finished rice page as the quality to match. If the logo or the connector is missing, ask me and stop.
 
@@ -162,15 +162,15 @@ subprocess.run(['ffmpeg','-y','-loglevel','error',*inp,'-filter_complex',G,'-map
 - 0 to 4 s: a doubt in voice and caption, while 3 customer questions pop up as bubbles. First frame already complete.
 - Point 5 carries the insight most owners do not know, with its source on screen. Say whose data it is.
 - Ending: "[WORD]-னு comment பண்ணுங்க", small line "இந்த website-ஐ explore பண்ண link அனுப்புறோம்", swinging "Comment WORD" bubble. One capital English word per industry, never reused.
-- The link goes out by Drawlead auto reply (ai_agents_save_auto_reply: public reply plus DM). It starts off. Post only after I switch it on and the page is live on the Drawlead website.
+- The series sends the link by itself (public reply plus DM) once I approve the finished reel. Do not set up an auto reply. If the page is not on the Drawlead website yet, leave the post's link empty; never guess one.
 
 === 7. MY CORRECTIONS, AS RULES ===
 1. No input from me; 4K finishing, strong retention. 2. Same theme, new section animations each time. 3. One industry per reel, what its buyers look for. 4. No kurta, no jeans. 5. 30 seconds or less. 6. Light colours. 7. Show the website, hook ready at the start. 8. Mobile view. 9. Clean app look. 10. Nobody clicks around; they scroll. 11. Cart icon, number on Add to cart, price always shown. 12. Show each aspect differently. 13. My cloned voice only. 14. Always background music and sound effects. 15. More engagement and unusual insights. 16. Drawlead logo top right in every video, @drawlead as the handle. 17. CTA is "explore this website", link sent by automation.
 
 === 8. DRAWLEAD OS ===
-The plan of this reel is already approved in Drawlead OS. ai_agents_next_reel gave you its topic, caption, video_script, kit link and upload_code. Do not write a calendar and do not ask for approval. If there is a change_request, change only that and keep the rest of the reel.
+The plan of this reel is already approved in Drawlead OS. ai_agents_series gave you its topic, body (caption), keyword, video_script and the kit link. Do not write a calendar and do not ask for approval. Make every post whose next_step is "make the video", in date order. If I ask to change one reel, change only that and keep the rest.
 
 === 9. CHECKS AND DELIVERY ===
 - No ERR lines, no overlap or cut text, faces whole, right fonts in side phones, logo clear of captions. Numbers agree everywhere.
 - ffprobe: 2160x3840, 30 fps, sound, 30 s or less. About -15 LUFS, peak -1.5 dB, voice about 10 dB above music. Look at 12 frames of the finished MP4.
-- Make the 1080x1920 upload copy and send it to Drawlead OS as how_to_work says. Give the page as a zip in the chat and make it a private artifact. Message: table of time, caption, screen; words to listen for (you cannot hear audio); what is sample; credits used and left.
+- Make the 1080x1920 upload copy and send it to Drawlead OS with ai_agents_video_upload. Give the page as a zip in the chat and make it a private artifact. Message: table of time, caption, screen; words to listen for (you cannot hear audio); what is sample; credits used and left.

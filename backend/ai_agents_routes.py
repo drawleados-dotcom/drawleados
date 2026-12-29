@@ -89,7 +89,7 @@ DEFAULT_SETTINGS = {
 }
 
 
-IG_DEFAULTS = {"live_posting": False, "post_times": ["18:00"], "content_plan": "", "about": "", "drawlead_logo": True, "reel_prompt": "", "reel_kit": ""}
+IG_DEFAULTS = {"live_posting": False, "post_times": ["18:00"], "content_plan": "", "about": "", "drawlead_logo": True}
 
 
 def init_ai_agents_db(database):
@@ -1050,8 +1050,6 @@ class InstagramAccountIn(BaseModel):
     content_plan: Optional[str] = None
     about: Optional[str] = None
     drawlead_logo: Optional[bool] = None
-    reel_prompt: Optional[str] = None
-    reel_kit: Optional[str] = None  # a finished upload; "" takes it away
 
 
 @ai_agents_router.put("/instagram/accounts/{ig_id}")
@@ -1064,12 +1062,6 @@ async def save_instagram_account(ig_id: str, payload: InstagramAccountIn, reques
     for k in ("content_plan", "about"):
         if k in data:
             data[k] = _text(data[k], 5000)
-    if "reel_prompt" in data:
-        data["reel_prompt"] = data["reel_prompt"].strip()
-        if len(data["reel_prompt"]) > 30000:
-            raise HTTPException(status_code=400, detail="The reel prompt can have at most 30,000 characters")
-    if data.get("reel_kit") and not await db.ai_media.find_one({"media_id": data["reel_kit"], "status": "ready", "kind": "kit"}):
-        raise HTTPException(status_code=400, detail="The reel kit is not uploaded yet")
     if data:
         await db.instagram_accounts.update_one({"user_id": user["user_id"], "ig_id": acct["ig_id"]}, {"$set": data})
     acct = await ig_pick(user["user_id"], acct["ig_id"])
@@ -1455,9 +1447,13 @@ async def _tool_update_post(args: dict) -> dict:
     return await _agent_call(args, work)
 
 
+UPLOAD_COPY = ("Instagram takes at most 1920 pixels in width, 25 Mbps video and 128 kbps sound. For the upload make a 1080x1920 copy: "
+               "ffmpeg -i reel.mp4 -vf scale=1080:1920:flags=lanczos -c:v libx264 -preset slow -crf 17 -maxrate 20M -bufsize 30M -flags +cgop -pix_fmt yuv420p -c:a aac -b:a 128k -ar 48000 -movflags +faststart upload.mp4")
+
+
 async def _tool_next_reel(args: dict) -> dict:
     async def work():
-        from ai_instagram import kit_link, upload_code
+        from ai_instagram import upload_code
         me, now, token = args["_actor"].get("user_id"), _now(), secrets.token_urlsafe(32)
         acct = await ig_pick(me, args["account"]) if args.get("account") else None
         ready = {"format": "reel", "status": "making", "owner_id": me, "planned_at": {"$gt": now}, "video.status": {"$ne": "fetching"},
@@ -1474,17 +1470,14 @@ async def _tool_next_reel(args: dict) -> dict:
             "reel": {**{k: p[k] for k in ("post_id", "reel_no", "date", "time", "topic", "body", "video_script")},
                      "account": own.get("username"), "change_request": p["change_request"], "last_problem": (post.get("video") or {}).get("error", "")},
             "still_waiting_after_this": await db.ai_posts.count_documents(free),
-            "reel_prompt": "The same as before." if args.get("have_prompt") else own["reel_prompt"] or "Not set. Ask the user for their reel prompt; they can save it in Instagram Agent, Account.",
-            "reel_kit": await kit_link(own["reel_kit"]) or "Not saved. If reel_prompt needs a kit, ask the user to add it in Instagram Agent, Account.",
             "upload_code": upload_code(token),
             "how_to_work": [
-                "The user approved this plan. Make the video as reel_prompt says, from this topic, caption and video_script. Do not ask for approval again.",
+                "The user approved this plan. This reel belongs to no series, so no reel prompt is saved for it: use the style the user gave in this chat, or ask once. Make the video from this topic, caption and video_script. Do not ask for approval again.",
                 "If change_request is not empty, the reel already exists: change only what it asks and keep the rest.",
-                "reel_kit is a link to the user's zip with logo, sounds and scripts. Download it first; it works for 3 hours.",
-                "Instagram takes at most 1920 pixels in width, 25 Mbps video and 128 kbps sound. For the upload make a 1080x1920 copy: ffmpeg -i reel.mp4 -vf scale=1080:1920:flags=lanczos -c:v libx264 -preset slow -crf 17 -maxrate 20M -bufsize 30M -flags +cgop -pix_fmt yuv420p -c:a aac -b:a 128k -ar 48000 -movflags +faststart upload.mp4",
+                UPLOAD_COPY,
                 "Then save upload_code as upload.py and run: python3 upload.py upload.mp4. The reel goes on the schedule for its date by itself. The code works only for this reel. If os.drawlead.com can't be reached from your computer, tell the user to allow that domain in Claude's settings (network access), and give them the file.",
                 "Only if the video already has a public https link, use ai_agents_save_reel instead.",
-                "Then call ai_agents_next_reel again with have_prompt true, until reel is null. At the end tell the user which reel numbers are done and which failed.",
+                "Then call ai_agents_next_reel again, until reel is null. At the end tell the user which reel numbers are done and which failed.",
                 "Never invent client names, results or prices. A sample shop must say that it is a sample.",
             ],
         }
@@ -1611,9 +1604,8 @@ AGENT_TOOLS = [
     },
     {
         "name": "ai_agents_next_reel",
-        "description": "Start here to make reels. Returns the next Instagram reel whose plan the user approved, with the user's own reel prompt, and reserves it for this chat for 2 hours. Call it again after each reel until it returns none.",
-        "input_schema": {"type": "object", "properties": {"account": {"type": "string", "description": "Only this Instagram account. Default: all"},
-            "have_prompt": {"type": "boolean", "description": "true when this chat already got reel_prompt for this account"}}},
+        "description": "Start here to make reels that belong to no series (for a series use ai_agents_series). Returns the next Instagram reel whose plan the user approved, and reserves it for this chat for 2 hours. Call it again after each reel until it returns none.",
+        "input_schema": {"type": "object", "properties": {"account": {"type": "string", "description": "Only this Instagram account. Default: all"}}},
         "handler": _tool_next_reel,
     },
     {

@@ -12,7 +12,7 @@ import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import PostComments from './PostComments';
 import { CalendarDialog, scheduleText, SeriesDialog } from './Series';
-import { Empty, errorText, PRIMARY, Tag, useStyles } from './shared';
+import { Empty, errorText, PRIMARY, uploadVideo, Tag, useStyles } from './shared';
 
 // Dates and times here are always India time, the same as the server's.
 
@@ -64,7 +64,7 @@ const claudePrompt = (channel, account, month) => `Use the Drawlead tools to wri
 Call ai_agents_calendar for ${month} with ${where(channel, account)} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} I will approve them in Drawlead OS.`;
 
 const reelPrompt = (account) => `Use the Drawlead tools to make my approved Instagram reels${account ? ` for account ${account}` : ''}.
-Call ai_agents_next_reel${account ? ` with account ${account}` : ''}. Make that reel with the reel_prompt it returns and save it with ai_agents_save_reel. Then call ai_agents_next_reel again and go on, without asking me in between, until no reel is left. At the end tell me which reel numbers are done.`;
+Call ai_agents_next_reel${account ? ` with account ${account}` : ''}. Make that reel from its plan and save it the way the tool says. Then call ai_agents_next_reel again and go on, without asking me in between, until no reel is left. At the end tell me which reel numbers are done.`;
 const openClaude = (text) => {
   navigator.clipboard?.writeText(text).catch(() => {});
   window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
@@ -74,7 +74,7 @@ const isPlan = (p) => p.format === 'reel' && !p.series_id && p.video?.status !==
 const seriesPrompt = (channel, account, name, month, videos, dates) => {
   const at = `series "${name}", month ${month} and ${where(channel, account)}`;
   return videos
-    ? `Use the Drawlead tools. Call ai_agents_series with ${at}. For every post whose next step is "make the video", make the video in the style of this series, one after the other, and upload each one with ai_agents_video_upload. Then tell me which ones are done. I will approve them in Drawlead OS.`
+    ? `Use the Drawlead tools. Call ai_agents_series with ${at}. For every post whose next step is "make the video", make the video with the reel_prompt and reel_kit it returns, one after the other without asking me in between, and upload each one with ai_agents_video_upload. Then tell me which ones are done. I will approve them in Drawlead OS.`
     : `Use the Drawlead tools to plan my "${name}" series for ${monthText(month)} on ${whose(channel, account)}. Call ai_agents_series with ${at} first. These dates need a post: ${dates.join(', ')}. Choose a different subject for each. Show me a short plan (date, title, keyword), and after I say yes save them all with ai_agents_save_posts and this series name. Do not make videos yet: I check the plan in Drawlead OS first.`;
 };
 const planStage = (p) => (p.status === 'draft' && p.format === 'reel' && !['ready', 'fetching'].includes(p.video?.status) ? p.plan : undefined);
@@ -125,24 +125,6 @@ const toForm = (post, month, channel) => {
     video: post.video || null, script: post.video_script || '', keyword: post.keyword || '', link: post.keyword_link || '',
     slides: (post.slides || (channel === 'instagram' ? [blankSlide()] : [])).map((x) => ({ ...x, points: (x.points || []).join('\n') })),
   };
-};
-
-// A file can be larger than one request may be, so it goes up in pieces.
-export const uploadVideo = async (file, onProgress, kind = 'video') => {
-  const { data: m } = await api.post('/ai-agents/media', { name: file.name, size: file.size, kind });
-  const count = Math.ceil(file.size / m.chunk);
-  for (let n = 0; n < count; n += 1) {
-    const send = () => api.put(`/ai-agents/media/${m.media_id}/${n}`, file.slice(n * m.chunk, (n + 1) * m.chunk), { headers: { 'Content-Type': 'application/octet-stream' } });
-    try {
-      await send();
-    } catch (e) {
-      if (e.response && e.response.status < 500) throw e;
-      await send(); // the same piece again does no harm
-    }
-    onProgress(Math.round((100 * (n + 1)) / count));
-  }
-  const { data: video } = await api.post(`/ai-agents/media/${m.media_id}/finish`);
-  return { ...video, media_id: m.media_id };
 };
 
 const VideoField = ({ video, onChange, onBusy }) => {

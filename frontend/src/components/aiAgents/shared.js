@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
+import api from '../../utils/api';
 import { useTheme } from '../../contexts/ThemeContext';
 
 // Shared by the My AI Agents tabs.
@@ -58,4 +59,22 @@ export const copyText = async (text) => {
   } catch {
     toast.error('Could not copy. Select the text and copy it yourself.');
   }
+};
+
+// A file can be larger than one request may be, so it goes up in pieces.
+export const uploadVideo = async (file, onProgress, kind = 'video') => {
+  const { data: m } = await api.post('/ai-agents/media', { name: file.name, size: file.size, kind });
+  const count = Math.ceil(file.size / m.chunk);
+  for (let n = 0; n < count; n += 1) {
+    const send = () => api.put(`/ai-agents/media/${m.media_id}/${n}`, file.slice(n * m.chunk, (n + 1) * m.chunk), { headers: { 'Content-Type': 'application/octet-stream' } });
+    try {
+      await send();
+    } catch (e) {
+      if (e.response && e.response.status < 500) throw e;
+      await send(); // the same piece again does no harm
+    }
+    onProgress(Math.round((100 * (n + 1)) / count));
+  }
+  const { data: video } = await api.post(`/ai-agents/media/${m.media_id}/finish`);
+  return { ...video, media_id: m.media_id };
 };

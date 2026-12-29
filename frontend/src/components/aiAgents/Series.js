@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
-import { Empty, errorText, PRIMARY, useStyles } from './shared';
+import { Empty, errorText, PRIMARY, uploadVideo, useStyles } from './shared';
 
 // A series is the same kind of post again and again. Each month can have a content calendar from every series.
 
@@ -19,7 +19,7 @@ const REPLY = {
   message: 'Thanks for your comment! Here is the link: {link}\n\nThis is an automatic message.',
   follow_message: 'Thanks for your comment! Please follow us first, then tap "I follow you" and I will send the link.',
 };
-const BLANK = { name: '', brief: '', style: '', claude_link: '', time: '18:00', pattern: DAILY };
+const BLANK = { name: '', brief: '', style: '', reel_prompt: '', reel_kit: '', claude_link: '', time: '18:00', pattern: DAILY };
 
 export const scheduleText = ({ pattern: p, time }) => {
   const days = p.kind === 'dates' ? `On ${p.dates.map((d) => Number(d.slice(8))).join(', ')}` : p.kind === 'weekdays' ? p.days.map((d) => WEEK[d]).join(', ') : p.every === 1 ? 'Every day' : p.every === 2 ? 'Every second day' : `Every ${p.every} days`;
@@ -100,11 +100,40 @@ const useRun = () => {
   return [busy, run];
 };
 
+const KitField = ({ saved, progress, setProgress, onChange }) => {
+  const s = useStyles();
+  const pick = async (file) => {
+    if (!file) return;
+    if (file.size > 50 * 1048576) { toast.error('The reel kit can have at most 50 MB'); return; }
+    setProgress(0);
+    try {
+      onChange((await uploadVideo(file, setProgress, 'kit')).media_id);
+    } catch (e) {
+      toast.error(errorText(e, 'The upload stopped. Please try again.'));
+    } finally {
+      setProgress(null);
+    }
+  };
+  return (
+    <div>
+      <p className="text-sm font-medium">Reel kit</p>
+      <p className={`text-sm ${s.muted}`}>{progress !== null ? `Uploading ${progress}%` : saved ? 'The kit is uploaded. Choose a file to replace it.' : 'The zip with your logo, sounds and scripts, at most 50 MB.'}</p>
+      {progress === null && (
+        <div className="flex flex-wrap items-center gap-2 mt-2">
+          <input type="file" accept=".zip,application/zip" aria-label="Reel kit file" className="text-sm max-w-full" onChange={(e) => pick(e.target.files[0])} />
+          {saved && <button type="button" className="text-sm text-[#6366f1]" onClick={() => onChange('')}>Remove kit</button>}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const SeriesForm = ({ channel, account, month, item, onDone }) => {
   const s = useStyles();
   const insta = channel === 'instagram';
   const [form, setForm] = useState(() => ({ ...BLANK, format: insta ? 'reel' : 'text', reply: { ...REPLY, on: insta }, ...item }));
   const [busy, run] = useRun();
+  const [kitProgress, setKitProgress] = useState(null);
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const setReply = (patch) => set({ reply: { ...form.reply, ...patch } });
   const byDate = form.pattern.kind === 'dates';
@@ -126,6 +155,14 @@ const SeriesForm = ({ channel, account, month, item, onDone }) => {
         <Textarea rows={3} className={field} placeholder="Each day another industry: how an online shop helps it, with a small demo shop." value={form.brief} onChange={(e) => set({ brief: e.target.value })} /></label>
       <label className={label}>Style
         <Textarea rows={3} className={field} placeholder="How the video looks and sounds: length, colours, music, voice, words on screen." value={form.style} onChange={(e) => set({ style: e.target.value })} /></label>
+      {insta && ['reel', 'mixed'].includes(form.format) && (
+        <>
+          <label className={label}>Reel prompt
+            <Textarea rows={6} className={field} placeholder="Paste the prompt you use in Claude to make a reel" value={form.reel_prompt} onChange={(e) => set({ reel_prompt: e.target.value })} />
+            <span className={`block mt-1 text-xs font-normal ${s.muted}`}>Claude makes every reel of this series with this prompt and kit.</span></label>
+          <KitField saved={form.reel_kit} progress={kitProgress} setProgress={setKitProgress} onChange={(id) => set({ reel_kit: id })} />
+        </>
+      )}
       <label className={label}>Claude chat with the style
         <Input type="url" className={field} placeholder="https://claude.ai/chat/..." value={form.claude_link} onChange={(e) => set({ claude_link: e.target.value.trim() })} />
         <span className={`block mt-1 text-xs font-normal ${s.muted}`}>Optional. The Claude buttons open this chat, so new videos follow the ones made there.</span></label>
@@ -160,7 +197,7 @@ const SeriesForm = ({ channel, account, month, item, onDone }) => {
           )}
         </div>
       )}
-      <DialogFooter><Button className={PRIMARY} disabled={busy || !form.name.trim() || (byDate && !form.pattern.dates.length)} onClick={save}><Lock className="h-4 w-4 mr-1.5" />Save and lock</Button></DialogFooter>
+      <DialogFooter><Button className={PRIMARY} disabled={busy || kitProgress !== null || !form.name.trim() || (byDate && !form.pattern.dates.length)} onClick={save}><Lock className="h-4 w-4 mr-1.5" />Save and lock</Button></DialogFooter>
     </div>
   );
 };

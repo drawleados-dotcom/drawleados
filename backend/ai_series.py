@@ -27,6 +27,7 @@ import ai_instagram as insta
 ai_series_router = APIRouter()
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 UPLOAD_TTL = timedelta(hours=3)
+PROMPT_MAX = 60000
 BY_SERIES = "Series"  # automatic replies this module switched on, and may update
 
 
@@ -58,6 +59,8 @@ class SeriesIn(BaseModel):
     name: str
     brief: str = ""  # what every post covers
     style: str = ""  # how the video looks and sounds
+    reel_prompt: str = ""  # the full recipe Claude makes each reel with
+    reel_kit: str = ""  # an uploaded zip with logo, sounds and scripts
     claude_link: str = ""  # the Claude chat or project that knows the style
     format: str = "reel"
     time: str = "18:00"
@@ -177,7 +180,7 @@ async def _place(user: dict, channel: str, account: str) -> dict:
     return {"channel": channel, "ig_id": acct["ig_id"] if acct else ""}
 
 
-def _fields(d: SeriesIn) -> dict:
+async def _fields(d: SeriesIn) -> dict:
     name = agents._text(d.name, 60)
     if not name:
         raise HTTPException(status_code=400, detail="Give the series a name")
@@ -185,12 +188,17 @@ def _fields(d: SeriesIn) -> dict:
         raise HTTPException(status_code=400, detail="Choose a format")
     if d.claude_link and not d.claude_link.startswith("https://claude.ai/"):
         raise HTTPException(status_code=400, detail="The Claude link must start with https://claude.ai/")
+    if len(d.reel_prompt.strip()) > PROMPT_MAX:
+        raise HTTPException(status_code=400, detail="The reel prompt can have at most 60,000 characters")
+    if d.reel_kit and not await agents.db.ai_media.find_one({"media_id": d.reel_kit, "status": "ready", "kind": "kit"}):
+        raise HTTPException(status_code=400, detail="The reel kit is not uploaded yet")
     r = d.reply.model_dump()
     if d.channel != "instagram":
         r["on"] = False
     if r["on"]:
         replies._flow({**r, "keywords": ["x"], "link": "https://drawlead.com" if "{link}" in r["message"] else ""})
     return {"name": name, "brief": agents._text(d.brief, 5000), "style": agents._text(d.style, 5000), "claude_link": d.claude_link[:500],
+            "reel_prompt": d.reel_prompt.strip(), "reel_kit": d.reel_kit,
             "format": d.format, "time": _time(d.time), "pattern": _pattern(d.pattern), "reply": r, "updated_at": agents._now()}
 
 
@@ -208,7 +216,7 @@ async def list_series(request: Request, channel: str = "instagram", account: str
 @ai_series_router.post("/ai-agents/series")
 async def create_series(payload: SeriesIn, request: Request):
     user = await agents._require(request)
-    place, fields = await _place(user, payload.channel, payload.account), _fields(payload)
+    place, fields = await _place(user, payload.channel, payload.account), await _fields(payload)
     if await agents.db.ai_series.find_one({**place, "name": fields["name"]}):
         raise HTTPException(status_code=409, detail="There is already a series with this name")
     doc = {"series_id": f"series_{uuid.uuid4().hex[:12]}", **place, **fields, "locked": True, "created_at": agents._now()}
@@ -223,7 +231,7 @@ async def save_series(series_id: str, payload: SeriesIn, request: Request):
     s = await _series(series_id)
     if s["locked"]:
         raise HTTPException(status_code=409, detail="This series is locked. Unlock it first.")
-    fields = _fields(payload.model_copy(update={"channel": s["channel"]}))
+    fields = await _fields(payload.model_copy(update={"channel": s["channel"]}))
     if await agents.db.ai_series.find_one({"channel": s["channel"], "ig_id": s["ig_id"], "name": fields["name"], "series_id": {"$ne": series_id}}):
         raise HTTPException(status_code=409, detail="There is already a series with this name")
     await agents.db.ai_series.update_one({"series_id": series_id}, {"$set": {**fields, "locked": True}})
@@ -418,9 +426,13 @@ async def _tool_series(args: dict) -> dict:
         posts = [agents._show(p) for p in await agents.db.ai_posts.find({"calendar_id": cal["calendar_id"]}, {"_id": 0}).to_list(500)] if cal else []
         posts.sort(key=lambda p: (p["date"] or "", p["time"] or ""))
         have = {p["date"] for p in posts}
+        making = any(_stage(p) == "make the video" for p in posts)
+        prompt = s.get("reel_prompt")
         return {
             "series": s["name"], "month": month, **({"account": acct["username"], "about_this_account": acct["about"]} if acct else {}),
-            "every_post_is_about": s["brief"], "style": s["style"] or "Not set. Use the style of the videos already made in this chat, or ask.", "format": s["format"],
+            "every_post_is_about": s["brief"], "style": s["style"] or ("As in the reel prompt of this series." if prompt else "") or "Not set. Use the style of the videos already made in this chat, or ask.", "format": s["format"],
+            **({"reel_prompt": "The same as before." if args.get("have_prompt") and prompt else prompt or "Not set. Follow style. The user can save a reel prompt in Instagram Agent, Calendar, Series.",
+                "reel_kit": await insta.kit_link(s.get("reel_kit")) or "Not saved. If reel_prompt needs a kit, ask the user to add it to this series."} if making else {}),
             "calendar": {"schedule": _days_text(cal), "dates_without_post": [d for d in dates(cal) if d not in have and _at(d, cal["time"]) > agents._now()]} if cal
             else "None yet. Ask the user how many posts and which days, then call ai_agents_add_series_calendar.",
             "posts": [{**{k: p.get(k) for k in ("post_id", "date", "time", "topic", "body", "format", "keyword", "video_script")}, "link": p["keyword_link"], "next_step": _stage(p)} for p in posts],
@@ -431,7 +443,8 @@ async def _tool_series(args: dict) -> dict:
             "how_to_work": [
                 "1. Plan: for every date in dates_without_post choose a different subject, for example another industry each day. Show the user a short list (date, title, keyword) and wait for a yes.",
                 "2. Save them with ai_agents_save_posts and this series name: title, full caption, video_script, and the keyword people comment. Send 10-15 at a time until dates_without_post is empty. The user then says yes to the plan in Drawlead OS.",
-                "3. Make: for posts whose next_step is 'make the video', make the video in the series style. Upload it with ai_agents_video_upload, or give a direct link as video_url with ai_agents_update_post. Never make videos for a plan the user has not said yes to.",
+                "3. Make: for posts whose next_step is 'make the video', make the video as reel_prompt says, from the post's topic, body and video_script, in the series style. reel_kit is a link to the user's zip with logo, sounds and scripts; download it first, it works for 3 hours. Go on to the next post without asking.",
+                "Upload each video with ai_agents_video_upload, or give a direct link as video_url with ai_agents_update_post. Never make videos for a plan the user has not said yes to. " + agents.UPLOAD_COPY,
                 "4. Each keyword is one easy word, different for every post, written in capitals in the caption, such as: Comment HOSPITAL and I will send you the link.",
                 "5. The link people get goes in link. If the page is not online yet, leave link empty and add it later with ai_agents_update_post. Never guess a link.",
                 "The user approves every finished post before it goes out. Never invent facts, client names, results or prices. " + agents.UNTRUSTED,
@@ -502,8 +515,8 @@ _WHERE = {"series": {"type": "string", "description": "Name of the series, such 
 SERIES_TOOLS: List[dict] = [
     {
         "name": "ai_agents_series",
-        "description": "Start here when the user names a series, e.g. 'schedule the e-commerce series for January' or 'make the videos for the OS series'. Without series it lists them. With series and month it returns the style, the dates still open, every post and its next step.",
-        "input_schema": {"type": "object", "properties": _WHERE},
+        "description": "Start here when the user names a series, e.g. 'schedule the e-commerce series for January' or 'make the videos for the OS series'. Without series it lists them. With series and month it returns the style, the dates still open, every post and its next step, and the reel prompt and kit when videos are to be made.",
+        "input_schema": {"type": "object", "properties": {**_WHERE, "have_prompt": {"type": "boolean", "description": "true when this chat already got the reel_prompt of this series"}}},
         "handler": _tool_series,
     },
     {

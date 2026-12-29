@@ -640,7 +640,7 @@ async def clean_up():
     async for p in db.ai_posts.find({"video.status": "ready", "status": "published", "published_at": {"$lt": now - KEEP_AFTER_POST}}).limit(50):
         await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"video": {"status": "removed", "name": p["video"]["name"]}}})
     async for m in db.ai_media.find({"created_at": {"$lt": now - KEEP_UNUSED}}):
-        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}) and not await db.instagram_accounts.find_one({"reel_kit": m["media_id"]}):
+        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}) and not await db.ai_series.find_one({"reel_kit": m["media_id"]}):
             await db.ai_media_chunks.delete_many({"media_id": m["media_id"]})
             await db.ai_media.delete_one({"media_id": m["media_id"]})
 
