@@ -24,7 +24,7 @@ import socket
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 from urllib.parse import urlencode, urljoin, urlparse
 
 import requests
@@ -61,6 +61,7 @@ NEVER = timedelta(days=3650)  # stored for a sign-in without an end date
 STATE_TTL = timedelta(minutes=15)
 
 VIDEO_MAX = 300 * 1024 * 1024  # Instagram's own limit for a Reel
+KIT_MAX = 50 * 1024 * 1024
 CHUNK = 4 * 1024 * 1024
 LINK_TTL = timedelta(hours=3)
 PREPARE_MAX = 7 * 60  # seconds; must stay below agents.STUCK_AFTER
@@ -302,23 +303,24 @@ async def disconnect(request: Request, account: str = ""):
 class UploadIn(BaseModel):
     name: str
     size: int
+    kind: Literal["video", "kit"] = "video"  # kit: the zip Claude needs to make reels
 
 
 def _is_video(first: bytes) -> bool:
     return first[4:8] == b"ftyp"  # MP4 and MOV
 
 
-async def _new_media(name: Any, size: int, by: str) -> str:
+async def _new_media(name: Any, size: int, by: str, **extra) -> str:
     media_id = f"aimedia_{secrets.token_hex(12)}"
     await agents.db.ai_media.insert_one({
         "media_id": media_id, "name": agents._text(name, 150) or "video.mp4", "size": size, "status": "uploading",
-        "created_by": by, "created_at": agents._now()})
+        "created_by": by, "created_at": agents._now(), **extra})
     return media_id
 
 
 async def ready_video(media_id: Any) -> dict:
     """The video part of a post, for a finished upload."""
-    m = await agents.db.ai_media.find_one({"media_id": str(media_id), "status": "ready"})
+    m = await agents.db.ai_media.find_one({"media_id": str(media_id), "status": "ready", "kind": {"$ne": "kit"}})
     if not m:
         raise HTTPException(status_code=400, detail="The video is not uploaded yet")
     return {"status": "ready", "media_id": m["media_id"], "name": m["name"], "size": m["size"]}
@@ -334,15 +336,20 @@ def linked_video(url: Any) -> dict:
 @ai_instagram_router.post("/ai-agents/media")
 async def start_upload(payload: UploadIn, request: Request):
     user = await agents._require(request)
-    if not 1 <= payload.size <= VIDEO_MAX:
-        raise HTTPException(status_code=400, detail="The video can have at most 300 MB")
-    return {"media_id": await _new_media(payload.name, payload.size, user.get("name", "")), "chunk": CHUNK}
+    kit = payload.kind == "kit"
+    if not 1 <= payload.size <= (KIT_MAX if kit else VIDEO_MAX):
+        raise HTTPException(status_code=400, detail="The kit can have at most 50 MB" if kit else "The video can have at most 300 MB")
+    return {"media_id": await _new_media(payload.name, payload.size, user.get("name", ""), kind=payload.kind), "chunk": CHUNK}
 
 
 @ai_instagram_router.put("/ai-agents/media/{media_id}/{n}")
 async def upload_piece(media_id: str, n: int, request: Request):
     await agents._require(request)
-    m = await agents.db.ai_media.find_one({"media_id": media_id, "status": "uploading"})
+    return await _store_piece({"media_id": media_id}, n, request)
+
+
+async def _store_piece(which: dict, n: int, request: Request) -> dict:
+    m = await agents.db.ai_media.find_one({**which, "status": "uploading"})
     if not m or not 0 <= n * CHUNK < m["size"]:
         raise HTTPException(status_code=404, detail="Upload not found")
     data = bytearray()
@@ -352,9 +359,11 @@ async def upload_piece(media_id: str, n: int, request: Request):
             break
     if len(data) != min(CHUNK, m["size"] - n * CHUNK):
         raise HTTPException(status_code=400, detail="This part of the video is incomplete")
-    if n == 0 and not _is_video(bytes(data[:12])):
+    if n == 0 and m.get("kind") == "kit" and data[:4] != b"PK\x03\x04":
+        raise HTTPException(status_code=400, detail="The kit must be a zip file")
+    if n == 0 and m.get("kind") != "kit" and not _is_video(bytes(data[:12])):
         raise HTTPException(status_code=400, detail="Only MP4 and MOV videos work")
-    await agents.db.ai_media_chunks.update_one({"media_id": media_id, "n": n}, {"$set": {"data": Binary(bytes(data))}}, upsert=True)
+    await agents.db.ai_media_chunks.update_one({"media_id": m["media_id"], "n": n}, {"$set": {"data": Binary(bytes(data))}}, upsert=True)
     return {"ok": True}
 
 
@@ -363,13 +372,89 @@ async def _finish(media_id: str) -> dict:
     if not m or await agents.db.ai_media_chunks.count_documents({"media_id": media_id}) != -(-m["size"] // CHUNK):
         raise HTTPException(status_code=400, detail="The upload is not complete")
     await agents.db.ai_media.update_one({"media_id": media_id}, {"$set": {"status": "ready"}})
-    return await ready_video(media_id)
+    return {"status": "ready", "media_id": media_id, "name": m["name"], "size": m["size"]}
 
 
 @ai_instagram_router.post("/ai-agents/media/{media_id}/finish")
 async def finish_upload(media_id: str, request: Request):
     await agents._require(request)
     return await _finish(media_id)
+
+
+# ---- a reel Claude made on its own computer. No login: the random token is the key.
+# It belongs to one approved reel and stops working when the reel is done, taken by
+# another chat, changed or no longer approved.
+
+UPLOAD_CODE = """import sys, os, json, time, urllib.request as r
+B, f = "%s", sys.argv[1]
+def call(method, path, data=b""):
+    for again in (1, 1, 0):
+        try:
+            q = r.Request(B + path, data=data, method=method, headers={"Content-Type": "application/octet-stream", "User-Agent": "drawlead-reel"})
+            return json.load(r.urlopen(q, timeout=120))
+        except r.HTTPError as e:
+            if e.code < 500 or not again: sys.exit("Refused: " + e.read().decode()[:300])
+        except OSError as e:
+            if not again: sys.exit("Not reached: %%s" %% e)
+        time.sleep(3)
+s = call("POST", "/start?size=%%d" %% os.path.getsize(f))
+with open(f, "rb") as h:
+    for n, part in enumerate(iter(lambda: h.read(s["chunk"]), b"")): call("PUT", "/%%s/%%d" %% (s["media_id"], n), part)
+print(call("POST", "/%%s/finish" %% s["media_id"])["message"])
+"""
+
+
+def upload_code(token: str) -> str:
+    return UPLOAD_CODE % f"{SITE}/api/ai-agents/reel-upload/{token}"
+
+
+async def _reel_for(token: str) -> dict:
+    post = await agents.db.ai_posts.find_one({"upload_token": token, "status": "making"}) if len(token) > 30 else None
+    if not post:
+        raise HTTPException(status_code=404, detail="This upload address no longer works. Call ai_agents_next_reel again.")
+    return post
+
+
+@ai_instagram_router.post("/ai-agents/reel-upload/{token}/start")
+async def reel_start(token: str, size: int):
+    post = await _reel_for(token)
+    if not 1 <= size <= VIDEO_MAX:
+        raise HTTPException(status_code=400, detail="The video can have at most 300 MB")
+    return {"media_id": await _new_media(f"reel-{post.get('reel_no') or 0}.mp4", size, "Claude", token=token), "chunk": CHUNK}
+
+
+@ai_instagram_router.put("/ai-agents/reel-upload/{token}/{media_id}/{n}")
+async def reel_piece(token: str, media_id: str, n: int, request: Request):
+    await _reel_for(token)
+    return await _store_piece({"media_id": media_id, "token": token}, n, request)
+
+
+@ai_instagram_router.post("/ai-agents/reel-upload/{token}/{media_id}/finish")
+async def reel_finish(token: str, media_id: str):
+    post = await _reel_for(token)
+    if not await agents.db.ai_media.find_one({"media_id": media_id, "token": token}):
+        raise HTTPException(status_code=404, detail="Upload not found")
+    video, fields = await _finish(media_id), agents.reel_ready(post)
+    done = await agents.db.ai_posts.update_one({"post_id": post["post_id"], "upload_token": token, "status": "making"},
+                                               {"$set": {"video": video, **fields, "updated_at": agents._now()}})
+    if not done.modified_count:
+        raise HTTPException(status_code=409, detail="The reel changed meanwhile. Call ai_agents_next_reel again.")
+    if fields["status"] == "draft":
+        await _late(post)
+        return {"message": agents.LATE}
+    return {"message": f"Reel {post.get('reel_no')} is saved and on the schedule."}
+
+
+async def _late(post: dict):
+    await agents._alert(post.get("owner_id"), "A reel was not ready in time", f"Reel {post.get('reel_no')}, {post.get('topic')}: {agents.LATE}")
+
+
+async def kit_link(media_id: str) -> str:
+    if not media_id or not await agents.db.ai_media.find_one({"media_id": media_id, "status": "ready"}):
+        return ""
+    token = secrets.token_urlsafe(32)
+    await agents.db.ai_public_links.insert_one({"token": token, "post_id": "", "kind": "kit", "index": 0, "media_id": media_id, "expires_at": agents._now() + LINK_TTL})
+    return f"{SITE}/api/ai-agents/public/{token}"
 
 
 @ai_instagram_router.post("/ai-agents/posts/{post_id}/video-link")
@@ -409,7 +494,7 @@ async def public_file(token: str, request: Request):
     headers = {"Accept-Ranges": "bytes", "Content-Length": str(last - first + 1), "X-Content-Type-Options": "nosniff"}
     if code == 206:
         headers["Content-Range"] = f"bytes {first}-{last}/{size}"
-    kind = "video/quicktime" if m["name"].lower().endswith(".mov") else "video/mp4"
+    kind = "application/zip" if m.get("kind") == "kit" else "video/quicktime" if m["name"].lower().endswith(".mov") else "video/mp4"
     if request.method == "HEAD":
         return Response(status_code=code, headers=headers, media_type=kind)
 
@@ -493,9 +578,21 @@ async def fetch_videos():
             reason = e.detail if isinstance(e, HTTPException) else "The video could not be fetched from the link"
             logger.warning(f"Video for {post['post_id']} not fetched: {type(e).__name__}")
             video = {"status": "failed", "error": reason}
-        # Only if the post still wants this link.
-        await db.ai_posts.update_one({"post_id": post["post_id"], "video.source_url": url, "video.status": "fetching"},
-                                     {"$set": {"video": video, "updated_at": agents._now()}})
+        await _video_arrived(post["post_id"], url, video)
+
+
+async def _video_arrived(post_id: str, url: str, video: dict):
+    """Only if the post still wants this link. An approved plan goes on the schedule."""
+    db, wanted = agents.db, {"post_id": post_id, "video.source_url": url, "video.status": "fetching"}
+    plan = await db.ai_posts.find_one({**wanted, "status": "making"})
+    if plan:
+        fields = agents.reel_ready(plan) if video["status"] == "ready" else {"making_at": None}  # failed: free to be made again
+        done = await db.ai_posts.update_one({**wanted, "status": "making", "planned_at": plan["planned_at"]}, {"$set": {"video": video, **fields, "updated_at": agents._now()}})
+        if done.modified_count:
+            if fields.get("status") == "draft":
+                await _late(plan)
+            return
+    await db.ai_posts.update_one({**wanted, "status": {"$ne": "making"}}, {"$set": {"video": video, "updated_at": agents._now()}})
 
 
 # ============================ background work ============================
@@ -539,7 +636,7 @@ async def clean_up():
     async for p in db.ai_posts.find({"video.status": "ready", "status": "published", "published_at": {"$lt": now - KEEP_AFTER_POST}}).limit(50):
         await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"video": {"status": "removed", "name": p["video"]["name"]}}})
     async for m in db.ai_media.find({"created_at": {"$lt": now - KEEP_UNUSED}}):
-        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}):
+        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}) and not await db.instagram_accounts.find_one({"reel_kit": m["media_id"]}):
             await db.ai_media_chunks.delete_many({"media_id": m["media_id"]})
             await db.ai_media.delete_one({"media_id": m["media_id"]})
 
@@ -568,4 +665,4 @@ async def instagram_loop():
         await migrate()
     except Exception as e:  # accounts without settings of their own stay in test mode
         logger.error(f"Instagram accounts not migrated: {type(e).__name__}")
-    await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, check_tokens, fill_links, clean_up))
+    await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, check_tokens, fill_links, clean_up, agents.drop_late_reels))

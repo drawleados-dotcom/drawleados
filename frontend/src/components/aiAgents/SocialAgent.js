@@ -8,7 +8,7 @@ import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
 import Analytics from './Analytics';
 import AutoReply from './AutoReply';
-import ContentCalendar from './ContentCalendar';
+import ContentCalendar, { uploadVideo } from './ContentCalendar';
 import InstagramComments from './InstagramComments';
 import ListEditor from './ListEditor';
 import PostComments from './PostComments';
@@ -38,6 +38,7 @@ const Account = ({ channel, account, onChanged }) => {
   const known = !insta || !!account.ig_id; // each Instagram account has its own settings
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [kitProgress, setKitProgress] = useState(null);
   useEffect(() => {
     if (insta) setForm({ ...account, test_mode: account.calendar?.test_mode });
     else api.get('/ai-agents/settings').then((r) => setForm(r.data)).catch((e) => toast.error(errorText(e, 'Could not load the settings')));
@@ -60,6 +61,18 @@ const Account = ({ channel, account, onChanged }) => {
   const setLive = (v) => {
     if (v && !window.confirm(`Turn on live posting? Posts you approve will really go out on ${insta ? `@${account.name}` : `your ${name} profile`}.`)) return;
     save({ live_posting: v }, v ? 'Live posting is on' : 'Test mode is on');
+  };
+  const pickKit = async (file) => {
+    if (!file) return;
+    setKitProgress(0);
+    try {
+      const { media_id: id } = await uploadVideo(file, setKitProgress, 'kit');
+      await save({ reel_kit: id }, 'Reel kit saved');
+    } catch (e) {
+      toast.error(errorText(e, 'The upload stopped. Please try again.'));
+    } finally {
+      setKitProgress(null);
+    }
   };
   const disconnect = async () => {
     if (!window.confirm(`Disconnect ${insta ? `@${account.name}` : name}? Scheduled posts cannot go out until you connect again.`)) return;
@@ -116,7 +129,16 @@ const Account = ({ channel, account, onChanged }) => {
         <label className={`block text-sm font-medium ${s.text}`}>What to post about
           <Textarea rows={3} className={`mt-1 font-normal ${s.input}`} value={form.content_plan} onChange={(e) => setForm({ ...form, content_plan: e.target.value })} />
         </label>
-        <Button className={PRIMARY} disabled={busy} onClick={() => save({ post_times: form.post_times, content_plan: form.content_plan, ...(insta && { about: form.about }) }, 'Saved')}>Save</Button>
+        {insta && <label className={`block text-sm font-medium ${s.text}`}>Reel prompt
+          <Textarea rows={8} maxLength={30000} className={`mt-1 font-normal ${s.input}`} placeholder="Paste the prompt you use in Claude to make a reel" value={form.reel_prompt} onChange={(e) => setForm({ ...form, reel_prompt: e.target.value })} />
+          <span className={`block mt-1 text-xs font-normal ${s.muted}`}>Claude makes every approved reel of this account with this prompt.</span>
+        </label>}
+        {insta && <div>
+          <p className={`text-sm font-medium ${s.text}`}>Reel kit</p>
+          <p className={`text-sm ${s.muted}`}>{kitProgress !== null ? `Uploading ${kitProgress}%` : form.reel_kit ? 'Saved. Choose a file to replace it.' : 'The zip with your logo, sounds and scripts, at most 50 MB. Claude downloads it for every reel.'}</p>
+          {kitProgress === null && <input type="file" accept=".zip,application/zip" aria-label="Reel kit file" className={`mt-2 text-sm max-w-full ${s.text}`} onChange={(e) => pickKit(e.target.files[0])} />}
+        </div>}
+        <Button className={PRIMARY} disabled={busy} onClick={() => save({ post_times: form.post_times, content_plan: form.content_plan, ...(insta && { about: form.about, reel_prompt: form.reel_prompt }) }, 'Saved')}>Save</Button>
       </div>}
     </div>
   );

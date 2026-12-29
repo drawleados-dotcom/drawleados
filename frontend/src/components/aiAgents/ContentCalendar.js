@@ -22,6 +22,7 @@ const CHANNEL = {
 const VIDEO_MAX = 300 * 1024 * 1024;
 const STATUS = {
   draft: { label: 'Needs approval', color: '#b45309' },
+  making: { label: 'Making the reel', color: '#7c3aed' },
   scheduled: { label: 'Approved', color: '#2563eb' },
   publishing: { label: 'Posting now', color: '#2563eb' },
   published: { label: 'Posted', color: '#15803d' },
@@ -32,13 +33,14 @@ const STATUS = {
 const FILTERS = [
   { key: 'all', label: 'All', test: () => true },
   { key: 'draft', label: 'Needs approval', test: (p) => p.status === 'draft' },
+  { key: 'making', label: 'Making', test: (p) => p.status === 'making' },
   { key: 'scheduled', label: 'Approved', test: (p) => ['scheduled', 'publishing'].includes(p.status) },
   { key: 'published', label: 'Posted', test: (p) => p.status === 'published' },
   { key: 'problem', label: 'Problems', test: (p) => ['failed', 'check', 'tested'].includes(p.status) },
 ];
 const FORMAT = { text: 'Text', image: 'Image', carousel: 'Carousel', reel: 'Reel' };
 const THEMES = { dark: 'Dark', light: 'Light', green: 'Green' };
-const EDITABLE = ['draft', 'scheduled', 'failed', 'tested'];
+const EDITABLE = ['draft', 'making', 'scheduled', 'failed', 'tested'];
 
 const istNow = () => new Date(Date.now() + 5.5 * 3600000).toISOString(); // "2027-01-05T09:30..." in India
 const toInstant = (date, time) => `${date}T${time}:00+05:30`;
@@ -52,13 +54,22 @@ const addMonths = (month, n) => {
 };
 const byTime = (a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
 
-const reelNote = (channel) => (channel === 'instagram' ? ' For each reel write the caption and a video script. If you can make the video, save its direct link as video_url; otherwise I will upload the video.' : '');
+const reelNote = (channel) => (channel === 'instagram' ? ' For each reel save only the plan: title, caption and video script. Do not make any video yet; I approve the plan first.' : '');
 const where = (channel, account) => `channel ${channel}${account ? ` and account ${account}` : ''}`;
 const whose = (channel, account) => `${CHANNEL[channel].name}${account ? ` (${account})` : ''}`;
 const fillPrompt = (channel, account, month, dates) => `Use the Drawlead tools to complete my ${whose(channel, account)} content calendar for ${monthText(month)}.
 Call ai_agents_calendar for ${month} with ${where(channel, account)} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} Then check that no day is left empty.`;
 const claudePrompt = (channel, account, month) => `Use the Drawlead tools to write my ${whose(channel, account)} content calendar for ${monthText(month)}.
 Call ai_agents_calendar for ${month} with ${where(channel, account)} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} I will approve them in Drawlead OS.`;
+
+const reelPrompt = (account) => `Use the Drawlead tools to make my approved Instagram reels${account ? ` for account ${account}` : ''}.
+Call ai_agents_next_reel${account ? ` with account ${account}` : ''}. Make that reel with the reel_prompt it returns and save it with ai_agents_save_reel. Then call ai_agents_next_reel again and go on, without asking me in between, until no reel is left. At the end tell me which reel numbers are done.`;
+const openClaude = (text) => {
+  navigator.clipboard?.writeText(text).catch(() => {});
+  window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
+};
+const isPlan = (p) => p.format === 'reel' && p.video?.status !== 'ready'; // approved before its video exists
 
 // The server draws the slide; it needs our login, so it can't be a plain <img src>.
 const SlideImage = ({ post, index = 0, width, className = '' }) => {
@@ -108,8 +119,8 @@ const toForm = (post, month, channel) => {
 };
 
 // A file can be larger than one request may be, so it goes up in pieces.
-const uploadVideo = async (file, onProgress) => {
-  const { data: m } = await api.post('/ai-agents/media', { name: file.name, size: file.size });
+export const uploadVideo = async (file, onProgress, kind = 'video') => {
+  const { data: m } = await api.post('/ai-agents/media', { name: file.name, size: file.size, kind });
   const count = Math.ceil(file.size / m.chunk);
   for (let n = 0; n < count; n += 1) {
     const send = () => api.put(`/ai-agents/media/${m.media_id}/${n}`, file.slice(n * m.chunk, (n + 1) * m.chunk), { headers: { 'Content-Type': 'application/octet-stream' } });
@@ -264,6 +275,18 @@ const VideoPlayer = ({ post }) => {
   );
 };
 
+const ChangeReel = ({ busy, onSend }) => {
+  const s = useStyles();
+  const [text, setText] = useState('');
+  return (
+    <details className="mt-4"><summary className="cursor-pointer font-medium">Ask for a change</summary>
+      <Textarea aria-label="What should change in this reel" rows={3} maxLength={2000} className={`mt-2 ${s.input}`} placeholder="Example: slower voice, and show the price earlier" value={text} onChange={(e) => setText(e.target.value)} />
+      <p className={`text-xs mt-1 ${s.muted}`}>The reel comes off the schedule. When Claude has made the new video, it goes back on by itself.</p>
+      <Button size="sm" variant="outline" className={`mt-2 ${s.outline}`} disabled={busy || !text.trim()} onClick={() => onSend(text)}>Save the change</Button>
+    </details>
+  );
+};
+
 const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload }) => {
   const s = useStyles();
   const [, setParams] = useSearchParams();
@@ -289,7 +312,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
   };
   const canApprove = ['draft', 'failed', 'tested'].includes(post.status);
   const { name } = CHANNEL[post.channel];
-  const noVideo = post.format === 'reel' && post.video?.status !== 'ready';
+  const noVideo = isPlan(post);
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className={`${s.card} ${s.text} max-w-4xl max-h-[92vh] overflow-y-auto`} aria-describedby={undefined} data-testid="post-viewer">
@@ -299,8 +322,9 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <Tag color={st.color}>{st.label}</Tag>
           <span className={s.muted}>{post.date ? `${dayText(post.date, { weekday: 'long', day: 'numeric', month: 'long' })}, ${post.time}` : 'No date yet'}</span>
-          <span className={s.muted}>{FORMAT[post.format]}</span>
+          <span className={s.muted}>{FORMAT[post.format]}{post.reel_no ? ` ${post.reel_no}` : ''}</span>
         </div>
+        {post.change_request && <p className="text-sm break-words"><span className="font-medium">Change asked:</span> {post.change_request}</p>}
         {post.error && <p className="text-sm text-red-500 break-words">{post.error}</p>}
         <div className={count || post.format === 'reel' ? 'grid md:grid-cols-[320px_1fr] gap-5' : ''}>
           {post.format === 'reel' && <VideoPlayer post={post} />}
@@ -322,15 +346,18 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
               <details className="mt-4" open={noVideo}><summary className="cursor-pointer font-medium">Video script</summary>
                 <p className={`mt-1 whitespace-pre-wrap break-words ${s.muted}`}>{post.video_script}</p></details>
             )}
+            {post.format === 'reel' && EDITABLE.includes(post.status) && isFuture(post) && (!noVideo || post.status === 'making') && (
+              <ChangeReel key={`${post.post_id}${post.status}`} busy={busy} onSend={(text) => act(() => api.post(`${base}/change`, { text }), 'Saved. Claude can make the new video now.')} />
+            )}
           </div>
         </div>
         {post.status === 'published' && post.channel === 'linkedin' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
         <div className={`flex flex-wrap items-center gap-2 border-t pt-4 ${s.border}`}>
-          {canApprove && noVideo && post.video?.status !== 'fetching' && <Button size="sm" className={PRIMARY} onClick={() => onEdit(post)}>Add the video</Button>}
-          {canApprove && !noVideo && (isFuture(post)
-            ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />Approve</Button>
+          {canApprove && (isFuture(post)
+            ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />{noVideo ? 'Approve plan' : 'Approve'}</Button>
             : <Button size="sm" className={PRIMARY} onClick={() => onEdit(post)}>{post.date ? 'Choose a new date' : 'Choose a date'}</Button>)}
-          {post.status === 'scheduled' && <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/unschedule`), 'Approval removed')}>Remove approval</Button>}
+          {canApprove && noVideo && post.video?.status !== 'fetching' && <Button size="sm" variant="outline" className={s.outline} onClick={() => onEdit(post)}>Upload my own video</Button>}
+          {['scheduled', 'making'].includes(post.status) && <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/unschedule`), 'Approval removed')}>Remove approval</Button>}
           {EDITABLE.includes(post.status) && (
             <>
               <Button size="sm" variant="outline" className={s.outline} onClick={() => onEdit(post)}><Pencil className="h-4 w-4 mr-1.5" />Edit</Button>
@@ -366,7 +393,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
 
 // ============== LIST AND MONTH ==============
 
-const canApproveNow = (p) => p.status === 'draft' && isFuture(p) && (p.format !== 'reel' || p.video?.status === 'ready');
+const canApproveNow = (p) => p.status === 'draft' && isFuture(p);
 
 const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
   const s = useStyles();
@@ -380,8 +407,9 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
           <span className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${s.muted}`}>
             {post.time && <span className="tabular-nums">{post.time}</span>}
             <Tag color={st.color}>{st.label}</Tag>
-            <span>{FORMAT[post.format]}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
-            {post.format === 'reel' && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : 'Needs a video'}</span>}
+            <span>{FORMAT[post.format]}{post.reel_no ? ` ${post.reel_no}` : ''}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
+            {post.format === 'reel' && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : post.video?.status === 'failed' ? 'The video did not arrive' : 'Plan only, no video yet'}</span>}
+            {post.change_request && <span>Change asked</span>}
             {post.auto_reply && <span>Auto reply on</span>}
             {post.comments_waiting > 0 && <span className="text-[#6366f1] font-medium">{post.comments_waiting} to reply</span>}
           </span>
@@ -395,7 +423,7 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
       )}
       {canApproveNow(post) && (
         <Button size="sm" variant="outline" className={`shrink-0 ${s.outline}`} disabled={busy} onClick={onApprove}>
-          <Check className="h-4 w-4 sm:mr-1.5" /><span className="sr-only sm:not-sr-only">Approve</span></Button>
+          <Check className="h-4 w-4 sm:mr-1.5" /><span className="sr-only sm:not-sr-only">{isPlan(post) ? 'Approve plan' : 'Approve'}</span></Button>
       )}
     </div>
   );
@@ -486,6 +514,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   const inOrder = [...shownUndated, ...shown];
   const all = [...undated, ...dated];
   const waiting = dated.filter(canApproveNow);
+  const toMake = dated.filter((p) => p.status === 'making' && p.video?.status !== 'fetching' && isFuture(p)).length;
   const selected = all.filter((p) => picked.includes(p.post_id) && EDITABLE.includes(p.status));
   const selectable = inOrder.filter((p) => EDITABLE.includes(p.status));
   const lateForLogin = channel === 'linkedin' && data.linkedin.connected // Instagram renews by itself
@@ -497,7 +526,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
     setBusy(true);
     try {
       const { data: r } = await api.post('/ai-agents/posts/approve', { items: list.map((p) => ({ post_id: p.post_id, rev: p.rev })) });
-      if (r.approved) toast.success(r.approved === 1 ? 'Approved' : `${r.approved} posts approved`);
+      if (r.approved) toast.success(`${r.approved === 1 ? 'Approved' : `${r.approved} posts approved`}${r.making ? `. ${r.making === 1 ? 'The reel' : `${r.making} reels`} can be made now.` : ''}`);
       if (r.skipped.length) toast.error(r.skipped.length === 1 ? r.skipped[0].reason : `${r.skipped.length} posts were not approved: ${r.skipped[0].reason}`);
       setPicked([]);
     } catch (e) {
@@ -510,8 +539,12 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   const approveMany = (list) => {
     const { name } = CHANNEL[channel];
     const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on ${igId ? `@${accountName}` : `your ${name} profile`} at its date and time.`;
-    if (window.confirm(`Approve ${list.length} ${list.length === 1 ? 'post' : 'posts'}? ${what}`)) approve(list);
+    const plans = list.filter(isPlan).length;
+    const note = plans ? ` ${plans} ${plans === 1 ? 'is a reel plan' : 'are reel plans'}: Claude makes the video and it goes on the schedule without asking you again.` : '';
+    if (window.confirm(`Approve ${list.length} ${list.length === 1 ? 'post' : 'posts'}? ${what}${note}`)) return approve(list);
+    return undefined;
   };
+  const approveOne = (list) => (isPlan(list[0]) ? approveMany(list) : approve(list)); // a plan's reel goes out without another question
   const deletePicked = async () => {
     if (!window.confirm(`Delete ${selected.length} ${selected.length === 1 ? 'post' : 'posts'}? This can't be undone.`)) return;
     setBusy(true);
@@ -528,13 +561,11 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   };
   const askClaude = () => {
     const text = dated.length ? fillPrompt(channel, igId && accountName, month, empty) : claudePrompt(channel, igId && accountName, month);
-    navigator.clipboard?.writeText(text).catch(() => {});
-    window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
-    toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
+    openClaude(text);
   };
 
   const row = (p) => (
-    <PostRow key={p.post_id} post={p} busy={busy} checked={picked.includes(p.post_id)} onOpen={() => setOpenId(p.post_id)} onApprove={() => approve([p])}
+    <PostRow key={p.post_id} post={p} busy={busy} checked={picked.includes(p.post_id)} onOpen={() => setOpenId(p.post_id)} onApprove={() => approveOne([p])}
       onCheck={(v) => setPicked((ids) => (v ? [...ids, p.post_id] : ids.filter((x) => x !== p.post_id)))} />
   );
   const isPast = month < istNow().slice(0, 7);
@@ -557,6 +588,13 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
           )}
         </div>
       </div>
+
+      {toMake > 0 && (
+        <div className={`flex flex-wrap items-center justify-between gap-3 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`} data-testid="reels-to-make">
+          <span>{toMake} approved {toMake === 1 ? 'reel is' : 'reels are'} waiting for a video. Finished reels go on the schedule by themselves.</span>
+          <Button size="sm" className={PRIMARY} onClick={() => openClaude(reelPrompt(igId && accountName))}><Sparkles className="h-4 w-4 mr-1.5" />Make {toMake === 1 ? 'it' : 'them'} with Claude</Button>
+        </div>
+      )}
 
       {lateForLogin > 0 && (
         <div className={`flex items-start gap-2 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>
@@ -632,7 +670,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
       )}
 
       {open && !editing && (
-        <PostViewer post={open} onClose={() => setOpenId(null)} onMove={setOpenId} onEdit={setEditing} onApprove={approve} reload={reload}
+        <PostViewer post={open} onClose={() => setOpenId(null)} onMove={setOpenId} onEdit={setEditing} onApprove={approveOne} reload={reload}
           position={{ n: at + 1 || 1, total: Math.max(inOrder.length, 1), prev: inOrder[at - 1]?.post_id, next: at >= 0 ? inOrder[at + 1]?.post_id : undefined }} />
       )}
       {editing && (

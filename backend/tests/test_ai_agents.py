@@ -998,13 +998,177 @@ def test_instagram_has_its_own_test_mode(env):
 def test_reel_needs_its_video(env):
     p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_script": "Hook"}).json()
     approve = lambda q: env.api.post(f"/ai-agents/posts/{q['post_id']}/schedule", json={"scheduled_at": utc(hours=1).isoformat(), "rev": q["rev"]})
-    assert approve(p).status_code == 400
     q = env.api.put(f"/ai-agents/posts/{p['post_id']}", json={"body": "x", "video_id": upload_video(env)}).json()
     assert q["video"]["status"] == "ready" and q["video_script"] == "Hook" and q["rev"] != p["rev"]
     assert approve(p).status_code == 409 and approve(q).status_code == 200
     for bad in ({"format": "text"}, {"format": "reel", "body": "x" * 2201}, {"format": "reel", "body": "#a " * 31}, {"format": "reel", "video_id": "nope"}):
         assert env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "x", **bad}).status_code == 400
     assert env.api.post("/ai-agents/posts", json={"body": "x", "format": "reel"}).status_code == 400
+
+
+def reel_plan(env, day=1, **extra):
+    """A plan Claude saved, as the owner sees it."""
+    r = tool("ai_agents_save_posts", channel="instagram", posts=[cal_post(day, time="18:00", format="reel", video_script="Hook", **extra)])
+    return next(p for p in insta_posts(env, month=next_month()) if p["post_id"] == r["saved"][0]["post_id"])
+
+
+def approve_plan(env, *plans):
+    return env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]} for p in plans]}).json()
+
+
+def reel_now(env, p):
+    return next(x for x in insta_posts(env) if x["post_id"] == p["post_id"])
+
+
+def video_comes(env, error=None):
+    def download(url, out):
+        if error:
+            raise error
+        out.write(MP4)
+        return len(MP4)
+    env.monkeypatch.setattr(ai_instagram, "_download", download)
+    run(ai_instagram.fetch_videos())
+
+
+def test_approved_plan_is_made_and_scheduled_by_itself(env):
+    insta_live(env)
+    insta_set(env, "77", reel_prompt="My recipe")
+    one, two = reel_plan(env, 1), reel_plan(env, 2)
+    assert (one["reel_no"], two["reel_no"]) == (1, 2)
+    assert tool("ai_agents_next_reel")["reel"] is None  # nothing before the owner says yes
+    assert "error" in tool("ai_agents_save_reel", post_id=one["post_id"], video_url="https://cdn.example/v.mp4")
+    r = approve_plan(env, one, two)
+    assert (r["approved"], r["making"]) == (2, 2) and reel_now(env, one)["status"] == "making"
+    assert approve_plan(env, one)["approved"] == 0
+    got = tool("ai_agents_next_reel")
+    assert got["reel"]["reel_no"] == 1 and got["reel_prompt"] == "My recipe" and got["still_waiting_after_this"] == 1
+    assert tool("ai_agents_next_reel")["reel"]["reel_no"] == 2  # never the same one twice
+    assert tool("ai_agents_next_reel")["reel"] is None
+    assert tool("ai_agents_save_reel", post_id=one["post_id"], video_url="https://cdn.example/v.mp4")["saved"]
+    video_comes(env)
+    p = reel_now(env, one)
+    assert (p["status"], p["date"], p["time"]) == ("scheduled", one["date"], "18:00") and p["scheduled_at"] == p["planned_at"]
+    assert reel_now(env, two)["status"] == "making"
+
+
+def run_upload(env, code, data, tmp_path):
+    """Runs the code Claude gets, as Claude would, against the test server."""
+    import urllib.error
+    import urllib.request
+    from io import BytesIO
+    f, said = tmp_path / "v.mp4", []
+    f.write_bytes(data)
+
+    def urlopen(q, timeout=None):
+        r = env.api.request(q.get_method(), q.full_url.removeprefix("https://os.drawlead.com/api"), content=q.data)
+        if r.status_code >= 400:
+            raise urllib.error.HTTPError(q.full_url, r.status_code, "", {}, BytesIO(r.content))
+        return BytesIO(r.content)
+    env.monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    env.monkeypatch.setattr(urllib.request, "HTTPError", urllib.error.HTTPError, raising=False)
+    env.monkeypatch.setattr(sys, "argv", ["upload.py", str(f)])
+    try:
+        exec(compile(code, "upload.py", "exec"), {"print": said.append})
+    except SystemExit as e:
+        said.append(str(e))
+    return said[-1]
+
+
+def test_claude_uploads_a_reel_from_its_own_computer(env, tmp_path):
+    env.monkeypatch.setattr(ai_instagram, "CHUNK", 4000)
+    insta_live(env)
+    one, two = reel_plan(env, 1), reel_plan(env, 2)
+    approve_plan(env, one, two)
+    first, second = tool("ai_agents_next_reel"), tool("ai_agents_next_reel", have_prompt=True)
+    assert "same as before" in second["reel_prompt"]
+    assert "upload_token" not in reel_now(env, one)
+    env.who["user"] = {"role": ""}  # no login there
+    assert "Only MP4" in run_upload(env, first["upload_code"], b"<html>" * 900, tmp_path)
+    assert run_upload(env, first["upload_code"], MP4, tmp_path) == "Reel 1 is saved and on the schedule."
+    assert "no longer works" in run_upload(env, first["upload_code"], MP4, tmp_path)  # once only
+    env.who["user"] = BOSS
+    assert reel_now(env, one)["status"] == "scheduled" and reel_now(env, two)["status"] == "making"
+    path = env.api.post(f"/ai-agents/posts/{one['post_id']}/video-link").json()["path"].removeprefix("/api")
+    assert env.api.get(path).content == MP4
+    # a newer wish of the owner makes the old address useless
+    assert env.api.post(f"/ai-agents/posts/{two['post_id']}/change", json={"text": "Shorter"}).status_code == 200
+    assert "no longer works" in run_upload(env, second["upload_code"], MP4, tmp_path)
+    assert env.api.post("/ai-agents/reel-upload//start?size=5").status_code == 404
+
+
+def test_reel_kit(env):
+    insta_live(env)
+    data = b"PK\x03\x04" + b"k" * 50
+    up = lambda d: (m := env.api.post("/ai-agents/media", json={"name": "kit.zip", "size": len(d), "kind": "kit"}).json()["media_id"], env.api.put(f"/ai-agents/media/{m}/0", content=d).status_code)
+    assert up(MP4[:50])[1] == 400
+    kit, _ = up(data)
+    assert env.api.put("/ai-agents/instagram/accounts/77", json={"reel_kit": kit}).status_code == 400  # not finished
+    env.api.post(f"/ai-agents/media/{kit}/finish")
+    insta_set(env, "77", reel_kit=kit)
+    assert env.api.post("/ai-agents/posts", json={"channel": "instagram", "format": "reel", "body": "x", "video_id": kit}).status_code == 400
+    run(env.db.ai_media.update_many({}, {"$set": {"created_at": utc(days=-9)}}))
+    run(ai_instagram.clean_up())
+    approve_plan(env, reel_plan(env))
+    r = env.api.get(tool("ai_agents_next_reel")["reel_kit"].removeprefix("https://os.drawlead.com/api"))
+    assert r.content == data and r.headers["content-type"] == "application/zip"
+
+
+def test_failed_video_can_be_made_again(env):
+    insta_live(env)
+    p = reel_plan(env)
+    approve_plan(env, p)
+    tool("ai_agents_next_reel")
+    tool("ai_agents_save_reel", post_id=p["post_id"], video_url="https://cdn.example/v.mp4")
+    assert tool("ai_agents_next_reel")["reel"] is None  # on its way
+    video_comes(env, HTTPException(400, "The link is a page"))
+    assert reel_now(env, p)["status"] == "making"
+    assert tool("ai_agents_next_reel")["reel"]["last_problem"] == "The link is a page"
+
+
+def test_change_a_reel_by_its_number(env):
+    insta_live(env)
+    p = reel_plan(env)
+    assert "error" in tool("ai_agents_change_reel", reel_no=1, change="x")  # Claude can't get a plan approved this way
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/change", json={"text": "x"}).status_code == 400
+    approve_plan(env, p)
+    tool("ai_agents_next_reel")
+    tool("ai_agents_save_reel", post_id=p["post_id"], video_url="https://cdn.example/v.mp4")
+    video_comes(env)
+    assert "error" in tool("ai_agents_change_reel", reel_no=9, change="x")
+    assert tool("ai_agents_change_reel", reel_no=1, change="Slower voice")["saved"]
+    now = reel_now(env, p)
+    assert (now["status"], now["scheduled_at"], now["video"]["status"]) == ("making", None, "ready")  # the old video can't go out
+    assert tool("ai_agents_next_reel")["reel"]["change_request"] == "Slower voice"
+    tool("ai_agents_save_reel", post_id=p["post_id"], video_url="https://cdn.example/w.mp4")
+    video_comes(env)
+    now = reel_now(env, p)
+    assert (now["status"], now["change_request"], now["video"]["name"]) == ("scheduled", "", "w.mp4")
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/change", json={"text": "Shorter"}).json()["status"] == "making"
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/unschedule").json()["status"] == "draft"
+
+
+def test_reel_that_misses_its_time_needs_a_new_date(env):
+    insta_live(env)
+    one, two = reel_plan(env, 1), reel_plan(env, 2)
+    approve_plan(env, one, two)
+    tool("ai_agents_save_reel", post_id=one["post_id"], video_url="https://cdn.example/v.mp4")
+    run(env.db.ai_posts.update_many({}, {"$set": {"planned_at": utc(minutes=-1)}}))
+    assert tool("ai_agents_next_reel")["reel"] is None
+    video_comes(env)
+    assert reel_now(env, one)["status"] == "draft" and reel_now(env, one)["error"] == agents.LATE
+    run(agents.drop_late_reels())
+    assert reel_now(env, two)["status"] == "draft" and len(env.alerts) == 2
+
+
+def test_plan_edited_while_the_video_comes_is_not_scheduled(env):
+    insta_live(env)
+    p = reel_plan(env)
+    approve_plan(env, p)
+    tool("ai_agents_save_reel", post_id=p["post_id"], video_url="https://cdn.example/v.mp4")
+    env.api.put(f"/ai-agents/posts/{p['post_id']}", json={"body": "New caption"})
+    video_comes(env)
+    now = reel_now(env, p)
+    assert (now["status"], now["video"]["status"]) == ("draft", "ready")
 
 
 def test_video_upload_and_player(env, monkeypatch):
