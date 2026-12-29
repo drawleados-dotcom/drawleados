@@ -35,7 +35,9 @@ jobs:
         id: meta
         run: |
           h='${{ hashFiles('backend/**', 'deploy/backend.Dockerfile', '.dockerignore') }}'
-          echo "image=$BACKEND_REPO:be-${h:0:20}" >> "$GITHUB_OUTPUT"
+          # Letters only: when a tag happens to contain a short secret (the SSH port),
+          # GitHub drops this output and the deploy job gets an empty image name.
+          echo "image=$BACKEND_REPO:be-$(printf %s "${h:0:20}" | tr 0-9a-f a-p)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
         with:
@@ -124,7 +126,7 @@ jobs:
           URL: ${{ steps.url.outputs.value }}
         run: |
           src='${{ hashFiles('frontend/**', 'deploy/nginx.conf', 'deploy/frontend.static.Dockerfile') }}'
-          tag=$(printf '%s|%s' "$src" "$URL" | sha256sum | cut -c1-20)
+          tag=$(printf '%s|%s' "$src" "$URL" | sha256sum | cut -c1-20 | tr 0-9a-f a-p)  # letters only, as for the backend
           echo "image=$FRONTEND_REPO:fe-$tag" >> "$GITHUB_OUTPUT"
 
       - uses: docker/login-action@v3
