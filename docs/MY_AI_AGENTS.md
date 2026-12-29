@@ -93,7 +93,8 @@ How it works:
 - **Series** (Calendar tab): the same kind of post again and again, such as E-commerce, OS or Automation.
   Name, subject, style, usual time and days, the Claude chat that knows the style, and the message for
   people who comment. Saving locks it; unlock to edit.
-- **Add content calendar**: put a series into a month, for the whole month, some posts or chosen weekdays.
+- **Add content calendar**: put a series into a month, for the whole month, some posts, chosen weekdays or
+  dates picked in the month (*Choose dates*, also when making a new series).
   A month can have many. Each has a tab; **All** shows everything by date.
 - **Change schedule** moves every post that has not gone out, in the same order. Approved posts stay
   approved. Changing only the date or time of one post keeps its approval too.
