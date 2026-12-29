@@ -23,6 +23,7 @@ import WorkspacesTab from '../components/settings/WorkspacesTab';
 import StatusManagementTab from '../components/settings/StatusManagementTab';
 import DatabaseToolsTab from '../components/hr/DatabaseToolsTab';
 import IntegrationsTab from '../components/settings/IntegrationsTab';
+import WebsiteInsightsCard from '../components/settings/WebsiteInsightsCard';
 import McpSettingsTab from '../components/settings/McpSettingsTab';
 import MenuSettingsTab from '../components/settings/MenuSettingsTab';
 import LoginSettingTab from '../components/settings/LoginSettingTab';
@@ -351,7 +352,15 @@ const SettingsPage = () => {
 
           {/* Integrations Tab Content (super_admin only) */}
           {isSuperAdmin && (
-            <TabsContent value="integrations" className="mt-6">
+            <TabsContent value="integrations" className="mt-6 space-y-6">
+              <WebsiteInsightsCard
+                bgCard={bgCard}
+                bgSecondary={bgSecondary}
+                bgInput={bgInput}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                borderColor={borderColor}
+              />
               <IntegrationsTab
                 bgCard={bgCard}
                 bgSecondary={bgSecondary}
