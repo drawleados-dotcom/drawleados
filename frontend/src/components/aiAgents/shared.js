@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useTheme } from '../../contexts/ThemeContext';
 
@@ -20,6 +21,17 @@ export const useStyles = () => {
     input: isDark ? 'bg-[#09090b] border-[#3f3f46] text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900',
     outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a] hover:text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100 hover:text-gray-900',
   }), [isDark]);
+};
+// The Instagram account being looked at. A link can name one (?account=); the choice is remembered.
+const CHOSEN = 'instagram_account';
+export const useInstagramAccount = (data) => {
+  const [params] = useSearchParams();
+  const asked = params.get('account');
+  const accounts = data?.instagram_accounts || [];
+  const find = (id) => id && accounts.find((a) => a.ig_id === id);
+  const found = find(asked);
+  useEffect(() => { if (found) localStorage.setItem(CHOSEN, found.ig_id); }, [found]);
+  return found || find(localStorage.getItem(CHOSEN)) || accounts[0] || null;
 };
 export const PRIMARY = 'bg-[#6366f1] hover:bg-[#4f46e5] text-white';
 

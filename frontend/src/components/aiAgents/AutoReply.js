@@ -138,8 +138,8 @@ const AutoReply = ({ account }) => {
   const s = useStyles();
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState(null);
-  const load = useCallback(() => api.get('/ai-agents/instagram/flows').then((r) => setData(r.data))
-    .catch((e) => { setData((d) => d || { posts: [] }); toast.error(errorText(e, 'Could not load the automatic replies')); }), []);
+  const load = useCallback(() => api.get('/ai-agents/instagram/flows', { params: { account: account.ig_id } }).then((r) => setData(r.data))
+    .catch((e) => { setData((d) => d || { posts: [] }); toast.error(errorText(e, 'Could not load the automatic replies')); }), [account.ig_id]);
   useEffect(() => { load(); }, [load]);
   if (!data) return <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} />;
   const open = (id) => setParams({ tab: 'instagram', view: 'replies', ...(id ? { post: id } : {}) });

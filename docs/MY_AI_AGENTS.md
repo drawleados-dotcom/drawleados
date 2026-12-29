@@ -52,7 +52,7 @@ Settings) and Settings. Each agent has its own account, posting times and Live p
 
 ## Instagram Agent
 
-Posts images, carousels and Reels to your own Instagram through Meta's official API.
+Posts images, carousels and Reels to your own Instagram accounts through Meta's official API.
 
 One-time setup:
 
@@ -64,12 +64,23 @@ One-time setup:
    Redirect URL: `https://os.drawlead.com/api/oauth/instagram/callback`.
 4. GitHub secrets: `INSTAGRAM_APP_ID` and `INSTAGRAM_APP_SECRET` (App settings → Basic) and
    `INSTAGRAM_CONFIG_ID` (the number after `config_id=` in the Login URL), then deploy.
-5. Instagram Agent → Account → **Connect Instagram**. Share only your own Instagram account and allow
+5. Instagram Agent → Account → **Connect Instagram**. Share only your own Instagram accounts and allow
    everything it asks. The app checks twice a day that the sign-in still works and alerts you if not.
+
+### Several accounts
+
+- Every further account must also be a public Creator or Business account in the same portfolio, and an
+  *Instagram Tester* of the Meta app (App roles → Roles) that accepted the invite.
+- Press **Add account** and tick the new account **and** the ones already in use: one sign-in covers all
+  that are ticked. New ones start with Live posting off.
+- Each account has its own calendar, comments, automatic replies, posting times, plan, voice (*Who is
+  this account?*) and Live posting switch. The 100 messages an hour are per account.
+- *Drawlead logo on pictures* off shows @name instead of our logo and address.
 
 How it works:
 
 - Claude writes the month with `ai_agents_calendar` and `ai_agents_save_posts`, channel `instagram`.
+  With several accounts it must name the account.
 - A Reel needs its video before it can be approved. Claude can pass a direct link to an MP4 or MOV
   file (`video_url`) and the app fetches it, or you upload the file in the editor (up to 300 MB).
   A link to a page, such as a share page, does not work.
@@ -209,7 +220,8 @@ These tests need no server, database or LinkedIn account.
 Pushing to `main` deploys to production. New collections: `ai_prospects`, `ai_posts`,
 `ai_agent_settings`, `ai_comments`, `ai_agent_usage`, `ai_linkedin_days`, `ai_linkedin_posts`,
 `ai_linkedin_meta`, `ai_month_reviews`, `instagram_accounts`, `instagram_oauth_states`, `ai_media`, `ai_media_chunks`,
-`ai_public_links`, `ai_instagram_comments`, `ai_reply_flows`, `ai_auto_replies`, `ai_email_plans`, `ai_email_templates`, `ai_emails`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. There is no migration.
+`ai_public_links`, `ai_instagram_comments`, `ai_reply_flows`, `ai_auto_replies`, `ai_email_plans`, `ai_email_templates`, `ai_emails`, `linkedin_oauth_tokens`, `linkedin_oauth_states`. At the first start after
+several Instagram accounts came, the one account and its posts, comments and settings are carried over by itself.
 LinkedIn sign-ins made before this release are not carried over; connect again.
 
 To stop everything without a deploy, switch **Agents** off in Settings and **Live posting** off in each Account.

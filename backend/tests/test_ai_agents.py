@@ -875,10 +875,16 @@ def test_review_limits(env):
 MP4 = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 40
 
 
-def insta_live(env):
+def insta_set(env, ig_id="77", **data):
+    r = env.api.put(f"/ai-agents/instagram/accounts/{ig_id}", json=data)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def insta_live(env, ig_id="77", name="drawlead", live=True):
     run(env.db.instagram_accounts.insert_one({
-        "user_id": "u1", "is_active": True, "ig_id": "77", "username": "drawlead", "access_token": "SECRET", "token_expiry": utc(days=50), "refreshed_at": utc()}))
-    assert env.api.put("/ai-agents/settings", json={"instagram_live_posting": True}).status_code == 200
+        "user_id": "u1", "is_active": True, "ig_id": ig_id, "username": name, "access_token": f"SECRET{ig_id}", "token_expiry": utc(days=50), "added_at": utc()}))
+    insta_set(env, ig_id, live_posting=live)
 
 
 def fake_meta(env, **answers):
@@ -1085,15 +1091,12 @@ def test_instagram_sign_in(env):
     env.monkeypatch.setattr(ai_instagram, "_request", request)
     go = lambda s: env.api.get("/oauth/instagram/callback", params={"code": "c", "state": s}, follow_redirects=False).headers["location"]
     assert "instagram_error" in go("other")
-    # Never guesses which account to post to.
-    meta["accounts"] = [mine, {"id": "78", "username": "client"}]
-    assert go(start()).endswith("instagram_error=several_accounts")
     meta["accounts"] = []
     assert go(start()).endswith("instagram_error=no_account")
     assert run(env.db.instagram_accounts.count_documents({})) == 0
     meta["accounts"], meta["strict"] = [mine], True
     state = start()
-    assert go(state) == "https://os.drawlead.com/my-ai-agents?instagram_connected=true"
+    assert go(state) == "https://os.drawlead.com/my-ai-agents?instagram_connected=true&account=77"
     assert "instagram_error" in go(state)  # works once
     o = env.api.get("/ai-agents/overview")
     assert o.json()["instagram"]["name"] == "drawlead" and o.json()["instagram"]["can_reply"] and "long" not in o.text
@@ -1114,6 +1117,115 @@ def test_instagram_sign_in(env):
     run(ai_instagram.check_tokens())
     run(ai_instagram.check_tokens())
     assert len(alerts) == 1 and not env.api.get("/ai-agents/overview").json()["instagram"]["connected"]
+
+
+def test_several_accounts_in_one_sign_in(env):
+    env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "Early", "format": "reel"})
+
+    def sign_in(*ids):
+        env.monkeypatch.setattr(ai_instagram, "_sign_in", lambda *a, **k: {"accounts": [{"ig_id": i, "username": f"n{i}"} for i in ids], "permissions": [], "access_token": "t", "token_expiry": utc(days=9)})
+        env.monkeypatch.setattr(ai_instagram, "APP_ID", "1")
+        env.monkeypatch.setattr(ai_instagram, "APP_SECRET", "s")
+        env.monkeypatch.setattr(ai_instagram, "CONFIG_ID", "9")
+        state = env.api.get("/oauth/instagram/connect").json()["authorization_url"].split("state=")[1]
+        return env.api.get("/oauth/instagram/callback", params={"code": "c", "state": state}, follow_redirects=False).headers["location"]
+    assert sign_in("77").endswith("account=77")
+    assert [p["ig_id"] for p in insta_posts(env, account="77")] == ["77"]
+    insta_set(env, live_posting=True, about="Company")
+    assert sign_in("77", "88").endswith("account=88")
+    a = env.api.get("/ai-agents/overview").json()["instagram_accounts"]
+    assert [(x["ig_id"], x["live_posting"], x["about"]) for x in a] == [("77", True, "Company"), ("88", False, "")]
+    # Leaving one, and coming back, keeps its settings.
+    assert env.api.post("/oauth/instagram/disconnect", params={"account": "77"}).status_code == 200
+    assert [x["ig_id"] for x in env.api.get("/ai-agents/overview").json()["instagram_accounts"]] == ["88"]
+    sign_in("77", "88")
+    assert env.api.get("/ai-agents/overview").json()["instagram_accounts"][0]["about"] == "Company"
+
+
+def test_accounts_never_mix(env):
+    insta_live(env)
+    insta_live(env, "88", "vinoth", live=False)
+    calls = fake_meta(env)
+    video = upload_video(env)
+    mine, other = insta_due(env, account="77", format="reel", video_id=video), insta_due(env, account="88", format="reel", video_id=upload_video(env))
+    assert [p["post_id"] for p in insta_posts(env, account="77")] == [mine] and [p["post_id"] for p in insta_posts(env, account="88")] == [other]
+    assert env.api.get("/ai-agents/posts", params={"channel": "instagram", "account": "99"}).status_code == 404
+    run(ai_instagram.publish_instagram_due())
+    assert calls and not any("88/" in c[1] for c in calls)
+    status = {p["post_id"]: p["status"] for p in insta_posts(env)}
+    assert status == {mine: "published", other: "tested"}
+    # Turned on, it goes to its own account; disconnected, it goes nowhere.
+    insta_set(env, "88", live_posting=True)
+    calls.clear()
+    insta_due(env, account="88", format="reel", video_id=upload_video(env))
+    run(ai_instagram.publish_instagram_due())
+    assert any(c[1].split("/")[1] == "88" for c in calls) and not any("77/" in c[1] for c in calls)
+    late = insta_due(env, account="88", format="reel", video_id=upload_video(env))
+    env.api.post("/oauth/instagram/disconnect", params={"account": "88"})
+    calls.clear()
+    run(ai_instagram.publish_instagram_due())
+    assert not calls and next(p for p in insta_posts(env) if p["post_id"] == late)["status"] == "failed"
+    # Nobody else can approve it for an account they never connected.
+    p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "account": "77", "body": "x", "format": "reel", "video_id": upload_video(env)}).json()
+    env.who["user"] = {**BOSS, "user_id": "u2"}
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/schedule", json={"scheduled_at": utc(days=1).isoformat(), "rev": p["rev"]}).status_code == 400
+
+
+def test_claude_must_name_the_account(env):
+    insta_live(env)
+    month = (utc() + timedelta(days=32)).strftime("%Y-%m")
+    post = {"date": f"{month}-05", "time": "18:00", "title": "T", "body": "B", "format": "reel", "video_script": "S"}
+    assert tool("ai_agents_calendar", month=month, channel="instagram")["account"] == "drawlead"
+    insta_live(env, "88", "vinoth", live=False)
+    insta_set(env, "88", about="Vinoth, in person", post_times=["07:15"])
+    r = tool("ai_agents_save_posts", channel="instagram", posts=[post])
+    assert "drawlead, vinoth" in r["error"] and not insta_posts(env, month=month)
+    for name in ("vinoth", "@Drawlead"):  # the same time is free in each account
+        r = tool("ai_agents_save_posts", channel="instagram", account=name, posts=[post])
+        assert r["saved"], r
+    c = tool("ai_agents_calendar", month=month, channel="instagram", account="vinoth")
+    assert c["about_this_account"] == "Vinoth, in person" and "07:15" in str(c) and len(insta_posts(env, month=month, account="88")) == 1
+    assert "error" in tool("ai_agents_calendar", month=month, channel="instagram", account="nobody")
+
+
+def test_auto_reply_per_account(env):
+    flow_env(env, [insta_comment()])
+    insta_live(env, "88", "vinoth")
+    insta_set(env, "77", live_posting=False)
+    round_(env)
+    assert not env.sent and insta_comments(env)["1"]["auto"] == "pending"  # the other one being live changes nothing
+    assert env.api.get("/ai-agents/instagram/comments", params={"show": "all", "account": "88"}).json()["comments"] == []
+    assert env.api.get("/ai-agents/instagram/flows", params={"account": "88"}).json()["posts"] == []
+    assert len(env.api.get("/ai-agents/instagram/flows", params={"account": "77"}).json()["posts"]) == 1
+    insta_set(env, "77", live_posting=True)
+    round_(env)
+    assert [p for p, _ in env.sent] == ["77/messages", "1/replies"]
+
+
+def test_old_single_account_is_carried_over(env):
+    run(env.db.instagram_accounts.insert_one({"user_id": "u1", "is_active": True, "ig_id": "77", "username": "vinoth", "access_token": "t", "token_expiry": utc(days=9), "connected_at": utc(days=-3)}))
+    run(env.db.ai_agent_settings.update_one({"key": "default"}, {"$set": {"instagram_live_posting": True, "instagram_post_times": ["19:00"], "instagram_content_plan": "ERP"}}, upsert=True))
+    run(env.db.ai_posts.insert_many([{"post_id": "a", "channel": "instagram", "status": "draft"}, {"post_id": "b", "channel": "instagram", "status": "published", "owner_id": "u1"},
+                                     {"post_id": "c", "channel": "instagram", "status": "scheduled", "owner_id": "u9"}, {"post_id": "d", "status": "draft"}]))
+    run(env.db.ai_instagram_comments.insert_one({"comment_id": "1", "post_id": "b"}))
+    run(env.db.ai_auto_replies.insert_one({"key": "k", "owner_id": "u1", "post_id": "b"}))
+    run(ai_instagram.migrate())
+    insta_set(env, live_posting=False)
+    run(ai_instagram.migrate())  # the second start must not switch it back on
+    a = run(agents.ig_pick("u1"))
+    assert (a["live_posting"], a["post_times"], a["content_plan"], a["drawlead_logo"]) == (False, ["19:00"], "ERP", True)
+    assert {p["post_id"]: p.get("ig_id") for p in run(env.db.ai_posts.find({}).to_list(9))} == {"a": "77", "b": "77", "c": None, "d": None}
+    assert run(env.db.ai_instagram_comments.find_one({}))["ig_id"] == "77" == run(env.db.ai_auto_replies.find_one({}))["ig_id"]
+
+
+def test_personal_account_has_no_drawlead_logo(env):
+    insta_live(env)
+    p = env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "x", "format": "image", "slides": [{"heading": "Hi"}]}).json()
+    url = f"/ai-agents/posts/{p['post_id']}/slides/0"
+    ours = env.api.get(url).content
+    insta_set(env, drawlead_logo=False)
+    assert env.api.get(url).content != ours
+    assert run(agents.picture_handle({**p, "owner_id": "u1"}, None)) == "@drawlead"
 
 
 def test_instagram_config_number():
@@ -1145,7 +1257,7 @@ def flow_env(env, comments, flow=FLOW, **fail):
     insta_live(env)
     now = utc()
     run(env.db.ai_posts.insert_one({
-        "post_id": "ig1", "channel": "instagram", "topic": "T", "body": "Hi", "format": "image", "slides": [], "status": "published", "owner_id": "u1",
+        "post_id": "ig1", "channel": "instagram", "topic": "T", "body": "Hi", "format": "image", "slides": [], "status": "published", "owner_id": "u1", "ig_id": "77",
         "instagram_media_id": "900", "permalink": "https://www.instagram.com/p/a/", "scheduled_at": now, "published_at": now, "created_at": now, "updated_at": now}))
     if flow:
         r = env.api.put("/ai-agents/instagram/flows/ig1", json=flow)
@@ -1279,11 +1391,11 @@ def test_follow_first_when_instagram_is_difficult(env):
     env.follows = ai_instagram.InstagramUnclear("Timeout")
     inbox_round(env)
     assert len(dms(env)) == 2 and env.api.get("/ai-agents/instagram/comments").json()["error"]
-    env.api.put("/ai-agents/settings", json={"instagram_live_posting": False})
+    insta_set(env, live_posting=False)
     env.follows = HTTPException(502, "not allowed")
     inbox_round(env)
     assert len(dms(env)) == 2  # test mode
-    env.api.put("/ai-agents/settings", json={"instagram_live_posting": True})
+    insta_set(env, live_posting=True)
     inbox_round(env)
     assert len(dms(env)) == 3 and "/api/go/" in dms(env)[2]["message"]["text"]  # they did what we asked
 
@@ -1331,10 +1443,10 @@ def test_old_comments_test_mode_and_pause(env):
     round_(env)
     assert not env.sent and insta_comments(env)["1"]["auto"] is None
     comments.append(insta_comment("2", who="ann"))
-    env.api.put("/ai-agents/settings", json={"instagram_live_posting": False})
+    insta_set(env, live_posting=False)
     round_(env)
     assert not env.sent and env.api.post("/ai-agents/instagram/comments/1/reply", json={"text": "Hi"}).status_code == 409
-    env.api.put("/ai-agents/settings", json={"instagram_live_posting": True})
+    insta_set(env, live_posting=True)
     env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, "enabled": False})
     round_(env)
     assert not env.sent and insta_comments(env)["2"]["auto"] is None
