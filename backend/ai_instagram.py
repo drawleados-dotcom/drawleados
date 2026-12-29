@@ -80,10 +80,29 @@ class InstagramUncertainError(HTTPException):
 
 async def ensure_indexes():
     db = agents.db
-    await db.instagram_accounts.create_index("user_id", unique=True)
+    if "user_id_1" in await db.instagram_accounts.index_information():
+        await db.instagram_accounts.drop_index("user_id_1")  # from when a person had one account
+    await db.instagram_accounts.create_index([("user_id", 1), ("ig_id", 1)], unique=True)
     await db.ai_media.create_index("media_id", unique=True)
     await db.ai_media_chunks.create_index([("media_id", 1), ("n", 1)], unique=True)
     await db.ai_public_links.create_index("token", unique=True)
+
+
+async def migrate():
+    """From one account with shared settings to several, each with its own. Runs once per old account."""
+    db = agents.db
+    old = await db.ai_agent_settings.find_one({"key": "default"}) or {}
+    async for a in db.instagram_accounts.find({"added_at": {"$exists": False}}):
+        mine = {"owner_id": a["user_id"], "ig_id": {"$exists": False}}
+        await db.ai_posts.update_many({**mine, "channel": "instagram"}, {"$set": {"ig_id": a["ig_id"]}})
+        # Drafts have no owner yet.
+        await db.ai_posts.update_many({"owner_id": None, "ig_id": {"$exists": False}, "channel": "instagram"}, {"$set": {"ig_id": a["ig_id"]}})
+        await db.ai_auto_replies.update_many(mine, {"$set": {"ig_id": a["ig_id"]}})
+        ids = await db.ai_posts.distinct("post_id", {"channel": "instagram", "ig_id": a["ig_id"]})
+        await db.ai_instagram_comments.update_many({"post_id": {"$in": ids}, "ig_id": {"$exists": False}}, {"$set": {"ig_id": a["ig_id"]}})
+        await db.instagram_accounts.update_one({"_id": a["_id"], "added_at": {"$exists": False}}, {"$set": {
+            "live_posting": bool(old.get("instagram_live_posting")), "post_times": old.get("instagram_post_times") or ["18:00"],
+            "content_plan": old.get("instagram_content_plan") or "", "added_at": a.get("connected_at") or agents._now()}})
 
 
 # ============================ Instagram calls ============================
@@ -113,8 +132,8 @@ async def _call(method: str, path: str, token: str, **kw) -> dict:
     return await asyncio.to_thread(_request, method, f"{GRAPH}/{path}", token, **kw)
 
 
-async def account(user_id: Optional[str]) -> Optional[dict]:
-    a = await agents.db.instagram_accounts.find_one({"user_id": user_id, "is_active": True}, {"_id": 0})
+async def account(user_id: Optional[str], ig_id: Optional[str]) -> Optional[dict]:
+    a = await agents.db.instagram_accounts.find_one({"user_id": user_id, "ig_id": ig_id, "is_active": True}, {"_id": 0}) if ig_id else None
     return a if a and agents._aware(a["token_expiry"]) > agents._now() else None
 
 
@@ -129,7 +148,7 @@ async def _public_link(post: dict, kind: str, index: int = 0) -> str:
 async def publish_instagram_post(user_id: str, post: dict) -> dict:
     """Post one image, carousel or Reel. HTTPException = nothing was posted;
     InstagramUncertainError = it may be live."""
-    acct = await account(user_id)
+    acct = await account(user_id, post.get("ig_id"))
     if not acct:
         raise HTTPException(status_code=400, detail="Instagram is not connected, or needs connecting again")
     token, ig, stop = acct["access_token"], acct["ig_id"], time.monotonic() + PREPARE_MAX
@@ -228,18 +247,18 @@ def _expiry(info: dict):
 
 
 def _sign_in(code: str) -> dict:
-    """Trade the code for a token and read which Instagram account was shared."""
+    """Trade the code for a token and read which Instagram accounts were shared."""
     ask = {"client_id": APP_ID, "client_secret": APP_SECRET, "code": code}
     try:
         token = _request("GET", f"{GRAPH}/oauth/access_token", params=ask)["access_token"]
     except HTTPException:  # Meta's guide leaves the address out; its older sign-in insists on it
         token = _request("GET", f"{GRAPH}/oauth/access_token", params={**ask, "redirect_uri": REDIRECT_URI})["access_token"]
     shared = _request("GET", f"{GRAPH}/me/assigned_instagram_accounts", token, raw=True, params={"fields": "id,username"}).get("data") or []
-    if len(shared) != 1:  # never guess: a client's account may be among them
-        raise SignInProblem("several_accounts" if shared else "no_account")
+    if not shared:
+        raise SignInProblem("no_account")
     info = _inspect(token)
-    return {"permissions": [str(x) for x in info.get("scopes") or []], "ig_id": str(shared[0]["id"]),
-            "username": str(shared[0].get("username") or ""), "access_token": token, "token_expiry": _expiry(info)}
+    return {"accounts": [{"ig_id": str(x["id"]), "username": str(x.get("username") or "")} for x in shared],
+            "permissions": [str(x) for x in info.get("scopes") or []], "access_token": token, "token_expiry": _expiry(info)}
 
 
 @ai_instagram_router.get("/oauth/instagram/callback")
@@ -257,16 +276,24 @@ async def callback(code: str = "", state: str = "", error: str = ""):
     except (InstagramUnclear, HTTPException, KeyError, ValueError) as e:
         logger.error(f"Instagram sign-in failed: {getattr(e, 'detail', None) or type(e).__name__}")
         return RedirectResponse(f"{back}instagram_error=failed")
-    now = agents._now()
-    await agents.db.instagram_accounts.update_one({"user_id": pending["user_id"]}, {"$set": {
-        **found, "is_active": True, "connected_at": now, "tried_at": now, "expiry_warned": False}}, upsert=True)
-    return RedirectResponse(f"{back}instagram_connected=true")
+    now, owner, shared = agents._now(), pending["user_id"], found.pop("accounts")
+    before = {a["ig_id"] for a in await agents.ig_accounts(owner)}
+    for n, a in enumerate(shared):  # a new one starts in test mode
+        await agents.db.instagram_accounts.update_one({"user_id": owner, "ig_id": a["ig_id"]}, {
+            "$set": {**found, "username": a["username"], "is_active": True, "connected_at": now, "tried_at": now, "expiry_warned": False},
+            "$setOnInsert": {**agents.IG_DEFAULTS, "added_at": now + timedelta(milliseconds=n)}}, upsert=True)
+    if not before:  # posts written before anything was connected
+        await agents.db.ai_posts.update_many({"channel": "instagram", "ig_id": {"$in": [None, ""]}}, {"$set": {"ig_id": (await agents.ig_pick(owner))["ig_id"]}})
+    new = next((a["ig_id"] for a in shared if a["ig_id"] not in before), shared[0]["ig_id"])
+    return RedirectResponse(f"{back}instagram_connected=true&account={new}")
 
 
 @ai_instagram_router.post("/oauth/instagram/disconnect")
-async def disconnect(request: Request):
+async def disconnect(request: Request, account: str = ""):
     user = await agents._require(request)
-    await agents.db.instagram_accounts.update_one({"user_id": user["user_id"]}, {"$set": {"is_active": False, "access_token": ""}})
+    acct = await agents.ig_pick(user["user_id"], account)
+    if acct:
+        await agents.db.instagram_accounts.update_one({"user_id": user["user_id"], "ig_id": acct["ig_id"]}, {"$set": {"is_active": False, "access_token": ""}})
     return {"connected": False}
 
 
@@ -365,7 +392,7 @@ async def public_file(token: str, request: Request):
         post = await agents._post(link["post_id"])
         if not 0 <= link["index"] < len(post.get("slides") or []):
             raise HTTPException(status_code=404, detail="Not found")
-        jpeg = await asyncio.to_thread(post_cards.slide_jpeg, post["slides"], link["index"], post.get("theme"))
+        jpeg = await asyncio.to_thread(post_cards.slide_jpeg, post["slides"], link["index"], post.get("theme"), await agents.picture_handle(post, None))
         return Response(jpeg, media_type="image/jpeg")
     m = await agents.db.ai_media.find_one({"media_id": link["media_id"], "status": "ready"})
     if not m:
@@ -490,16 +517,16 @@ async def check_tokens():
             logger.warning(f"Instagram token not checked: {type(e).__name__}")
             continue
         soon = ends < now + agents.TOKEN_WARN
-        await db.instagram_accounts.update_one({"user_id": a["user_id"], "access_token": a["access_token"]},
+        await db.instagram_accounts.update_one({"user_id": a["user_id"], "ig_id": a["ig_id"], "access_token": a["access_token"]},
                                                {"$set": {"token_expiry": ends, "expiry_warned": soon}})
         if soon and not a.get("expiry_warned"):
-            await agents._alert(a["user_id"], "Reconnect Instagram", "The Instagram sign-in has ended or ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
+            await agents._alert(a["user_id"], "Reconnect Instagram", f"The Instagram sign-in of {a['username']} has ended or ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
 
 
 async def fill_links():
     since = agents._now() - timedelta(days=2)
     async for p in agents.db.ai_posts.find({"channel": "instagram", "status": "published", "permalink": "", "published_at": {"$gt": since}}).limit(10):
-        acct = await account(p.get("owner_id"))
+        acct = await account(p.get("owner_id"), p.get("ig_id"))
         found = await _live_post(acct, p.get("instagram_media_id") or "", p["body"]) if acct else {}
         if found.get("permalink"):
             await agents.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": found})
@@ -537,4 +564,8 @@ async def instagram_loop():
         await ensure_indexes()
     except Exception as e:
         logger.error(f"Instagram indexes not created: {e}")
+    try:
+        await migrate()
+    except Exception as e:  # accounts without settings of their own stay in test mode
+        logger.error(f"Instagram accounts not migrated: {type(e).__name__}")
     await asyncio.gather(_every(TICK_SECONDS, publish_instagram_due), _every(TICK_SECONDS, fetch_videos), _every(300, check_tokens, fill_links, clean_up))

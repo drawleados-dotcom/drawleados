@@ -10,7 +10,7 @@ import api from '../utils/api';
 import EmailAgent from '../components/aiAgents/EmailAgent';
 import ListEditor from '../components/aiAgents/ListEditor';
 import SocialAgent from '../components/aiAgents/SocialAgent';
-import { copyText, errorText, when, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
+import { copyText, errorText, when, useInstagramAccount, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -41,7 +41,6 @@ const SIGN_IN_ERRORS = {
   denied: 'The sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
   no_account: 'No Instagram account was shared. Press Connect again and choose your Instagram account.',
-  several_accounts: 'More than one Instagram account was shared. Press Connect again and choose only your own.',
 };
 const OLD_TABS = { posts: 'linkedin', analytics: 'linkedin' }; // links from before the agents had their own tabs
 
@@ -120,6 +119,12 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
     ['Reply rate', data.contacted ? `${Math.round((data.replied / data.contacted) * 100)}%` : '–'],
     ['Booked', data.counts.Booked || 0],
   ];
+  const accounts = data.instagram_accounts;
+  const social = [ // tab, name, calendar, comments to reply, account
+    ['linkedin', 'LinkedIn', data.channels.linkedin, data.comments_waiting],
+    ...(accounts.length ? accounts.map((a) => ['instagram', accounts.length > 1 ? `Instagram (@${a.name})` : 'Instagram', a.calendar, a.comments_waiting, a.ig_id])
+      : [['instagram', 'Instagram', data.channels.instagram, data.instagram.comments_waiting]]),
+  ];
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -131,19 +136,16 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
         ))}
       </div>
 
-      {[['linkedin', 'LinkedIn'], ['instagram', 'Instagram']].map(([key, name]) => {
-        const c = data.channels[key];
-        return (c.to_review > 0 || c.problem > 0) && (
-          <button key={key} type="button" onClick={() => goTo(key)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
-            {c.problem > 0 && <span className="text-red-500 font-medium">{c.problem} {name} {c.problem === 1 ? 'post needs' : 'posts need'} attention. </span>}
-            {c.to_review > 0 && <span>{c.to_review} {name} {c.to_review === 1 ? 'post is' : 'posts are'} waiting for your approval. </span>}
-            <span className="text-[#6366f1] font-medium">Open calendar</span>
-          </button>
-        );
-      })}
+      {social.map(([key, name, c, , account]) => (c.to_review > 0 || c.problem > 0) && (
+        <button key={account || key} type="button" onClick={() => goTo(key, 'calendar', c.month, account)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+          {c.problem > 0 && <span className="text-red-500 font-medium">{c.problem} {name} {c.problem === 1 ? 'post needs' : 'posts need'} attention. </span>}
+          {c.to_review > 0 && <span>{c.to_review} {name} {c.to_review === 1 ? 'post is' : 'posts are'} waiting for your approval. </span>}
+          <span className="text-[#6366f1] font-medium">Open calendar</span>
+        </button>
+      ))}
 
-      {[['linkedin', 'LinkedIn', data.comments_waiting], ['instagram', 'Instagram', data.instagram.comments_waiting]].map(([key, name, count]) => count > 0 && (
-        <button key={key} type="button" onClick={() => goTo(key, 'comments')} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
+      {social.map(([key, name, , count, account]) => count > 0 && (
+        <button key={account || key} type="button" onClick={() => goTo(key, 'comments', null, account)} className={`w-full text-left rounded-xl border p-4 text-sm ${s.card} ${s.text}`}>
           <span>{count} {count === 1 ? 'comment is' : 'comments are'} waiting for your reply on {name}. </span>
           <span className="text-[#6366f1] font-medium">Open comments</span>
         </button>
@@ -527,11 +529,13 @@ const MyAIAgentsPage = () => {
   const [params, setParams] = useSearchParams();
   const asked = OLD_TABS[params.get('tab')] || params.get('tab');
   const tab = TABS.some((t) => t.key === asked) ? asked : 'today';
-  const goTo = useCallback((key, view, month) => setParams({ tab: key, ...(view && { view }), ...(month && { month }) }), [setParams]);
+  const goTo = useCallback((key, view, month, account) => setParams({ tab: key, ...(view && { view }), ...(month && { month }), ...(account && { account }) }), [setParams]);
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [version, setVersion] = useState(0);
   const [openId, setOpenId] = useState(null);
+  const insta = useInstagramAccount(data);
+  const testMode = tab === 'instagram' && insta ? insta.calendar.test_mode : data?.channels[tab]?.test_mode;
 
   const load = useCallback(() => {
     api.get('/ai-agents/overview').then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true));
@@ -547,7 +551,7 @@ const MyAIAgentsPage = () => {
       const name = key === 'linkedin' ? 'LinkedIn' : 'Instagram';
       if (err) toast.error(SIGN_IN_ERRORS[err] || `${name} sign-in failed. Please try again.`);
       else toast.success(`${name} connected`);
-      setParams({ tab: key, view: 'account' }, { replace: true });
+      setParams({ tab: key, view: 'account', ...(params.get('account') && { account: params.get('account') }) }, { replace: true });
     });
   }, [params, setParams]);
 
@@ -575,10 +579,10 @@ const MyAIAgentsPage = () => {
           : <Loader2 className={`h-6 w-6 animate-spin mx-auto my-16 ${s.muted}`} />
         ) : (
           <>
-            {(!data.agents_enabled || data.channels[tab]?.test_mode) && (
+            {(!data.agents_enabled || testMode) && (
               <div className={`flex items-center gap-2 text-sm rounded-lg px-3 py-2 mb-5 ${s.soft} ${s.text}`}>
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-                <span>{[!data.agents_enabled && 'Agents are switched off.', data.channels[tab]?.test_mode && `Test mode: approved posts do not reach ${tab === 'linkedin' ? 'LinkedIn' : 'Instagram'}. Turn on Live posting in Account.`].filter(Boolean).join(' ')}</span>
+                <span>{[!data.agents_enabled && 'Agents are switched off.', testMode && `Test mode: approved posts do not reach ${tab === 'linkedin' ? 'LinkedIn' : insta ? `@${insta.name}` : 'Instagram'}. Turn on Live posting in Account.`].filter(Boolean).join(' ')}</span>
               </div>
             )}
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}

@@ -74,8 +74,8 @@ const InstagramComments = ({ account, onChanged }) => {
   const s = useStyles();
   const [show, setShow] = useState('waiting');
   const [data, setData] = useState(null);
-  const load = useCallback(() => api.get('/ai-agents/instagram/comments', { params: { show } }).then((r) => setData(r.data))
-    .catch((e) => { setData((d) => d || { comments: [] }); toast.error(errorText(e, 'Could not load the comments')); }), [show]);
+  const load = useCallback(() => api.get('/ai-agents/instagram/comments', { params: { show, account: account.ig_id } }).then((r) => setData(r.data))
+    .catch((e) => { setData((d) => d || { comments: [] }); toast.error(errorText(e, 'Could not load the comments')); }), [show, account.ig_id]);
   useEffect(() => {
     load();
     const timer = setInterval(() => document.visibilityState === 'visible' && load(), 60000);

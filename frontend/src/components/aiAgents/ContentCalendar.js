@@ -53,10 +53,12 @@ const addMonths = (month, n) => {
 const byTime = (a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`);
 
 const reelNote = (channel) => (channel === 'instagram' ? ' For each reel write the caption and a video script. If you can make the video, save its direct link as video_url; otherwise I will upload the video.' : '');
-const fillPrompt = (channel, month, dates) => `Use the Drawlead tools to complete my ${CHANNEL[channel].name} content calendar for ${monthText(month)}.
-Call ai_agents_calendar for ${month} with channel ${channel} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts, channel ${channel}.${reelNote(channel)} Then check that no day is left empty.`;
-const claudePrompt = (channel, month) => `Use the Drawlead tools to write my ${CHANNEL[channel].name} content calendar for ${monthText(month)}.
-Call ai_agents_calendar for ${month} with channel ${channel} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, channel ${channel}.${reelNote(channel)} I will approve them in Drawlead OS.`;
+const where = (channel, account) => `channel ${channel}${account ? ` and account ${account}` : ''}`;
+const whose = (channel, account) => `${CHANNEL[channel].name}${account ? ` (${account})` : ''}`;
+const fillPrompt = (channel, account, month, dates) => `Use the Drawlead tools to complete my ${whose(channel, account)} content calendar for ${monthText(month)}.
+Call ai_agents_calendar for ${month} with ${where(channel, account)} first. These days have no post yet, Saturdays and Sundays included: ${dates.join(', ')}. Write a post for every one of them and leave the posts I already have as they are. Match their style and mix of formats, and do not repeat their topics. Show me a short plan (date, title, format), and after I say yes save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} Then check that no day is left empty.`;
+const claudePrompt = (channel, account, month) => `Use the Drawlead tools to write my ${whose(channel, account)} content calendar for ${monthText(month)}.
+Call ai_agents_calendar for ${month} with ${where(channel, account)} first. I want a post on every day of the month, Saturdays and Sundays included. Ask me your questions in one message, show me the plan, and after I say yes write every post (${CHANNEL[channel].formats.join(', ')}) and save them all with ai_agents_save_posts, ${where(channel, account)}.${reelNote(channel)} I will approve them in Drawlead OS.`;
 
 // The server draws the slide; it needs our login, so it can't be a plain <img src>.
 const SlideImage = ({ post, index = 0, width, className = '' }) => {
@@ -76,11 +78,11 @@ const SlideImage = ({ post, index = 0, width, className = '' }) => {
     let gone = false;
     setUrl('');
     setFailed(false);
-    api.get(`/ai-agents/posts/${post.post_id}/slides/${index}`, { params: { w: width, v: post.rev }, responseType: 'blob' })
+    api.get(`/ai-agents/posts/${post.post_id}/slides/${index}`, { params: { w: width, v: `${post.rev}${post.sign}` }, responseType: 'blob' })
       .then((r) => { if (!gone) { made = URL.createObjectURL(r.data); setUrl(made); } })
       .catch(() => !gone && setFailed(true));
     return () => { gone = true; if (made) URL.revokeObjectURL(made); };
-  }, [seen, post.post_id, post.rev, index, width]);
+  }, [seen, post.post_id, post.rev, post.sign, index, width]);
   return (
     <div ref={box} className={`aspect-[4/5] rounded-md overflow-hidden flex items-center justify-center ${s.soft} ${className}`}>
       {url ? <img src={url} alt={post.slides[index]?.heading || `Slide ${index + 1}`} className="w-full h-full object-cover" />
@@ -153,7 +155,7 @@ const VideoField = ({ video, onChange, onBusy }) => {
   );
 };
 
-const PostEditor = ({ post, month, channel, onClose, onSaved }) => {
+const PostEditor = ({ post, month, channel, account, onClose, onSaved }) => {
   const s = useStyles();
   const [form, setForm] = useState(() => toForm(post, month, channel));
   const POST_MAX = CHANNEL[channel].max;
@@ -170,7 +172,7 @@ const PostEditor = ({ post, month, channel, onClose, onSaved }) => {
   const save = async () => {
     setBusy(true);
     const data = {
-      channel, topic: form.topic, body: form.body, format: form.format, theme: form.theme,
+      channel, account, topic: form.topic, body: form.body, format: form.format, theme: form.theme,
       ...(form.format === 'reel' && { video_script: form.script, ...(form.video?.media_id && { video_id: form.video.media_id }) }),
       planned_at: form.date ? toInstant(form.date, form.time || '09:30') : null,
       slides: shown.map((x) => ({ ...x, points: x.points.split('\n').map((t) => t.trim()).filter(Boolean) })),
@@ -440,6 +442,8 @@ const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
 // ============== TAB ==============
 
 const ContentCalendar = ({ channel, data, onChanged }) => {
+  const { ig_id: igId, name: accountName, drawlead_logo: logo } = channel === 'instagram' ? data.instagram : {};
+  const sign = igId && !logo ? accountName : ''; // what the pictures are signed with, so an old one is not shown from the cache
   const s = useStyles();
   const [params, setParams] = useSearchParams();
   const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(params.get('month') || '') ? params.get('month') : data.channels[channel].month;
@@ -454,10 +458,10 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   wanted.current = month;
 
   const load = useCallback(() => {
-    api.get('/ai-agents/posts', { params: { month, channel } })
-      .then((r) => { if (wanted.current === month) setPosts(r.data); })
+    api.get('/ai-agents/posts', { params: { month, channel, account: igId } })
+      .then((r) => { if (wanted.current === month) setPosts(r.data.map((p) => ({ ...p, sign }))); })
       .catch((e) => { if (wanted.current === month) { setPosts((p) => p || []); toast.error(errorText(e, 'Could not load the posts')); } });
-  }, [month, channel]);
+  }, [month, channel, igId, sign]);
   useEffect(() => { setPosts(null); setPicked([]); load(); }, [load]);
   // Claude saves posts from another tab: show them when the user comes back.
   useEffect(() => {
@@ -505,7 +509,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   };
   const approveMany = (list) => {
     const { name } = CHANNEL[channel];
-    const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on your ${name} profile at its date and time.`;
+    const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on ${igId ? `@${accountName}` : `your ${name} profile`} at its date and time.`;
     if (window.confirm(`Approve ${list.length} ${list.length === 1 ? 'post' : 'posts'}? ${what}`)) approve(list);
   };
   const deletePicked = async () => {
@@ -523,7 +527,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
     }
   };
   const askClaude = () => {
-    const text = dated.length ? fillPrompt(channel, month, empty) : claudePrompt(channel, month);
+    const text = dated.length ? fillPrompt(channel, igId && accountName, month, empty) : claudePrompt(channel, igId && accountName, month);
     navigator.clipboard?.writeText(text).catch(() => {});
     window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
     toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -632,7 +636,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
           position={{ n: at + 1 || 1, total: Math.max(inOrder.length, 1), prev: inOrder[at - 1]?.post_id, next: at >= 0 ? inOrder[at + 1]?.post_id : undefined }} />
       )}
       {editing && (
-        <PostEditor key={editing.post_id || 'new'} post={editing} month={month} channel={channel} onClose={() => setEditing(null)}
+        <PostEditor key={editing.post_id || 'new'} post={editing} month={month} channel={channel} account={igId} onClose={() => setEditing(null)}
           onSaved={(p) => { setEditing(null); if (p.date && p.date.slice(0, 7) !== month) { setOpenId(null); goMonth(p.date.slice(0, 7)); } reload(); }} />
       )}
     </div>

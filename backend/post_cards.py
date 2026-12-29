@@ -97,7 +97,8 @@ def _layout(slide: dict, scale: float, cover: bool):
     return blocks, y
 
 
-def draw_slide(slides: List[dict], index: int, theme: str = "dark") -> Image.Image:
+def draw_slide(slides: List[dict], index: int, theme: str = "dark", handle: str = "") -> Image.Image:
+    """`handle`, such as @name, takes the place of our logo and address."""
     bg, fg, quiet, accent, on_accent, panel = THEMES.get(theme, THEMES["dark"])
     slide, total = slides[index], len(slides)
     cover = index == 0 and not slide.get("points")
@@ -129,20 +130,23 @@ def draw_slide(slides: List[dict], index: int, theme: str = "dark") -> Image.Ima
                    fill=quiet if b["role"] == "text" else fg)
 
     d.line((PAD, H - 142, W - PAD, H - 142), fill=panel, width=3)
-    icon = _icon()
-    img.paste(icon, (PAD, H - 92 - icon.height // 2), icon)
-    d.text((PAD + icon.width + 20, H - 92), "Drawlead", font=_font(True, 34), fill=fg, anchor="lm")
+    if handle:
+        d.text((PAD, H - 92), handle, font=_font(True, 34), fill=fg, anchor="lm")
+    else:
+        icon = _icon()
+        img.paste(icon, (PAD, H - 92 - icon.height // 2), icon)
+        d.text((PAD + icon.width + 20, H - 92), "Drawlead", font=_font(True, 34), fill=fg, anchor="lm")
     if index < total - 1:  # an arrow: there is more to swipe to
         x, y = W - PAD, H - 92
         d.line((x - 64, y, x - 4, y), fill=accent, width=7)
         d.line((x - 26, y - 22, x - 2, y, x - 26, y + 22), fill=accent, width=7, joint="curve")
-    else:
+    elif not handle:
         d.text((W - PAD, H - 92), "drawlead.com", font=_font(False, 30), fill=quiet, anchor="rm")
     return img
 
 
-def slide_png(slides: List[dict], index: int, theme: str, width: int = W) -> bytes:
-    img = draw_slide(slides, index, theme)
+def slide_png(slides: List[dict], index: int, theme: str, width: int = W, handle: str = "") -> bytes:
+    img = draw_slide(slides, index, theme, handle)
     if width < W:
         img = img.resize((width, round(width * H / W)), Image.LANCZOS)
     out = io.BytesIO()
@@ -157,8 +161,8 @@ def carousel_pdf(slides: List[dict], theme: str) -> bytes:
     return out.getvalue()
 
 
-def slide_jpeg(slides: List[dict], index: int, theme: str) -> bytes:
+def slide_jpeg(slides: List[dict], index: int, theme: str, handle: str = "") -> bytes:
     """Instagram takes only JPEG."""
     out = io.BytesIO()
-    draw_slide(slides, index, theme).save(out, "JPEG", quality=93)
+    draw_slide(slides, index, theme, handle).save(out, "JPEG", quality=93)
     return out.getvalue()
