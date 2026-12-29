@@ -1434,6 +1434,13 @@ def insta_comments(env, show="all"):
     return {c["comment_id"]: c for c in env.api.get("/ai-agents/instagram/comments", params={"show": show}).json()["comments"]}
 
 
+def link_of(dm):
+    """The address behind the last button; it must never be in the text."""
+    card = dm["message"]["attachment"]["payload"]
+    assert "http" not in card["text"]
+    return card["buttons"][-1]["url"]
+
+
 def test_keyword_gets_one_message_then_a_reply(env):
     comments = [insta_comment("1"), insta_comment("2", "Nice", "jane"), insta_comment("3", "Enterprise", "bob"), insta_comment("4", "ours ERP", "drawlead")]
     flow_env(env, comments)
@@ -1442,8 +1449,9 @@ def test_keyword_gets_one_message_then_a_reply(env):
     round_(env)
     round_(env)
     assert [p for p, _ in env.sent] == ["77/messages", "1/replies"]
-    text = env.sent[0][1]["message"]["text"]
-    assert env.sent[0][1]["recipient"] == {"comment_id": "1"} and text.startswith("Here you go: https://os.drawlead.com/api/go/")
+    text, card = link_of(env.sent[0][1]), env.sent[0][1]["message"]["attachment"]["payload"]
+    assert env.sent[0][1]["recipient"] == {"comment_id": "1"} and text.startswith("https://os.drawlead.com/api/go/")
+    assert (card["text"], [b["title"] for b in card["buttons"]]) == ("Here you go:", ["Open website"])
     c = insta_comments(env)
     assert (c["1"]["status"], c["1"]["auto"], c["2"]["status"], c["2"]["auto"], c["5"]["auto"], "4" in c) == ("replied", "done", "waiting", None, "repeat", False)
 
@@ -1543,7 +1551,8 @@ def test_follow_first_then_link(env):
     assert "77/conversations" not in env.reads  # nobody is waiting
     round_(env)
     ask = dms(env)[0]
-    assert ask["recipient"] == {"comment_id": "1"} and "api/go" not in str(ask)
+    assert ask["recipient"] == {"comment_id": "1"} and "/api/go/" in link_of(ask)
+    assert [b["title"] for b in ask["message"]["attachment"]["payload"]["buttons"]] == ["Open profile", "I follow you"]
     assert ask["message"]["attachment"]["payload"]["buttons"][0]["url"] == "https://www.instagram.com/drawlead/"
     env.inbox = [("555", utc(minutes=-30)), ("999", utc(seconds=9))]  # an older message, and someone else
     inbox_round(env)
@@ -1554,20 +1563,20 @@ def test_follow_first_then_link(env):
         env.inbox = [("555", utc(seconds=10 * n))]
         inbox_round(env)
         inbox_round(env)
-    assert len(dms(env)) == 3 and "api/go" not in str(dms(env))
+    assert len(dms(env)) == 3 and "Open website" not in str(dms(env))
     p = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]
     assert (p["asked"], p["sent"]) == (1, 0)
     env.follows, env.inbox = True, [("555", utc(seconds=90))]
     inbox_round(env)
     inbox_round(env)
-    assert len(dms(env)) == 4 and dms(env)[3]["recipient"] == {"id": "555"} and "/api/go/" in dms(env)[3]["message"]["text"]
+    assert len(dms(env)) == 4 and dms(env)[3]["recipient"] == {"id": "555"} and "/api/go/" in link_of(dms(env)[3])
     assert env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["sent"] == 1
 
 
 def test_follower_we_know_gets_the_link_at_once(env):
     follow_env(env, [ig_person()], True)
     round_(env)
-    assert len(dms(env)) == 1 and "/api/go/" in dms(env)[0]["message"]["text"]
+    assert len(dms(env)) == 1 and "/api/go/" in link_of(dms(env)[0])
 
 
 def test_follow_first_when_instagram_is_difficult(env):
@@ -1577,14 +1586,61 @@ def test_follow_first_when_instagram_is_difficult(env):
     env.inbox = [("555", utc(seconds=9))]
     env.follows = ai_instagram.InstagramUnclear("Timeout")
     inbox_round(env)
-    assert len(dms(env)) == 2 and env.api.get("/ai-agents/instagram/comments").json()["error"]
+    assert len(dms(env)) == 2 and env.api.get("/ai-agents/instagram/comments").json()["inbox_error"]
     insta_set(env, live_posting=False)
     env.follows = HTTPException(502, "not allowed")
     inbox_round(env)
     assert len(dms(env)) == 2  # test mode
     insta_set(env, live_posting=True)
     inbox_round(env)
-    assert len(dms(env)) == 3 and "/api/go/" in dms(env)[2]["message"]["text"]  # they did what we asked
+    assert len(dms(env)) == 4 and "/api/go/" in dms(env)[3]["message"]["text"]  # they did what we asked; buttons refused, so text
+
+
+def test_follow_button_opens_the_link(env):
+    """Works without reading the inbox: open profile, come back, tap."""
+    follow_env(env, [ig_person()], HTTPException(502, "User consent is required"))
+    round_(env)
+    path = link_of(dms(env)[0]).split("/api")[1]
+    tap = lambda agent="Mozilla/5.0 (iPhone) Instagram 400": env.api.get(path, headers={"user-agent": agent}, follow_redirects=False)
+    env.who["user"] = {"role": ""}
+    assert tap().headers["location"] == "https://drawlead.com/book"  # Instagram can't say: let them in
+    env.follows = ai_instagram.InstagramUnclear("Timeout")
+    assert tap().status_code == 302
+    env.follows = False  # Instagram is sure they don't follow
+    r = tap()
+    assert r.status_code == 200 and "https://www.instagram.com/drawlead/" in r.text and "drawlead.com/book" not in r.text
+    env.follows = True
+    assert tap().headers["location"] == "https://drawlead.com/book"
+    env.who["user"] = BOSS
+    p = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]
+    assert (p["asked"], p["clicked"]) == (1, 1) and env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["clicks"] == 3
+
+
+def test_done_is_found_by_name_or_at_the_second_address(env):
+    follow_env(env, [ig_person()], True)
+    env.follows = HTTPException(502, "consent")
+    round_(env)
+    plain, at = ai_instagram._request, utc(seconds=9).strftime("%Y-%m-%dT%H:%M:%S%z")
+
+    def request(method, url, token="", raw=False, **kw):
+        if url.endswith("/77/conversations"):
+            raise HTTPException(502, "Instagram said no: unsupported")
+        if url.endswith("/me/conversations"):  # another number for the same person
+            return {"data": [{"updated_time": at, "messages": {"data": [{"created_time": at, "from": {"id": "987", "username": "Sam"}}]}}]}
+        return plain(method, url, token, raw, **kw)
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+    env.follows = True
+    inbox_round(env)
+    inbox_round(env)
+    assert len(dms(env)) == 2 and dms(env)[1]["recipient"] == {"id": "987"} and "/api/go/" in link_of(dms(env)[1])
+    assert env.api.get("/ai-agents/instagram/comments").json()["inbox_error"] == ""
+
+
+def test_link_message_fits_above_a_button(env):
+    flow_env(env, [], flow=None)
+    put = lambda m: env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, "message": m}).status_code
+    assert (put("x" * 641 + "{link}"), put("x" * 640 + "\n{link}")) == (400, 200)
+    assert ai_auto_reply._without_link("Hi\n\n{link}\n\nBye") == "Hi\n\nBye" and ai_auto_reply._without_link("{link}")
 
 
 def test_follow_message_rules_and_restart(env):
@@ -1715,11 +1771,12 @@ def test_failed_message_makes_no_public_claim(env, error, state, retry):
     flow_env(env, [insta_comment()], **fail)
     round_(env)
     round_(env)
-    assert [p for p, _ in env.sent] == ["77/messages"]
+    tries = 2 if retry == 200 else 1  # buttons, then plain text; never again after an unclear answer
+    assert [p for p, _ in env.sent] == ["77/messages"] * tries
     assert insta_comments(env, "waiting")["1"]["auto"] == state
     assert env.api.post("/ai-agents/instagram/comments/1/retry").status_code == retry
     round_(env)
-    assert len(env.sent) == (2 if retry == 200 else 1)
+    assert len(env.sent) == (4 if retry == 200 else 1)
 
 
 def test_old_comments_test_mode_and_pause(env):

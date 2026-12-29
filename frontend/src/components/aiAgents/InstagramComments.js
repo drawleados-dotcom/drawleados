@@ -93,6 +93,7 @@ const InstagramComments = ({ account, onChanged }) => {
         {data.read_at && <span className={`text-xs ml-auto ${s.muted}`}>Last checked {when(data.read_at)}</span>}
       </div>
       {data.error && <p role="alert" className="text-sm text-red-500 break-words">Comments could not be read: {data.error}</p>}
+      {data.inbox_error && <p role="alert" className="text-sm text-red-500 break-words">Messages could not be read, so an answer such as DONE gets no reply: {data.inbox_error}</p>}
       {data.test_mode && <p className={`text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>Test mode is on, so replies cannot be sent. Turn on Live posting in Account.</p>}
       {data.comments.length === 0
         ? <Empty title={show === 'waiting' ? 'No comments waiting' : 'No comments yet'}>New comments on posts made from this app appear here within about a minute, for 30 days after posting.</Empty>

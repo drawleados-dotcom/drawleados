@@ -15,12 +15,12 @@ const FIRST = {
   keywords: [],
   replies: ['Sent you a message! Please check your inbox.', 'Done! Please check your messages.'],
   follow_first: true,
-  follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, then come back and tap "I follow you" or answer DONE. We will send you the link right away.',
+  follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, then come back and tap "I follow you" to open the link.',
   message: 'Hi! Thanks for your comment. This is an automatic message.\n\nHere is the link:\n{link}\n\nReply here if you have a question.',
 };
 const MESSAGE = { sent: 'Message sent', asked: 'Asked to follow', failed: 'Message failed', unclear: 'Check your messages', sending: 'Sending', none: 'Public reply only' };
 const postDay = (p) => (p.date ? `${new Date(`${p.date}T00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${p.time}` : 'No date yet');
-const rate = (p) => (p.sent ? `${Math.round((p.clicked / p.sent) * 100)}%` : '–');
+const rate = (p) => (p.sent + p.asked ? `${Math.round((p.clicked / (p.sent + p.asked)) * 100)}%` : '–');
 
 // On unless it was switched off here. Drafts from before this default (no any_comment yet) start with it too.
 const startsWithFollow = (flow) => !!flow.follow_first || (flow.any_comment === undefined && !flow.enabled);
@@ -110,18 +110,18 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
           </label>
           <div className={`rounded-lg border p-4 space-y-3 ${s.border}`}>
             <div className="flex items-start justify-between gap-4">
-              <div><p id="follow-first" className={label}>Ask to follow first</p><p className={hint}>The link goes out only after the person follows you.</p></div>
+              <div><p id="follow-first" className={label}>Ask to follow first</p><p className={hint}>Asks for a follow before the link. Instagram does not always tell us who follows, so some people can open the link without it.</p></div>
               <Switch aria-labelledby="follow-first" checked={form.follow_first} onCheckedChange={(v) => { setForm({ ...form, follow_first: v }); setDirty(true); }} />
             </div>
             {form.follow_first && (
               <label className={label}>First message
-                <span className={hint}>The app adds two buttons: "Open profile" and "I follow you". Any answer works too, such as DONE.</span>
+                <span className={hint}>The app adds two buttons: "Open profile" and "I follow you". "I follow you" opens your link. An answer such as DONE works too.</span>
                 <Textarea rows={6} maxLength={600} className={`mt-1 font-normal ${s.input}`} value={form.follow_message} onChange={edit('follow_message')} />
               </label>
             )}
           </div>
-          <label className={label}>2. {form.follow_first ? 'After they follow, send this direct message' : 'Send this direct message'}
-            <span className={hint}>Write {'{link}'} where the link should be. Each person gets it once per post.</span>
+          <label className={label}>2. {form.follow_first ? 'If they answer, send this direct message' : 'Send this direct message'}
+            <span className={hint}>{'{link}'} becomes the button "Open website". Each person gets it once per post.</span>
             <Textarea rows={7} className={`mt-1 font-normal ${s.input}`} value={form.message} onChange={edit('message')} />
           </label>
           <label className={label}>Link
@@ -140,10 +140,10 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
           <div><p className={`text-xs ${s.muted}`}>Comment</p><p>{[keywords[0], form.any && '🔥'].filter(Boolean).join(' or ') || '…'}</p></div>
           {form.follow_first && <div><p className={`text-xs mb-1 ${s.muted}`}>First message</p>
             <div className={`rounded-2xl px-3 py-2 ${s.soft}`}><p className="whitespace-pre-wrap break-words">{form.follow_message}</p>
-              <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open profile</p></div>
-            <p className={`mt-1.5 w-fit ml-auto rounded-full border px-3 py-1 text-xs ${s.border}`}>I follow you</p></div>}
-          {preview.trim() && <div><p className={`text-xs mb-1 ${s.muted}`}>{form.follow_first ? 'After they follow' : 'Direct message'}</p>
-            <p className={`rounded-2xl px-3 py-2 whitespace-pre-wrap break-words ${s.soft}`}>{preview.split('{link}').join('https://os.drawlead.com/api/go/…')}</p></div>}
+              <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open profile</p>{form.link.trim() && <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>I follow you</p>}</div></div>}
+          {preview.trim() && <div><p className={`text-xs mb-1 ${s.muted}`}>{form.follow_first ? 'If they answer' : 'Direct message'}</p>
+            <div className={`rounded-2xl px-3 py-2 ${s.soft}`}><p className="whitespace-pre-wrap break-words">{preview.split('{link}').join('').trim()}</p>
+              {preview.includes('{link}') && <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open website</p>}</div></div>}
           {replies[0] && <div><p className={`text-xs ${s.muted}`}>Public reply</p><p className="break-words">{replies[0]}</p></div>}
         </div>
       </div>
