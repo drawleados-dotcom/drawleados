@@ -1,8 +1,9 @@
 """
 My AI Agents: comments on our Instagram posts, and automatic replies.
 
-A flow belongs to one post: when a comment has one of its keywords, the person
-gets one direct message with our link, and then a public reply. The owner writes
+A flow belongs to one post and has a keyword, the word the reel asks for. By
+default any comment counts (an emoji, "hi"); it can be limited to the keywords.
+The person gets one direct message with our link, and then a public reply. The owner writes
 or checks a flow and switches it on; after that it runs by itself.
 
 Rules kept here, not in a prompt:
@@ -28,7 +29,7 @@ import random
 import re
 import secrets
 from datetime import datetime, timedelta
-from typing import Any, List
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -51,8 +52,11 @@ PER_ROUND = 20
 REPLY_MAX = 300
 MESSAGE_MAX = 1000  # bytes, Instagram's limit
 ASK_MAX = 600  # characters; Instagram allows 640 above a button
+ASK_DEFAULT = ('Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, '
+               'then come back and tap "I follow you" or answer DONE. We will send you the link right away.')
 REMINDERS = 2  # for someone who answers without following
 ANSWER_WINDOW = timedelta(hours=23)  # Instagram allows 24 hours after the person wrote
+PLACEHOLDER = re.compile(r"\[[^\[\]\n]*\blink\b[^\[\]\n]*\]", re.I)
 BOTS = re.compile(r"bot|crawl|spider|preview|facebookexternalhit|meta-external|whatsapp|slack|curl|python|wget", re.I)
 
 
@@ -75,6 +79,7 @@ async def _live_accounts() -> List[dict]:
 
 class FlowIn(BaseModel):
     enabled: bool = False
+    any_comment: Optional[bool] = None  # True = any comment counts, not only the keywords
     keywords: List[str] = []  # none = every comment
     replies: List[str] = []  # one is picked at random
     message: str = ""
@@ -95,6 +100,10 @@ def _flow(data: dict) -> dict:
         raise HTTPException(status_code=400, detail="A keyword can have at most 40 characters")
     if any(len(r) > REPLY_MAX for r in replies):
         raise HTTPException(status_code=400, detail=f"A public reply can have at most {REPLY_MAX} characters")
+    # Flows from before this choice say nothing: they keep answering only their keywords.
+    any_comment = not keywords if data.get("any_comment") is None else bool(data["any_comment"])
+    if not any_comment and not keywords:
+        raise HTTPException(status_code=400, detail="Write at least one word, or switch on Any comment")
     if not message and not replies:
         raise HTTPException(status_code=400, detail="Write a public reply or a direct message")
     if link and not agents.http_url(link):
@@ -112,7 +121,7 @@ def _flow(data: dict) -> dict:
         raise HTTPException(status_code=400, detail="Write the message that asks people to follow")
     if len(ask) > ASK_MAX or "{link}" in ask:
         raise HTTPException(status_code=400, detail=f"The follow message can have at most {ASK_MAX} characters and no {{link}}")
-    return {"keywords": keywords, "replies": replies, "message": message, "link": link, "follow_first": follow_first, "follow_message": ask}
+    return {"any_comment": any_comment, "keywords": keywords, "replies": replies, "message": message, "link": link, "follow_first": follow_first, "follow_message": ask}
 
 
 def _short(code: str) -> str:
@@ -137,7 +146,7 @@ async def save_flow(post_id: str, data: dict, enabled: bool, by: str) -> dict:
 
 
 def _matches(flow: dict, text: str) -> bool:
-    return not flow["keywords"] or any(
+    return bool(flow.get("any_comment")) or not flow["keywords"] or any(
         re.search(rf"(?<!\w){re.escape(k.casefold())}(?!\w)", text.casefold()) for k in flow["keywords"])
 
 
@@ -524,7 +533,7 @@ async def list_flows(request: Request, account: str = ""):
     out = []
     for p in sorted((agents._show(p) for p in posts), key=lambda p: f"{p['date'] or '9999'} {p['time']}"):
         r = stats.get(p["post_id"], {})
-        out.append({**{k: p[k] for k in ("post_id", "topic", "date", "time", "format", "status", "link")}, "flow": flows.get(p["post_id"]),
+        out.append({**{k: p[k] for k in ("post_id", "topic", "date", "time", "format", "status", "link", "keyword", "keyword_link")}, "flow": flows.get(p["post_id"]),
                     "comments": counts.get(p["post_id"], 0), **{k: r.get(k, 0) for k in ("people", "sent", "asked", "clicked")}})
     s = await agents.get_settings()
     return agents._out({"posts": out, "booking_url": s["booking_url"], "test_mode": agents.ig_test_mode(acct)})
@@ -533,6 +542,9 @@ async def list_flows(request: Request, account: str = ""):
 @ai_auto_reply_router.put("/ai-agents/instagram/flows/{post_id}")
 async def put_flow(post_id: str, payload: FlowIn, request: Request):
     user = await agents._require(request)
+    left = PLACEHOLDER.search(payload.message) if payload.enabled else None
+    if left:  # a note from the draft, such as "[paste the LINK here]"
+        raise HTTPException(status_code=400, detail=f"The message still says {left.group()}. Write {{link}} there and put the address in the Link box.")
     return await save_flow(post_id, payload.model_dump(), payload.enabled, user.get("name", ""))
 
 
@@ -550,7 +562,10 @@ async def _tool_save_flow(args: dict) -> dict:
         post_id = str(args.get("post_id") or "")
         if (await agents.db.ai_reply_flows.find_one({"post_id": post_id}) or {}).get("enabled"):
             raise HTTPException(status_code=409, detail="This automatic reply is already on. Only the user can change it.")
-        await save_flow(post_id, args, False, "Claude")
+        if not _clean(args.get("keywords"), 1):
+            raise HTTPException(status_code=400, detail="Choose the word people are asked to comment")
+        ask = {"follow_first": bool(str(args.get("message") or "").strip()), "follow_message": ASK_DEFAULT}
+        await save_flow(post_id, {"any_comment": True, **ask, **args}, False, "Claude")
         return {"saved": True, "status": "off until the user checks it and switches it on in Instagram Agent, Auto Reply"}
     return await agents._agent_call(args, work)
 
@@ -558,16 +573,17 @@ async def _tool_save_flow(args: dict) -> dict:
 AUTO_REPLY_TOOLS: List[dict] = [{
     "name": "ai_agents_save_auto_reply",
     "description": (
-        "Prepare the automatic reply for one Instagram post: a comment with a keyword gets a direct message with a link and a public reply. "
+        "Prepare the automatic reply for one Instagram post: people who comment get a direct message with a link and a public reply. Choose the keyword yourself. By default any comment counts, also an emoji. "
         "It stays off until the user switches it on. Ask people in the caption to comment the keyword. Never invent facts, client names, results or prices."),
     "input_schema": {"type": "object", "required": ["post_id", "keywords", "replies", "message"], "properties": {
         "post_id": {"type": "string"},
-        "keywords": {"type": "array", "items": {"type": "string"}, "description": "1-10 words; any one of them in a comment starts the reply"},
+        "keywords": {"type": "array", "items": {"type": "string"}, "description": "The word the post asks people to comment, plus other spellings (also in Tamil script), 1-10 in all"},
+        "any_comment": {"type": "boolean", "description": "Default true: any comment gets the message. false = only comments with a keyword"},
         "replies": {"type": "array", "items": {"type": "string"}, "description": f"1-5 versions of the public reply, max {REPLY_MAX} characters each, such as 'Sent you a message!'"},
         "message": {"type": "string", "description": "The direct message, under 900 characters, with {link} where the link belongs. Say that it is an automatic message."},
         "link": {"type": "string", "description": "https link; the app shortens it and counts clicks"},
-        "follow_first": {"type": "boolean", "description": "true = first ask the person to follow us; the message with the link goes out after they follow and answer"},
-        "follow_message": {"type": "string", "description": f"Needed with follow_first, max {ASK_MAX} characters, no link: ask to follow, then to tap 'I follow you' or answer DONE. The app adds a button to our profile."},
+        "follow_first": {"type": "boolean", "description": "Default true: first ask the person to follow us; the message with the link goes out after they follow and answer. Send false only if the user asks for that"},
+        "follow_message": {"type": "string", "description": f"Optional, there is a standard text. Max {ASK_MAX} characters, no link: ask to follow, then to tap 'I follow you' or answer DONE. The app adds a button to our profile."},
     }},
     "handler": _tool_save_flow,
 }]

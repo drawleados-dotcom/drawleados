@@ -178,7 +178,7 @@ const SeriesForm = ({ channel, account, month, item, onDone }) => {
         <div className={`rounded-lg border p-3 space-y-3 ${s.border}`}>
           <div className="flex items-center justify-between gap-3">
             <div><p id="series-reply" className="text-sm font-medium">Send a link to people who comment</p>
-              <p className={`text-sm ${s.muted}`}>Each post has its own keyword and link. It switches on when you approve the post.</p></div>
+              <p className={`text-sm ${s.muted}`}>Any comment gets it, also an emoji. Each post still has its own word and link. It switches on when you approve the post.</p></div>
             <Switch aria-labelledby="series-reply" checked={form.reply.on} onCheckedChange={(on) => setReply({ on })} />
           </div>
           {form.reply.on && (

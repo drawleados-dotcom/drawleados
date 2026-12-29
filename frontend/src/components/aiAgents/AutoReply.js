@@ -14,7 +14,7 @@ import { Empty, errorText, PRIMARY, Tag, useStyles, when } from './shared';
 const FIRST = {
   keywords: [],
   replies: ['Sent you a message! Please check your inbox.', 'Done! Please check your messages.'],
-  follow_first: false,
+  follow_first: true,
   follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, then come back and tap "I follow you" or answer DONE. We will send you the link right away.',
   message: 'Hi! Thanks for your comment. This is an automatic message.\n\nHere is the link:\n{link}\n\nReply here if you have a question.',
 };
@@ -22,9 +22,12 @@ const MESSAGE = { sent: 'Message sent', asked: 'Asked to follow', failed: 'Messa
 const postDay = (p) => (p.date ? `${new Date(`${p.date}T00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${p.time}` : 'No date yet');
 const rate = (p) => (p.sent ? `${Math.round((p.clicked / p.sent) * 100)}%` : '–');
 
+// On unless it was switched off here. Drafts from before this default (no any_comment yet) start with it too.
+const startsWithFollow = (flow) => !!flow.follow_first || (flow.any_comment === undefined && !flow.enabled);
+
 const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
   const s = useStyles();
-  const [form, setForm] = useState({ keywords: start.keywords.join(', '), replies: start.replies.join('\n'), message: start.message, link: start.link, follow_first: !!start.follow_first, follow_message: start.follow_message || FIRST.follow_message });
+  const [form, setForm] = useState({ any: start.any_comment ?? (!start.enabled || !start.keywords.length), keywords: start.keywords.join(', '), replies: start.replies.join('\n'), message: start.message, link: start.link, follow_first: startsWithFollow(start), follow_message: start.follow_message || FIRST.follow_message });
   const [dirty, setDirty] = useState(!post.flow);
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState([]);
@@ -35,14 +38,16 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
   const keywords = form.keywords.split(',').map((k) => k.trim()).filter(Boolean);
   const replies = form.replies.split('\n').map((r) => r.trim()).filter(Boolean);
   const edit = (k) => (e) => { setForm({ ...form, [k]: e.target.value }); setDirty(true); };
-  const who = keywords.length ? `Everyone who comments ${keywords.map((k) => `"${k}"`).join(' or ')}` : 'EVERYONE who comments anything';
+  const who = !form.any ? `Everyone who comments ${keywords.map((k) => `"${k}"`).join(' or ')}` : 'EVERYONE who comments anything';
 
   const save = async (enabled) => {
-    const what = form.follow_first ? 'is asked to follow you, and gets the link after that,' : form.message.trim() ? 'gets this message' : 'gets this public reply';
-    if (enabled && (!on || !keywords.length) && !window.confirm(`${who} on this post ${what} automatically, without asking you again. Continue?`)) return;
+    if (!form.any && !keywords.length) { toast.error('Write at least one word, or switch on "Any comment"'); return; }
+    const follow = form.follow_first && !!form.message.trim(); // nothing to send after the follow without a message
+    const what = follow ? 'is asked to follow you, and gets the link after that,' : form.message.trim() ? 'gets this message' : 'gets this public reply';
+    if (enabled && (!on || (form.any && !post.flow.any_comment)) && !window.confirm(`${who} on this post ${what} automatically, without asking you again. Continue?`)) return;
     setBusy(true);
     try {
-      await api.put(`/ai-agents/instagram/flows/${post.post_id}`, { enabled, keywords, replies, message: form.message, link: form.link, follow_first: form.follow_first, follow_message: form.follow_message });
+      await api.put(`/ai-agents/instagram/flows/${post.post_id}`, { enabled, any_comment: form.any, keywords, replies, message: form.message, link: form.link, follow_first: follow, follow_message: form.follow_message });
       toast.success(enabled === on ? 'Saved' : enabled ? 'Automatic reply is on' : 'Automatic reply is off');
       setDirty(false);
       await onSaved();
@@ -72,8 +77,12 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
       </div>
       <div className="grid lg:grid-cols-[1fr_320px] gap-5 items-start">
         <div className={`rounded-xl border p-5 space-y-4 ${s.card}`}>
-          <label className={label}>1. When a comment has one of these words
-            <span className={hint}>Separate words with commas. Leave it empty to answer every comment.</span>
+          <div className={`rounded-lg border p-4 flex items-start justify-between gap-4 ${s.border}`}>
+            <div><p id="any-comment" className={label}>1. Any comment gets the message</p><p className={hint}>An emoji, "hi" or anything else. Each person gets it once per post.</p></div>
+            <Switch aria-labelledby="any-comment" checked={form.any} onCheckedChange={(any) => { setForm({ ...form, any }); setDirty(true); }} />
+          </div>
+          <label className={label}>{form.any ? 'Word you ask for in the reel' : 'Only comments with one of these words'}
+            <span className={hint}>{form.any ? 'Claude chooses it with the reel. Other comments get the message too.' : 'Separate words with commas. Capital and small letters count as the same.'}</span>
             <Input className={`mt-1 font-normal ${s.input}`} placeholder="ERP, PRICE" value={form.keywords} onChange={edit('keywords')} />
           </label>
           <div className={`rounded-lg border p-4 space-y-3 ${s.border}`}>
@@ -105,7 +114,7 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
         </div>
         <div className={`rounded-xl border p-5 text-sm space-y-3 ${s.card} ${s.text}`}>
           <h3 className="font-medium">Example</h3>
-          <div><p className={`text-xs ${s.muted}`}>Comment</p><p>{keywords[0] || 'Nice post'}</p></div>
+          <div><p className={`text-xs ${s.muted}`}>Comment</p><p>{[keywords[0], form.any && '🔥'].filter(Boolean).join(' or ') || '…'}</p></div>
           {form.follow_first && <div><p className={`text-xs mb-1 ${s.muted}`}>First message</p>
             <div className={`rounded-2xl px-3 py-2 ${s.soft}`}><p className="whitespace-pre-wrap break-words">{form.follow_message}</p>
               <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open profile</p></div>
@@ -147,20 +156,20 @@ const AutoReply = ({ account }) => {
   if (post) {
     // A new one starts from the texts used last; keywords are chosen per post.
     const last = data.posts.map((p) => p.flow).filter(Boolean).sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))[0];
-    const start = post.flow || { ...FIRST, link: data.booking_url || '', ...(last && { replies: last.replies, message: last.message, link: last.link, follow_first: last.follow_first, follow_message: last.follow_message }) };
+    const start = post.flow || { ...FIRST, ...(last && { replies: last.replies, message: last.message, follow_message: last.follow_message || FIRST.follow_message }), keywords: post.keyword ? [post.keyword] : [], link: post.keyword_link || last?.link || data.booking_url || '' };
     return <Editor key={post.post_id} post={post} start={start} testMode={data.test_mode} canReply={account.can_reply} onBack={() => open()} onSaved={load} />;
   }
   if (!data.posts.length) return <Empty title="No Instagram posts yet">Add a post in Calendar first. Then set up its automatic reply here.</Empty>;
   const posts = [...data.posts].sort((a, b) => (b.flow?.enabled ? 1 : 0) - (a.flow?.enabled ? 1 : 0));
   return (
     <div className="space-y-4">
-      <p className={`text-sm max-w-[68ch] ${s.muted}`}>Someone comments your keyword, and the app sends them your link in a direct message and replies to the comment. Choose a post to set it up.</p>
+      <p className={`text-sm max-w-[68ch] ${s.muted}`}>Someone comments on your post, and the app sends them your link in a direct message and replies to the comment. Choose a post to set it up.</p>
       <div className={`rounded-xl border px-4 ${s.card} ${s.text}`}>
         {posts.map((p) => (
           <button key={p.post_id} type="button" onClick={() => open(p.post_id)} data-testid={`flow-${p.post_id}`} className={`w-full text-left py-3 border-t first:border-t-0 flex items-center gap-3 ${s.border}`}>
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-medium break-words">{p.topic || 'Post without a title'}</span>
-              <span className={`block text-xs ${s.muted}`}>{postDay(p)}{p.status === 'published' ? ', posted' : ''}{p.flow?.keywords.length ? `. Keyword: ${p.flow.keywords.join(', ')}` : p.flow ? '. Every comment' : ''}</span>
+              <span className={`block text-xs ${s.muted}`}>{postDay(p)}{p.status === 'published' ? ', posted' : ''}{(p.flow?.keywords[0] || p.keyword) && `. Word: ${(p.flow?.keywords.length ? p.flow.keywords : [p.keyword]).join(', ')}`}{p.flow && (p.flow.any_comment || !p.flow.keywords.length) && '. Any comment'}</span>
               {(p.comments > 0 || p.people > 0) && <span className={`block text-xs mt-0.5 tabular-nums ${s.muted}`}>{p.comments} comments, {p.asked > 0 ? `${p.asked} asked to follow, ` : ''}{p.sent} messages sent, {p.clicked} opened the link ({rate(p)})</span>}
             </span>
             {p.flow ? <Tag color={p.flow.enabled ? '#15803d' : '#71717a'}>{p.flow.enabled ? 'On' : 'Off'}</Tag> : <span className="text-sm text-[#6366f1] shrink-0">Set up</span>}

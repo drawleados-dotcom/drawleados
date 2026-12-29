@@ -1459,6 +1459,45 @@ def test_keyword_gets_one_message_then_a_reply(env):
     assert env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["clicks"] == 2
 
 
+def test_any_comment_gets_the_message(env):
+    texts = ["🔥", "❤️❤️", "hi", "வணக்கம்", "", "."]
+    comments = [insta_comment(str(n), t, f"p{n}") for n, t in enumerate(texts)]
+    flow_env(env, comments, flow={**FLOW, "any_comment": True})  # the word is kept, and is not needed
+    round_(env)
+    comments.append(insta_comment("9", "👍", "p0"))  # the same person again
+    round_(env)
+    assert len(dms(env)) == len(texts) and insta_comments(env)["9"]["auto"] == "repeat"
+
+
+def test_any_comment_or_only_the_words(env):
+    flow_env(env, [insta_comment("1", "🔥")])
+    round_(env)
+    assert not env.sent  # saved before the choice existed: only its words
+    put = lambda **kw: env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, **kw})
+    assert put(any_comment=False, keywords=[]).status_code == 400
+    assert put(any_comment=False).json()["any_comment"] is False and put(keywords=[]).json()["any_comment"] is True
+    assert put(enabled=False).status_code == 200
+    draft = {k: FLOW[k] for k in ("replies", "message", "link")}
+    assert tool("ai_agents_save_auto_reply", post_id="ig1", keywords=[], **draft)["error"]
+    assert tool("ai_agents_save_auto_reply", post_id="ig1", keywords=["SHOP"], **draft)["saved"]
+    f = run(env.db.ai_reply_flows.find_one({"post_id": "ig1"}))
+    assert (f["any_comment"], f["keywords"], f["enabled"]) == (True, ["SHOP"], False)
+    assert f["follow_first"] and "follow us" in f["follow_message"]
+    assert tool("ai_agents_save_auto_reply", post_id="ig1", keywords=["SHOP"], follow_first=False, **draft)["saved"]
+    assert run(env.db.ai_reply_flows.find_one({"post_id": "ig1"}))["follow_first"] is False
+    assert tool("ai_agents_save_auto_reply", post_id="ig1", keywords=["SHOP"], replies=["Thanks!"], message="")["saved"]  # a public reply only
+
+
+def test_link_note_in_the_draft_is_not_sent(env):
+    flow_env(env, [], flow=None)
+    put = lambda **kw: env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, **kw})
+    for note in ("[இங்க LINK paste பண்ணுங்க]", "[paste the link here]"):
+        r = put(message=f"Hi {note}")
+        assert r.status_code == 400 and note in r.json()["detail"]
+        assert put(message=f"Hi {note}", enabled=False).status_code == 200  # a draft may keep it
+    assert put(message="Hi [PDF] {link}").status_code == 200
+
+
 ASK = {**FLOW, "follow_first": True, "follow_message": "Please follow us, then answer DONE"}
 
 
@@ -1797,7 +1836,7 @@ def test_approving_switches_the_keyword_reply_on(env):
     p = next(x for x in insta_posts(env) if x["post_id"] == p["post_id"])
     assert ok(p)["approved"] == 1
     f = run(env.db.ai_reply_flows.find_one({"post_id": p["post_id"]}))
-    assert f["enabled"] and f["keywords"] == ["W01"] and f["link"] == "https://drawlead.com/shop" and f["follow_first"]
+    assert f["enabled"] and f["any_comment"] and f["keywords"] == ["W01"] and f["link"] == "https://drawlead.com/shop" and f["follow_first"]
     # One set up by hand stays as it is.
     assert env.api.put(f"/ai-agents/instagram/flows/{q['post_id']}", json=FLOW).status_code == 200
     tool("ai_agents_update_post", post_id=q["post_id"], link="https://drawlead.com/y")

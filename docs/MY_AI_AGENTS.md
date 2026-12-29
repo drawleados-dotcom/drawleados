@@ -110,10 +110,11 @@ How it works:
 
 - **Comments**: comments on posts made from this app are read about once a minute, for 30 days after
   posting. Reply, or let Claude suggest a reply (API key, within the daily limit), and send it from here.
-- **Auto Reply**: per post, choose keywords, a direct message with a link, and public replies. Nothing
+- **Auto Reply**: per post, a word to comment, a direct message with a link, and public replies. *Any comment*
+  is on by default, so an emoji or "hi" gets the message too; switch it off to answer only the words. Nothing
   runs until you switch it on; after that it needs no approval. Claude can prepare one with
   `ai_agents_save_auto_reply`, always switched off.
-- **Ask to follow first** (per post, optional): the first message asks for a follow and has a button to
+- **Ask to follow first** (per post, on by default): the first message asks for a follow and has a button to
   your profile. Instagram says whether someone follows only after they wrote to you, so the person taps
   *I follow you* or answers anything. The app checks, then sends the link, or reminds them at most twice.
   Someone who already follows and wrote to you before gets the link at once. If Instagram refuses to say,

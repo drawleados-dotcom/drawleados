@@ -340,7 +340,7 @@ async def approve_plan(payload: PostIds, request: Request):
 # ============================ the automatic reply ============================
 
 async def _reply_of(post: dict) -> Optional[dict]:
-    """What the series wants sent to people who comment this post's keyword."""
+    """What the series wants sent to people who comment on this post. Its keyword is the word the caption asks for; any comment counts."""
     if not post.get("series_id") or not post.get("keyword"):
         return None
     s = await agents.db.ai_series.find_one({"series_id": post["series_id"]}) or {}
@@ -349,7 +349,7 @@ async def _reply_of(post: dict) -> Optional[dict]:
         return None
     if "{link}" in r["message"] and not post.get("link"):
         raise HTTPException(status_code=400, detail="Add the link people get for the keyword first")
-    return {**r, "keywords": [post["keyword"]], "link": post.get("link") if "{link}" in r["message"] else ""}
+    return {**r, "any_comment": True, "keywords": [post["keyword"]], "link": post.get("link") if "{link}" in r["message"] else ""}
 
 
 async def switch_on_reply(post: dict):
