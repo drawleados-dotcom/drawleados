@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
-  AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, List, Loader2, MessageCircle, Pencil, Plus, Sparkles, Trash2, X,
+  AlertTriangle, CalendarClock, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, Layers, List, Loader2, MessageCircle, Pencil, Plus, Sparkles, Trash2, X,
 } from 'lucide-react';
 import api, { API_BASE } from '../../utils/api';
 import { Button } from '../ui/button';
@@ -11,6 +11,7 @@ import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import PostComments from './PostComments';
+import { CalendarDialog, scheduleText, SeriesDialog } from './Series';
 import { Empty, errorText, PRIMARY, Tag, useStyles } from './shared';
 
 // Dates and times here are always India time, the same as the server's.
@@ -69,7 +70,15 @@ const openClaude = (text) => {
   window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
   toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
 };
-const isPlan = (p) => p.format === 'reel' && p.video?.status !== 'ready'; // approved before its video exists
+const isPlan = (p) => p.format === 'reel' && !p.series_id && p.video?.status !== 'ready'; // approved before its video exists; a series has its own way
+const seriesPrompt = (channel, account, name, month, videos, dates) => {
+  const at = `series "${name}", month ${month} and ${where(channel, account)}`;
+  return videos
+    ? `Use the Drawlead tools. Call ai_agents_series with ${at}. For every post whose next step is "make the video", make the video in the style of this series, one after the other, and upload each one with ai_agents_video_upload. Then tell me which ones are done. I will approve them in Drawlead OS.`
+    : `Use the Drawlead tools to plan my "${name}" series for ${monthText(month)} on ${whose(channel, account)}. Call ai_agents_series with ${at} first. These dates need a post: ${dates.join(', ')}. Choose a different subject for each. Show me a short plan (date, title, keyword), and after I say yes save them all with ai_agents_save_posts and this series name. Do not make videos yet: I check the plan in Drawlead OS first.`;
+};
+const planStage = (p) => (p.status === 'draft' && p.format === 'reel' && !['ready', 'fetching'].includes(p.video?.status) ? p.plan : undefined);
+const badge = (p) => ({ waiting: { label: 'Check the plan', color: '#7c3aed' }, ok: { label: 'Video to make', color: '#0f766e' } }[planStage(p)] || STATUS[p.status] || STATUS.draft);
 
 // The server draws the slide; it needs our login, so it can't be a plain <img src>.
 const SlideImage = ({ post, index = 0, width, className = '' }) => {
@@ -113,7 +122,7 @@ const toForm = (post, month, channel) => {
   return {
     topic: post.topic || '', body: post.body || '', format: post.format || CHANNEL[channel].formats[0], theme: post.theme || 'dark',
     date: post.post_id ? post.date || '' : post.date || first, time: post.time || '09:30',
-    video: post.video || null, script: post.video_script || '',
+    video: post.video || null, script: post.video_script || '', keyword: post.keyword || '', link: post.keyword_link || '',
     slides: (post.slides || (channel === 'instagram' ? [blankSlide()] : [])).map((x) => ({ ...x, points: (x.points || []).join('\n') })),
   };
 };
@@ -185,12 +194,13 @@ const PostEditor = ({ post, month, channel, account, onClose, onSaved }) => {
     const data = {
       channel, account, topic: form.topic, body: form.body, format: form.format, theme: form.theme,
       ...(form.format === 'reel' && { video_script: form.script, ...(form.video?.media_id && { video_id: form.video.media_id }) }),
+      ...(post.series_id && { keyword: form.keyword, keyword_link: form.link }),
       planned_at: form.date ? toInstant(form.date, form.time || '09:30') : null,
       slides: shown.map((x) => ({ ...x, points: x.points.split('\n').map((t) => t.trim()).filter(Boolean) })),
     };
     try {
       const res = await (post.post_id ? api.put(`/ai-agents/posts/${post.post_id}`, data) : api.post('/ai-agents/posts', data));
-      toast.success(post.status === 'scheduled' ? 'Saved. Approve it again to put it back on the schedule.' : 'Saved');
+      toast.success(res.data.status === 'scheduled' ? 'Saved. It stays approved.' : post.status === 'scheduled' ? 'Saved. Approve it again to put it back on the schedule.' : 'Saved');
       onSaved(res.data);
     } catch (e) {
       toast.error(errorText(e, 'Could not save the post'));
@@ -222,6 +232,12 @@ const PostEditor = ({ post, month, channel, account, onClose, onSaved }) => {
               </select></label>
           )}
         </div>
+        {post.series_id && channel === 'instagram' && (
+          <div className="grid sm:grid-cols-[1fr_2fr] gap-3">
+            <label className={label}>Keyword to comment<Input className={`mt-1 ${s.input}`} maxLength={40} value={form.keyword} onChange={(e) => set({ keyword: e.target.value })} /></label>
+            <label className={label}>Link they get<Input type="url" placeholder="https://" className={`mt-1 ${s.input}`} value={form.link} onChange={(e) => set({ link: e.target.value.trim() })} /></label>
+          </div>
+        )}
         {form.format === 'reel' && <VideoField video={form.video} onBusy={setBusy} onChange={(video) => set({ video })} />}
         <label className={label}>{channel === 'instagram' ? 'Caption' : 'Post'}
           <Textarea rows={10} className={`mt-1 ${s.input}`} value={form.body} onChange={(e) => set({ body: e.target.value })} /></label>
@@ -293,7 +309,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
   const [slide, setSlide] = useState(0);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setSlide(0); }, [post.post_id]);
-  const st = STATUS[post.status] || STATUS.draft;
+  const st = badge(post);
   const base = `/ai-agents/posts/${post.post_id}`;
   const count = post.slides.length;
   const index = Math.min(slide, Math.max(0, count - 1));
@@ -312,7 +328,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
   };
   const canApprove = ['draft', 'failed', 'tested'].includes(post.status);
   const { name } = CHANNEL[post.channel];
-  const noVideo = isPlan(post);
+  const noVideo = post.format === 'reel' && post.video?.status !== 'ready';
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className={`${s.card} ${s.text} max-w-4xl max-h-[92vh] overflow-y-auto`} aria-describedby={undefined} data-testid="post-viewer">
@@ -342,21 +358,24 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
           )}
           <div className="min-w-0 max-w-[68ch] text-sm">
             <p className="whitespace-pre-wrap break-words">{post.body}</p>
+            {post.keyword && <p className={`mt-4 break-words ${s.muted}`}>Comment <span className={`font-medium ${s.text}`}>{post.keyword}</span> to get {post.keyword_link ? <a className="text-[#6366f1] underline break-all" href={post.keyword_link} target="_blank" rel="noopener noreferrer">{post.keyword_link}</a> : 'a link (not added yet)'}</p>}
             {post.video_script && (
               <details className="mt-4" open={noVideo}><summary className="cursor-pointer font-medium">Video script</summary>
                 <p className={`mt-1 whitespace-pre-wrap break-words ${s.muted}`}>{post.video_script}</p></details>
             )}
-            {post.format === 'reel' && EDITABLE.includes(post.status) && isFuture(post) && (!noVideo || post.status === 'making') && (
+            {post.format === 'reel' && !post.series_id && EDITABLE.includes(post.status) && isFuture(post) && (!noVideo || post.status === 'making') && (
               <ChangeReel key={`${post.post_id}${post.status}`} busy={busy} onSend={(text) => act(() => api.post(`${base}/change`, { text }), 'Saved. Claude can make the new video now.')} />
             )}
           </div>
         </div>
         {post.status === 'published' && post.channel === 'linkedin' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
         <div className={`flex flex-wrap items-center gap-2 border-t pt-4 ${s.border}`}>
-          {canApprove && (isFuture(post)
-            ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />{noVideo ? 'Approve plan' : 'Approve'}</Button>
+          {planStage(post) === 'waiting' && <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => api.post('/ai-agents/plan-ok', { post_ids: [post.post_id] }), 'Plan approved')}><Check className="h-4 w-4 mr-1.5" />Approve the plan</Button>}
+          {canApprove && noVideo && post.series_id && post.video?.status !== 'fetching' && <Button size="sm" variant={planStage(post) === 'waiting' ? 'outline' : undefined} className={planStage(post) === 'waiting' ? s.outline : PRIMARY} onClick={() => onEdit(post)}>Add the video</Button>}
+          {canApprove && (!noVideo || isPlan(post)) && (isFuture(post)
+            ? <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => onApprove([post]))}><Check className="h-4 w-4 mr-1.5" />{isPlan(post) ? 'Approve plan' : 'Approve'}</Button>
             : <Button size="sm" className={PRIMARY} onClick={() => onEdit(post)}>{post.date ? 'Choose a new date' : 'Choose a date'}</Button>)}
-          {canApprove && noVideo && post.video?.status !== 'fetching' && <Button size="sm" variant="outline" className={s.outline} onClick={() => onEdit(post)}>Upload my own video</Button>}
+          {canApprove && isPlan(post) && post.video?.status !== 'fetching' && <Button size="sm" variant="outline" className={s.outline} onClick={() => onEdit(post)}>Upload my own video</Button>}
           {['scheduled', 'making'].includes(post.status) && <Button size="sm" variant="outline" className={s.outline} disabled={busy} onClick={() => act(() => api.post(`${base}/unschedule`), 'Approval removed')}>Remove approval</Button>}
           {EDITABLE.includes(post.status) && (
             <>
@@ -393,11 +412,11 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
 
 // ============== LIST AND MONTH ==============
 
-const canApproveNow = (p) => p.status === 'draft' && isFuture(p);
+const canApproveNow = (p) => p.status === 'draft' && isFuture(p) && (p.format !== 'reel' || p.video?.status === 'ready' || isPlan(p));
 
 const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
   const s = useStyles();
-  const st = STATUS[post.status] || STATUS.draft;
+  const st = badge(post);
   return (
     <div className={`flex items-start gap-3 py-3 border-t first:border-t-0 ${s.border}`} data-testid={`post-${post.post_id}`}>
       <Checkbox aria-label={`Select ${post.topic || 'post'}`} className="mt-1 shrink-0" checked={checked} disabled={!EDITABLE.includes(post.status)} onCheckedChange={onCheck} />
@@ -407,9 +426,11 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
           <span className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${s.muted}`}>
             {post.time && <span className="tabular-nums">{post.time}</span>}
             <Tag color={st.color}>{st.label}</Tag>
+            {post.series && <span className={`font-medium ${s.text}`}>{post.series}</span>}
             <span>{FORMAT[post.format]}{post.reel_no ? ` ${post.reel_no}` : ''}{post.format === 'carousel' && `, ${post.slides.length} slides`}</span>
-            {post.format === 'reel' && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : post.video?.status === 'failed' ? 'The video did not arrive' : 'Plan only, no video yet'}</span>}
+            {post.format === 'reel' && !planStage(post) && !['ready', 'removed'].includes(post.video?.status) && <span>{post.video?.status === 'fetching' ? 'Getting the video' : post.video?.status === 'failed' ? 'The video did not arrive' : isPlan(post) ? 'Plan only, no video yet' : 'Needs a video'}</span>}
             {post.change_request && <span>Change asked</span>}
+            {post.keyword && <span>Keyword: {post.keyword}{post.keyword_link ? '' : ' (no link yet)'}</span>}
             {post.auto_reply && <span>Auto reply on</span>}
             {post.comments_waiting > 0 && <span className="text-[#6366f1] font-medium">{post.comments_waiting} to reply</span>}
           </span>
@@ -450,9 +471,9 @@ const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
           <div key={date || `x${i}`} className={`min-h-[104px] p-1.5 border-r border-b space-y-1 ${s.border} ${date ? '' : s.soft}`}>
             {date && <span className={`inline-block text-xs tabular-nums px-1.5 py-0.5 rounded-full ${date === today ? 'bg-[#6366f1] text-white' : s.muted}`}>{Number(date.slice(8))}</span>}
             {date && posts.filter((p) => p.date === date).map((p) => (
-              <button key={p.post_id} type="button" onClick={() => onOpen(p.post_id)} title={`${p.topic || 'Post'} (${STATUS[p.status]?.label})`}
+              <button key={p.post_id} type="button" onClick={() => onOpen(p.post_id)} title={`${p.series ? `${p.series}: ` : ''}${p.topic || 'Post'} (${badge(p).label})`}
                 className={`flex items-center gap-1.5 w-full text-left text-xs rounded px-1.5 py-1 ${s.soft} ${s.text}`}>
-                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: STATUS[p.status]?.color }} />
+                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: badge(p).color }} />
                 <span className="tabular-nums shrink-0">{p.time}</span><span className="truncate">{p.topic || p.body}</span>
               </button>
             ))}
@@ -482,10 +503,14 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   const [openId, setOpenId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [sets, setSets] = useState({ series: [], calendars: [] });
+  const [dialog, setDialog] = useState(''); // series, add or change
   const wanted = useRef(month); // ignore a slow answer for a month we already left
   wanted.current = month;
 
   const load = useCallback(() => {
+    api.get('/ai-agents/series', { params: { month, channel, account: igId } })
+      .then((r) => { if (wanted.current === month) setSets(r.data); }).catch((e) => toast.error(errorText(e, 'Could not load the series')));
     api.get('/ai-agents/posts', { params: { month, channel, account: igId } })
       .then((r) => { if (wanted.current === month) setPosts(r.data.map((p) => ({ ...p, sign }))); })
       .catch((e) => { if (wanted.current === month) { setPosts((p) => p || []); toast.error(errorText(e, 'Could not load the posts')); } });
@@ -504,10 +529,17 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
     return () => clearInterval(timer);
   }, [fetching, load]);
   const reload = () => { load(); onChanged(); };
+  const cal = sets.calendars.find((c) => c.calendar_id === params.get('cal'));
+  const goCal = (id) => { setPicked([]); setFilter('all'); setParams({ tab: channel, view: 'calendar', month, ...(id && { cal: id }) }); };
   const goMonth = (m) => setParams({ tab: channel, view: 'calendar', month: m });
 
-  const dated = useMemo(() => (posts || []).filter((p) => p.date).sort(byTime), [posts]);
-  const undated = useMemo(() => (posts || []).filter((p) => !p.date), [posts]);
+  const calId = cal?.calendar_id;
+  const mine = useMemo(() => {
+    const names = Object.fromEntries(sets.series.map((x) => [x.series_id, x.name]));
+    return (posts || []).filter((p) => !calId || p.calendar_id === calId).map((p) => ({ ...p, series: calId ? '' : names[p.series_id] || '' }));
+  }, [posts, sets, calId]);
+  const dated = useMemo(() => mine.filter((p) => p.date).sort(byTime), [mine]);
+  const undated = useMemo(() => mine.filter((p) => !p.date), [mine]);
   const test = FILTERS.find((f) => f.key === filter).test;
   const shown = dated.filter(test);
   const shownUndated = undated.filter(test);
@@ -559,6 +591,39 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
       reload();
     }
   };
+  const plans = all.filter((p) => planStage(p) === 'waiting');
+  const videos = all.filter((p) => planStage(p) === 'ok');
+  const approvePlans = async () => {
+    if (!window.confirm(`Approve the plan of ${plans.length} ${plans.length === 1 ? 'post' : 'posts'}? Claude may then make the videos. Nothing is posted yet.`)) return;
+    setBusy(true);
+    try {
+      await api.post('/ai-agents/plan-ok', { post_ids: plans.map((p) => p.post_id) });
+      toast.success('Plan approved');
+    } catch (e) {
+      toast.error(errorText(e, 'Could not approve. Please try again.'));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+  const removeCal = async () => {
+    if (!window.confirm(`Remove the ${cal.name} calendar of ${monthText(month)}? Its posts that have not gone out are deleted. This can't be undone.`)) return;
+    try {
+      await api.delete(`/ai-agents/calendars/${calId}`);
+      toast.success('Removed');
+      goCal();
+    } catch (e) {
+      toast.error(errorText(e, 'Could not remove it. Please try again.'));
+    }
+    reload();
+  };
+  const askSeries = (forVideos) => {
+    const link = sets.series.find((x) => x.series_id === cal.series_id)?.claude_link;
+    const text = seriesPrompt(channel, igId && accountName, cal.name, month, forVideos, empty);
+    navigator.clipboard?.writeText(text).catch(() => {});
+    window.open(link || `https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    toast.success(link ? 'Your Claude chat is open. Paste the copied request there.' : 'Claude is open in a new tab. The request is also copied, in case the box is empty.');
+  };
   const askClaude = () => {
     const text = dated.length ? fillPrompt(channel, igId && accountName, month, empty) : claudePrompt(channel, igId && accountName, month);
     openClaude(text);
@@ -571,7 +636,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   const isPast = month < istNow().slice(0, 7);
   // Every day should have a post, so the ones without are listed too.
   const today = istNow().slice(0, 10);
-  const empty = dated.length ? datesOf(month).filter((d) => d > today && !dated.some((p) => p.date === d)) : [];
+  const empty = cal ? cal.dates.filter((d) => d > today && !dated.some((p) => p.date === d)) : dated.length && !sets.calendars.length ? datesOf(month).filter((d) => d > today && !dated.some((p) => p.date === d)) : [];
   const days = [...new Set([...shown.map((p) => p.date), ...(filter === 'all' ? empty : [])])].sort();
 
   return (
@@ -582,7 +647,8 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
         <Button variant="outline" size="icon" className={s.outline} aria-label="Next month" onClick={() => goMonth(addMonths(month, 1))}><ChevronRight className="h-4 w-4" /></Button>
         <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button variant="outline" className={s.outline} onClick={() => setEditing({})}><Plus className="h-4 w-4 mr-1.5" />New post</Button>
-          {!isPast && posts !== null && (!dated.length || empty.length > 0) && (
+          <Button variant="outline" className={s.outline} onClick={() => setDialog('series')} data-testid="open-series"><Layers className="h-4 w-4 mr-1.5" />Series</Button>
+          {!isPast && posts !== null && !sets.series.length && (!dated.length || empty.length > 0) && (
             <Button className={PRIMARY} onClick={askClaude}><Sparkles className="h-4 w-4 mr-1.5" />
               {dated.length ? `Write ${empty.length} empty ${empty.length === 1 ? 'day' : 'days'} with Claude` : `Write ${dayText(`${month}-01`, { month: 'long' })} with Claude`}</Button>
           )}
@@ -595,6 +661,25 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
           <Button size="sm" className={PRIMARY} onClick={() => openClaude(reelPrompt(igId && accountName))}><Sparkles className="h-4 w-4 mr-1.5" />Make {toMake === 1 ? 'it' : 'them'} with Claude</Button>
         </div>
       )}
+      {sets.series.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Content calendars">
+          {[{ calendar_id: '', name: 'All' }, ...sets.calendars].map((c) => (
+            <button key={c.calendar_id} type="button" aria-pressed={(calId || '') === c.calendar_id} onClick={() => goCal(c.calendar_id)} data-testid={`cal-${c.name}`}
+              className={`text-sm px-3 py-1.5 rounded-md border ${(calId || '') === c.calendar_id ? 'border-[#6366f1] text-[#6366f1] font-medium' : `${s.border} ${s.text}`}`}>{c.name}</button>
+          ))}
+          {!isPast && <Button size="sm" variant="ghost" className="text-[#6366f1]" onClick={() => setDialog('add')} data-testid="add-calendar"><Plus className="h-4 w-4 mr-1.5" />Add content calendar</Button>}
+        </div>
+      )}
+      {cal && (
+        <div className={`flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 ${s.card}`}>
+          <span className={`text-sm mr-auto ${s.text}`}>{scheduleText(cal)}. {dated.length} of {cal.dates.length} posts planned.</span>
+          {!isPast && <Button size="sm" variant="outline" className={s.outline} onClick={() => setDialog('change')}><CalendarClock className="h-4 w-4 mr-1.5" />Change schedule</Button>}
+          <Button size="sm" variant="outline" className={s.outline} onClick={removeCal}><Trash2 className="h-4 w-4 mr-1.5" />Remove</Button>
+          {plans.length > 0 && <Button size="sm" className={PRIMARY} disabled={busy} onClick={approvePlans}><Check className="h-4 w-4 mr-1.5" />Approve the plan ({plans.length})</Button>}
+          {!isPast && empty.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(false)}><Sparkles className="h-4 w-4 mr-1.5" />Plan {empty.length} {empty.length === 1 ? 'post' : 'posts'} with Claude</Button>}
+          {!isPast && videos.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(true)}><Sparkles className="h-4 w-4 mr-1.5" />Make {videos.length} {videos.length === 1 ? 'video' : 'videos'} with Claude</Button>}
+        </div>
+      )}
 
       {lateForLogin > 0 && (
         <div className={`flex items-start gap-2 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>
@@ -603,8 +688,8 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
         </div>
       )}
 
-      {posts === null ? <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} /> : all.length === 0 ? (
-        <Empty title={`No posts for ${monthText(month)}`}>{isPast ? 'Nothing was planned in this month.' : 'Claude can plan and write the whole month. It asks a few questions first, then the posts appear here for approval.'}</Empty>
+      {posts === null ? <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} /> : all.length === 0 && !cal ? (
+        <Empty title={`No posts for ${monthText(month)}`}>{isPast ? 'Nothing was planned in this month.' : sets.series.length ? 'Press Add content calendar and choose a series.' : 'Claude can plan and write the whole month. It asks a few questions first, then the posts appear here for approval.'}</Empty>
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2">
@@ -650,7 +735,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
               {shownUndated.map(row)}
             </section>
           )}
-          {view === 'month' ? <MonthGrid month={month} posts={shown} empty={filter === 'all' ? empty : []} onOpen={setOpenId} onAdd={(date) => setEditing({ date })} /> : days.map((date) => (
+          {view === 'month' ? <MonthGrid month={month} posts={shown} empty={filter === 'all' && !cal ? empty : []} onOpen={setOpenId} onAdd={(date) => setEditing({ date })} /> : days.map((date) => (
             <section key={date} className={`rounded-xl border px-4 py-1 sm:flex sm:gap-5 ${s.card}`} data-testid={`day-${date}`}>
               <h3 className={`shrink-0 sm:w-16 pt-3 ${s.text}`}>
                 <span className="text-2xl font-semibold tabular-nums leading-none">{Number(date.slice(8))}</span>
@@ -658,10 +743,10 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
               </h3>
               <div className="min-w-0 flex-1">
                 {shown.filter((p) => p.date === date).map(row)}
-                {filter === 'all' && empty.includes(date) && (
+                {filter === 'all' && empty.includes(date) && (cal ? <p className={`py-3 text-sm ${s.muted}`}>No post yet</p> : (
                   <div className={`flex items-center justify-between gap-3 py-3 text-sm ${s.muted}`}>No post yet
                     <Button size="sm" variant="outline" className={s.outline} onClick={() => setEditing({ date })}><Plus className="h-4 w-4 mr-1.5" />Add post</Button></div>
-                )}
+                ))}
               </div>
             </section>
           ))}
@@ -669,6 +754,11 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
         </>
       )}
 
+      {dialog === 'series' && <SeriesDialog channel={channel} account={igId} month={isPast ? '' : month} onCalendar={(c) => { setDialog(''); reload(); goCal(c.calendar_id); }} series={sets.series} onClose={() => setDialog('')} onChanged={load} />}
+      {(dialog === 'add' || (dialog === 'change' && cal)) && (
+        <CalendarDialog month={month} monthName={monthText(month)} calendar={dialog === 'change' ? cal : null} series={sets.series} used={sets.calendars.map((c) => c.series_id)}
+          onClose={() => setDialog('')} onSeries={() => setDialog('series')} onSaved={(c) => { setDialog(''); reload(); goCal(c.calendar_id); }} />
+      )}
       {open && !editing && (
         <PostViewer post={open} onClose={() => setOpenId(null)} onMove={setOpenId} onEdit={setEditing} onApprove={approveOne} reload={reload}
           position={{ n: at + 1 || 1, total: Math.max(inOrder.length, 1), prev: inOrder[at - 1]?.post_id, next: at >= 0 ? inOrder[at + 1]?.post_id : undefined }} />

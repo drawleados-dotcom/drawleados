@@ -88,6 +88,24 @@ How it works:
 - Instagram fetches pictures and videos from a random address that works for a few hours.
 - Videos are kept in MongoDB and removed 7 days after posting, or after 2 days if no post uses them.
 
+### Series and content calendars
+
+- **Series** (Calendar tab): the same kind of post again and again, such as E-commerce, OS or Automation.
+  Name, subject, style, usual time and days, the Claude chat that knows the style, and the message for
+  people who comment. Saving locks it; unlock to edit.
+- **Add content calendar**: put a series into a month, for the whole month, some posts, chosen weekdays or
+  dates picked in the month (*Choose dates*, also when making a new series).
+  A month can have many. Each has a tab; **All** shows everything by date.
+- **Change schedule** moves every post that has not gone out, in the same order. Approved posts stay
+  approved. Changing only the date or time of one post keeps its approval too.
+- Steps of a reel: *Check the plan* → **Approve the plan** → *Video to make* → *Needs approval* → **Approve**.
+  Claude uses `ai_agents_series`, `ai_agents_add_series_calendar`, `ai_agents_save_posts` (with `series`),
+  and `ai_agents_video_upload` (a private address, one video, 3 hours). Claude's computer must be allowed to
+  reach `os.drawlead.com`; otherwise upload the video by hand.
+- Each post has a keyword and a link. Approving the post switches its automatic reply on. Without a link it
+  cannot be approved when the series message has `{link}`.
+- At most 10 posts a day per account. Collections: `ai_series`, `ai_series_calendars`.
+
 ### Comments and automatic replies
 
 - **Comments**: comments on posts made from this app are read about once a minute, for 30 days after

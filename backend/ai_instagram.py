@@ -345,6 +345,10 @@ async def start_upload(payload: UploadIn, request: Request):
 @ai_instagram_router.put("/ai-agents/media/{media_id}/{n}")
 async def upload_piece(media_id: str, n: int, request: Request):
     await agents._require(request)
+    return await save_piece(media_id, n, request)
+
+
+async def save_piece(media_id: str, n: int, request: Request) -> dict:
     return await _store_piece({"media_id": media_id}, n, request)
 
 

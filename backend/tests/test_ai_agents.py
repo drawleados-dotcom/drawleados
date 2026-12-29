@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ai_agents_routes as agents
 import ai_analytics
 import ai_auto_reply
+import ai_series
 import ai_comments
 import ai_email
 import ai_engine
@@ -62,6 +63,7 @@ def env(monkeypatch):
         await agents.ensure_indexes()
         await ai_instagram.ensure_indexes()
         await ai_auto_reply.ensure_indexes()
+        await ai_series.ensure_indexes()
         await ai_email.ensure_indexes()
         await db.users.insert_one(dict(BOSS))
     run(seed())
@@ -71,6 +73,7 @@ def env(monkeypatch):
     app.include_router(ai_analytics.ai_analytics_router)
     app.include_router(ai_instagram.ai_instagram_router)
     app.include_router(ai_auto_reply.ai_auto_reply_router)
+    app.include_router(ai_series.ai_series_router)
     app.include_router(ai_email.ai_email_router)
     ai_engine.init_ai_engine(db)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -79,7 +82,7 @@ def env(monkeypatch):
 
 
 def tool(name, user=BOSS, **args):
-    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS + ai_auto_reply.AUTO_REPLY_TOOLS + ai_email.EMAIL_TOOLS if t["name"] == name)
+    handler = next(t["handler"] for t in agents.AGENT_TOOLS + ai_comments.COMMENT_TOOLS + ai_analytics.ANALYTICS_TOOLS + ai_auto_reply.AUTO_REPLY_TOOLS + ai_series.SERIES_TOOLS + ai_email.EMAIL_TOOLS if t["name"] == name)
     return run(handler({**args, "_actor": user}))
 
 
@@ -362,9 +365,9 @@ def test_bad_calendar_posts_are_refused_one_by_one(env, bad, why):
     assert len(r["saved"]) == 1 and why in r["not_saved"][0]["reason"]
 
 
-def test_at_most_five_posts_a_day(env):
-    r = tool("ai_agents_save_posts", posts=[cal_post(1, f"{h:02d}:00") for h in range(8, 14)])
-    assert len(r["saved"]) == 5 and len(r["not_saved"]) == 1
+def test_at_most_ten_posts_a_day(env):
+    r = tool("ai_agents_save_posts", posts=[cal_post(1, f"{h:02d}:00") for h in range(8, 19)])
+    assert len(r["saved"]) == 10 and len(r["not_saved"]) == 1
 
 
 def test_approve_all_uses_calendar_times_and_skips_changed_posts(env):
@@ -435,7 +438,7 @@ def test_bulk_delete_keeps_posted_ones(env):
 def test_posting_times_setting(env):
     assert env.api.put("/ai-agents/settings", json={"post_times": ["18:00", "09:00", "09:00"]}).json()["post_times"] == ["09:00", "18:00"]
     assert len(tool("ai_agents_calendar", month=next_month())["open_slots"]) >= 56
-    for bad in ([], ["25:00"], ["9"], [f"{h}:00" for h in range(10, 16)]):
+    for bad in ([], ["25:00"], ["9"], [f"{h}:00" for h in range(10, 21)]):
         assert env.api.put("/ai-agents/settings", json={"post_times": bad}).status_code == 400
 
 
@@ -1665,6 +1668,162 @@ def test_flow_rules_and_claude_cannot_switch_on(env):
     assert put().status_code == 403 and env.api.get("/ai-agents/instagram/comments").status_code == 403
 
 
+# ---- Series and their content calendars
+
+REPLY = {"on": True, "message": "Here it is: {link}", "replies": ["Sent!"], "follow_first": True, "follow_message": "Please follow us first"}
+
+
+def next_ym():
+    return (datetime.now(agents.IST).replace(day=1) + timedelta(days=32)).strftime("%Y-%m")
+
+
+def series(env, name="E-commerce", **kw):
+    r = env.api.post("/ai-agents/series", json={"name": name, "brief": "One industry a day", "reply": REPLY, **kw})
+    assert r.status_code == 200, r.text
+    return r.json()["series_id"]
+
+
+def calendar(env, sid, code=200, **kw):
+    r = env.api.post(f"/ai-agents/series/{sid}/calendars", json={"month": next_ym(), **kw})
+    assert r.status_code == code, r.text
+    return r.json()
+
+
+def plan(env, dates, name="E-commerce", **kw):
+    return tool("ai_agents_save_posts", channel="instagram", series=name, posts=[
+        {"date": d, "title": f"T{d}", "body": "Comment it", "format": "reel", "video_script": "S", "keyword": f"W{d[-2:]}", "link": "https://drawlead.com/x", **kw} for d in dates])
+
+
+def with_videos(env):
+    for p in run(env.db.ai_posts.find({}).to_list(99)):
+        run(env.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"video": {"status": "ready", "media_id": p["post_id"], "name": "a.mp4", "size": 9}}}))
+
+
+def test_series_is_locked_and_calendars_have_their_own_days(env):
+    insta_live(env)
+    sid, m = series(env), next_ym()
+    body = {"name": "Shop", "reply": REPLY}
+    assert env.api.put(f"/ai-agents/series/{sid}", json=body).status_code == 409  # locked
+    env.api.post(f"/ai-agents/series/{sid}/lock", json={"locked": False})
+    calendar(env, sid, 409)
+    assert env.api.put(f"/ai-agents/series/{sid}", json=body).json()["locked"]
+    assert env.api.post("/ai-agents/series", json={**body, "reply": {**REPLY, "message": ""}, "name": "Z"}).status_code == 400
+    assert env.api.post("/ai-agents/series", json=body).status_code == 409
+    assert calendar(env, sid, count=3)["dates"] == [f"{m}-01", f"{m}-02", f"{m}-03"]
+    calendar(env, sid, 409)  # one per month
+    weekend = {"kind": "weekdays", "days": [5, 6]}
+    aid = series(env, "Automation")
+    assert "Shop already" in calendar(env, aid, 409, pattern={"every": 1})["detail"]
+    a = calendar(env, aid, pattern=weekend, time="10:00")
+    assert env.api.put(f"/ai-agents/calendars/{a['calendar_id']}", json={"pattern": {"every": 1}, "time": "18:00"}).status_code == 409
+    auto = a["dates"]
+    assert 8 <= len(auto) <= 10 and all(datetime.strptime(d, "%Y-%m-%d").weekday() >= 5 for d in auto)
+    assert calendar(env, series(env, "OS"), start=f"{m}-02", pattern={"every": 3}, count=2, time="07:00")["dates"] == [f"{m}-02", f"{m}-05"]
+    bad = series(env, "Bad")
+    for kw in ({"month": "x"}, {"start": "2020-01-01"}, {"time": "25:00"}, {"pattern": {"kind": "weekdays", "days": []}}, {"pattern": {"every": 0}}, {"count": 99}):
+        calendar(env, bad, 400, **kw)
+    r = env.api.get("/ai-agents/series", params={"month": m}).json()
+    assert [c["name"] for c in r["calendars"]] == ["Shop", "Automation", "OS"]
+    insta_live(env, "88", "vinoth")
+    assert env.api.get("/ai-agents/series", params={"account": "88"}).json()["series"] == []
+    env.who["user"] = {**BOSS, "role": "admin"}
+    assert env.api.get("/ai-agents/series").status_code == 403
+
+
+def test_calendar_on_picked_dates(env):
+    insta_live(env)
+    sid, m = series(env), next_ym()
+    pick = lambda *d: {"kind": "dates", "dates": [f"{m}-{x}" for x in d]}
+    assert env.api.post("/ai-agents/series", json={"name": "Y", "reply": REPLY, "pattern": pick("01")}).status_code == 400  # a series is for every month
+    for bad in (pick(), {"kind": "dates", "dates": ["2020-01-01"]}, {"kind": "dates", "dates": ["x"]}):
+        calendar(env, sid, 400, pattern=bad)
+    c = calendar(env, sid, pattern=pick("05", "01", "03", "03"))
+    assert c["dates"] == [f"{m}-01", f"{m}-03", f"{m}-05"]
+    assert tool("ai_agents_series", series="E-commerce", month=m)["calendar"]["dates_without_post"] == c["dates"]
+    assert len(plan(env, [*c["dates"], f"{m}-02"])["saved"]) == 3
+    r = env.api.put(f"/ai-agents/calendars/{c['calendar_id']}", json={"time": "18:00", "pattern": pick("10", "12", "14", "20")})
+    assert r.json()["moved"] == 3 and sorted(p["date"][-2:] for p in insta_posts(env, month=m)) == ["10", "12", "14"]
+    series(env, "OS")
+    assert len(tool("ai_agents_add_series_calendar", series="OS", month=m, dates=[f"{m}-02", f"{m}-04"])["dates"]) == 2
+
+
+def test_claude_plans_waits_then_uploads_the_video(env):
+    insta_live(env)
+    series(env)
+    m = next_ym()
+    assert not plan(env, [f"{m}-01"])["saved"]  # no calendar yet
+    assert len(tool("ai_agents_add_series_calendar", series="e-commerce", month=m, count=2)["dates"]) == 2
+    r = plan(env, [f"{m}-01", f"{m}-02", f"{m}-09"])
+    assert len(r["saved"]) == 2 and r["not_saved"][0]["date"] == f"{m}-09"
+    assert not plan(env, [f"{m}-01"])["saved"]  # again: refused
+    look = lambda: tool("ai_agents_series", series="E-commerce", month=m)
+    assert look()["calendar"]["dates_without_post"] == [] and "not said yes" in look()["posts"][0]["next_step"] and look()["posts"][0]["link"]
+    pid = r["saved"][0]["post_id"]
+    assert "error" in tool("ai_agents_video_upload", post_id=pid, size_bytes=len(MP4))
+    assert env.api.post("/ai-agents/plan-ok", json={"post_ids": [x["post_id"] for x in r["saved"]]}).json()["approved"] == 2
+    assert look()["posts"][0]["next_step"] == "make the video"
+    path = tool("ai_agents_video_upload", post_id=pid, size_bytes=len(MP4))["upload_url"].split("/api")[1]
+    env.who["user"] = {"role": ""}  # no login
+    assert env.api.put("/ai-agents/upload/wrong/0", content=MP4).status_code == 404
+    assert env.api.put(f"{path}/0", content=b"x" * len(MP4)).status_code == 400
+    assert env.api.put(f"{path}/0", content=MP4).status_code == 200 and env.api.post(f"{path}/finish").json()["saved"]
+    assert env.api.put(f"{path}/0", content=MP4).status_code == 404  # works once
+    env.who["user"] = BOSS
+    p = next(p for p in insta_posts(env, month=m) if p["post_id"] == pid)
+    assert p["video"]["status"] == "ready" and p["status"] == "draft" and "approval" in look()["posts"][0]["next_step"]
+
+
+def test_changing_the_schedule_moves_what_is_left(env):
+    insta_live(env)
+    c, m = calendar(env, series(env), count=3), next_ym()
+    plan(env, c["dates"])
+    with_videos(env)
+    get = lambda: sorted(insta_posts(env, month=m), key=lambda p: p["date"])
+    a, b, _ = get()
+    assert env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": x["post_id"], "rev": x["rev"]} for x in (a, b)]}).json()["approved"] == 2
+    run(env.db.ai_posts.update_one({"post_id": a["post_id"]}, {"$set": {"status": "published"}}))
+    put = lambda **kw: env.api.put(f"/ai-agents/calendars/{c['calendar_id']}", json=kw)
+    r = put(time="09:00", start=f"{m}-01", pattern={"every": 5})
+    assert r.status_code == 200 and r.json()["moved"] == 2
+    now = get()
+    assert [(p["date"][-2:], p["time"], p["status"]) for p in now] == [("01", "18:00", "published"), ("06", "09:00", "scheduled"), ("11", "09:00", "draft")]
+    raw = run(env.db.ai_posts.find_one({"post_id": b["post_id"]}))
+    assert raw["scheduled_at"] == raw["planned_at"]
+    assert put(count=1).status_code == 400  # two posts, one date
+    env.api.post("/ai-agents/posts", json={"channel": "instagram", "body": "x", "format": "reel", "planned_at": f"{m}-06T10:00:00+05:30"})
+    assert put(time="10:00", start=f"{m}-01", pattern={"every": 5}).status_code == 409
+    # One post alone: a new time keeps the approval, new words do not.
+    p = now[1]
+    edit = {"body": p["body"], "topic": p["topic"], "format": "reel", "video_script": "S", "keyword": p["keyword"], "keyword_link": p["keyword_link"], "planned_at": f"{m}-20T12:00:00+05:30"}
+    e = env.api.put(f"/ai-agents/posts/{p['post_id']}", json=edit).json()
+    assert (e["status"], e["date"], e["time"]) == ("scheduled", f"{m}-20", "12:00")
+    assert env.api.put(f"/ai-agents/posts/{p['post_id']}", json={**edit, "keyword": "OTHER"}).json()["status"] == "draft"
+    assert env.api.delete(f"/ai-agents/calendars/{c['calendar_id']}").json()["deleted_posts"] == 2
+    assert a["post_id"] in [p["post_id"] for p in get()]
+
+
+def test_approving_switches_the_keyword_reply_on(env):
+    insta_live(env)
+    c = calendar(env, series(env), count=2)
+    plan(env, c["dates"], link="")
+    with_videos(env)
+    p, q = sorted(insta_posts(env, month=next_ym()), key=lambda p: p["date"])
+    ok = lambda p: env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]}]}).json()
+    assert "link" in ok(p)["skipped"][0]["reason"]
+    assert tool("ai_agents_update_post", post_id=p["post_id"], link="http://drawlead.com")["error"]
+    assert tool("ai_agents_update_post", post_id=p["post_id"], link="https://drawlead.com/shop")["saved"]
+    assert ok(p)["skipped"]  # changed since it was seen
+    p = next(x for x in insta_posts(env) if x["post_id"] == p["post_id"])
+    assert ok(p)["approved"] == 1
+    f = run(env.db.ai_reply_flows.find_one({"post_id": p["post_id"]}))
+    assert f["enabled"] and f["keywords"] == ["W01"] and f["link"] == "https://drawlead.com/shop" and f["follow_first"]
+    # One set up by hand stays as it is.
+    assert env.api.put(f"/ai-agents/instagram/flows/{q['post_id']}", json=FLOW).status_code == 200
+    tool("ai_agents_update_post", post_id=q["post_id"], link="https://drawlead.com/y")
+    assert ok(next(x for x in insta_posts(env) if x["post_id"] == q["post_id"]))["approved"] == 1
+    assert run(env.db.ai_reply_flows.find_one({"post_id": q["post_id"]}))["keywords"] == ["ERP"]
+
+
 # ---- Email Agent
 
 def email_env(env, emails=30, companies=2, live=True, **plan):
@@ -1978,3 +2137,16 @@ def test_inbox_answer_format():
     ("Morals General Contracting", "Morals General Contracting"), ("Costco", "Costco"), ("(LLC)", "(LLC)")])
 def test_company_name_in_an_email(full, short):
     assert ai_email._short_name(full) == short
+
+
+def test_series_reels_keep_their_own_two_approvals(env):
+    insta_live(env)
+    p = reel_plan(env)
+    run(env.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"series_id": "series_x", "plan": "ok"}}))
+    r = approve_plan(env, p)
+    assert r["approved"] == 0 and r["skipped"][0]["reason"] == "Add the video first"
+    assert tool("ai_agents_next_reel")["reel"] is None
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/change", json={"text": "x"}).status_code == 400
+    env.api.put(f"/ai-agents/posts/{p['post_id']}", json={"body": "x", "video_id": upload_video(env)})
+    assert reel_now(env, p)["status"] == "draft"
+    assert approve_plan(env, reel_now(env, p)) == {"approved": 1, "making": 0, "skipped": []}
