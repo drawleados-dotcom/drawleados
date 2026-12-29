@@ -60,7 +60,7 @@ CHANNELS = {
 }
 POST_FORMATS = CHANNELS["linkedin"]["formats"]
 HASHTAGS_MAX = 30  # Instagram refuses more
-MAX_POSTS_PER_DAY = 5
+MAX_POSTS_PER_DAY = 10
 TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 TICK_SECONDS = 30
 STUCK_AFTER = timedelta(minutes=10)
@@ -647,6 +647,8 @@ def _rev(post: dict) -> str:
             post.get("topic") or "", _post_time(post).isoformat(timespec="seconds") if _post_time(post) else ""]
     if post.get("format") == "reel":
         seen.append((post.get("video") or {}).get("media_id") or "")
+    if post.get("keyword") or post.get("link"):
+        seen += [post.get("keyword") or "", post.get("link") or ""]
     return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -660,7 +662,7 @@ def _show(post: dict) -> dict:
     when = _post_time(post)
     video = {k: v for k, v in (post.get("video") or {}).items() if k in ("status", "name", "size", "error")}
     local = when.astimezone(IST) if when else None
-    return _out({"format": "text", "slides": [], "theme": "dark", "planned_at": None, "channel": "linkedin", "video_script": "", **post, "video": video or None,
+    return _out({"format": "text", "slides": [], "theme": "dark", "planned_at": None, "channel": "linkedin", "video_script": "", "keyword": "", **post, "keyword_link": post.get("link") or "", "video": video or None,
                  "link": _link(post), "rev": _rev(post),
                  "date": local.strftime("%Y-%m-%d") if local else None, "time": local.strftime("%H:%M") if local else None})
 
@@ -679,7 +681,7 @@ def _between(start: datetime, end: datetime) -> dict:
 
 
 async def add_post(body: str, topic: str, by: str, planned_at: Optional[datetime] = None, visual: Optional[dict] = None,
-                   channel: str = "linkedin", video: Optional[dict] = None, video_script: str = "", ig_id: str = "") -> dict:
+                   channel: str = "linkedin", video: Optional[dict] = None, video_script: str = "", ig_id: str = "", extra: Optional[dict] = None) -> dict:
     now = _now()
     visual = visual or _visual(None, None, None, channel)
     is_reel = visual["format"] == "reel"
@@ -687,10 +689,20 @@ async def add_post(body: str, topic: str, by: str, planned_at: Optional[datetime
         "post_id": f"aipost_{uuid.uuid4().hex[:12]}", "channel": channel, "topic": _text(topic, 200), "body": _body(body, channel),
         **visual, "video": video if is_reel else None, "video_script": _text(video_script, 5000) if is_reel else "", **UNAPPROVED, "planned_at": planned_at, "linkedin_urn": "",
         "created_by": by, "created_at": now, "updated_at": now, "published_at": None,
-        **({"ig_id": ig_id} if channel == "instagram" else {}),
+        **({"ig_id": ig_id} if channel == "instagram" else {}), **(extra or {}),
     }
     await db.ai_posts.insert_one(dict(doc))
     return doc
+
+
+def _keyword(keyword: Any, link: Any) -> dict:
+    """The word people comment on this post, and the link they get for it."""
+    keyword, link = _text(keyword, 41), str(link or "").strip()
+    if len(keyword) > 40:
+        raise HTTPException(status_code=400, detail="A keyword can have at most 40 characters")
+    if link and not (link.startswith("https://") and http_url(link)):
+        raise HTTPException(status_code=400, detail="The link must start with https://")
+    return {"keyword": keyword, "link": link}
 
 
 class PostIn(BaseModel):
@@ -704,6 +716,8 @@ class PostIn(BaseModel):
     account: str = ""  # Instagram account id; fixed too
     video_id: Optional[str] = None  # a finished upload; "" takes the video away
     video_script: str = ""
+    keyword: str = ""
+    keyword_link: str = ""
 
 
 class ScheduleIn(BaseModel):
@@ -772,6 +786,7 @@ async def _need_account(user: dict, post_ids: List[str]):
 
 async def _approve(post_id: str, rev: str, when: Optional[datetime], user: dict) -> dict:
     """Approve exactly the version the person saw. `when` None = its calendar time."""
+    from ai_series import switch_on_reply
     post = await _post(post_id)
     if _rev(post) != rev:
         raise HTTPException(status_code=409, detail="The post has changed. Refresh the page and try again.")
@@ -779,8 +794,11 @@ async def _approve(post_id: str, rev: str, when: Optional[datetime], user: dict)
         raise HTTPException(status_code=400, detail="Add the video first")
     when = _future(when or _post_time(post))
     account = {"ig_id": await _ig_of(post, user["user_id"])} if post.get("channel") == "instagram" else {}
+    if post["status"] not in EDITABLE:
+        raise HTTPException(status_code=409, detail="The post has changed. Refresh the page and try again.")
+    await switch_on_reply(post)
     return await _move_post(post_id, EDITABLE, {
-        **account,
+        **account, **({"plan": "ok"} if post.get("plan") else {}),
         "status": "scheduled", "scheduled_at": when, "planned_at": when, "approved_by": user.get("name", ""),
         "owner_id": user["user_id"], "error": ""}, {"updated_at": post["updated_at"]})
 
@@ -860,7 +878,7 @@ async def slide_image(post_id: str, index: int, request: Request, w: int = post_
 
 @ai_agents_router.put("/posts/{post_id}")
 async def edit_post(post_id: str, payload: PostIn, request: Request):
-    """Saving always takes the approval away: the new version needs its own."""
+    """Saving takes the approval away: the new version needs its own. Only a new date or time keeps it."""
     from ai_instagram import ready_video
     await _require(request)
     post = await _post(post_id)
@@ -879,6 +897,12 @@ async def edit_post(post_id: str, payload: PostIn, request: Request):
             fields["video_script"] = _text(payload.video_script, 5000)
     if "planned_at" in given:
         fields["planned_at"] = _future(payload.planned_at) if payload.planned_at else None
+    if post.get("series_id") and given & {"keyword", "keyword_link"}:
+        fields.update(_keyword(payload.keyword, payload.keyword_link))
+    when = fields["planned_at"]
+    same_script = fields.get("video_script", post.get("video_script")) == post.get("video_script")
+    if post["status"] == "scheduled" and when and same_script and _rev({**post, **fields, "scheduled_at": None}) == _rev({**post, "scheduled_at": None, "planned_at": when}):
+        return await _move_post(post_id, ["scheduled"], {"planned_at": when, "scheduled_at": when}, {"updated_at": post["updated_at"]})
     return await _move_post(post_id, EDITABLE, fields)
 
 
@@ -1287,6 +1311,8 @@ async def _tool_save_posts(args: dict) -> dict:
         from ai_instagram import linked_video
         channel = _channel(args.get("channel"))
         acct = await _tool_account(args, channel)
+        import ai_series
+        cals = await ai_series.for_saving(args, channel, acct, {str((p if isinstance(p, dict) else {}).get("date"))[:7] for p in posts}) if args.get("series") else None
         saved, failed = [], []
         for raw in posts:
             raw = raw if isinstance(raw, dict) else {}
@@ -1294,14 +1320,20 @@ async def _tool_save_posts(args: dict) -> dict:
             try:
                 if not _text(raw.get("title"), 200):
                     raise HTTPException(status_code=400, detail="title is missing")
+                extra = _keyword(raw.get("keyword"), raw.get("link")) if cals is not None else {}
+                if cals is not None:
+                    extra.update(ai_series.slot_in(cals, raw))
+                    raw = {**raw, "time": extra.pop("time")}
+                    if raw.get("format") == "reel":
+                        extra["plan"] = "waiting"
                 when, visual = _slot(raw.get("date"), raw.get("time")), _visual(raw.get("format"), raw.get("slides"), raw.get("theme"), channel)
                 await _check_slot(when, "", _on(channel, acct))
                 video = linked_video(raw["video_url"]) if raw.get("video_url") and visual["format"] == "reel" else None
-                p = await add_post(raw.get("body"), raw["title"], "Claude", when, visual, channel, video, raw.get("video_script") or "", (acct or {}).get("ig_id", ""))
+                p = await add_post(raw.get("body"), raw["title"], "Claude", when, visual, channel, video, raw.get("video_script") or "", (acct or {}).get("ig_id", ""), extra)
                 saved.append({**label, "post_id": p["post_id"]})
             except HTTPException as e:
                 failed.append({**label, "reason": e.detail})
-        return {"saved": saved, "not_saved": failed, **({"account": acct["username"]} if acct else {}), "status": f"waiting for the user to approve in {CHANNELS[channel]['name']} Agent"}
+        return {"saved": saved, "not_saved": failed, **({"account": acct["username"]} if acct else {}), "status": f"waiting for the user to approve in {CHANNELS[channel]['name']} Agent" + (". Make no videos before the user says yes to the plan there." if cals else "")}
     return await _agent_call(args, work)
 
 
@@ -1325,6 +1357,10 @@ async def _tool_update_post(args: dict) -> dict:
                 fields["video_script"] = _text(args["video_script"], 5000)
         elif post.get("video"):
             fields.update(video=None, video_script="")
+        if "keyword" in args or "link" in args:
+            if not post.get("series_id"):
+                raise HTTPException(status_code=400, detail="keyword and link are only for series posts. Use ai_agents_save_auto_reply.")
+            fields.update(_keyword(args.get("keyword", post.get("keyword")), args.get("link", post.get("link"))))
         if args.get("date") or args.get("time"):
             now = _show(post)
             when = _slot(args.get("date") or now["date"], args.get("time") or now["time"])
@@ -1340,12 +1376,14 @@ async def _tool_update_post(args: dict) -> dict:
 _S = {"type": "string"}
 _POST_FIELDS = {
     "date": {"type": "string", "description": "2027-01-15"},
-    "time": {"type": "string", "description": "09:30, 24-hour India time"},
+    "time": {"type": "string", "description": "09:30, 24-hour India time. Needed, except for series posts."},
     "title": {"type": "string", "description": "Short title for the calendar; for a carousel LinkedIn shows it as the document title"},
     "body": {"type": "string", "description": "The post text: max 3000 characters on LinkedIn, 2200 on Instagram"},
     "format": {"type": "string", "enum": ["text", "image", "carousel", "reel"], "description": "text is only for LinkedIn, reel only for Instagram"},
     "video_url": {"type": "string", "description": "Reel only: direct https link to an MP4 or MOV file, at most 300 MB. The app fetches it."},
     "video_script": {"type": "string", "description": "Reel only: hook, scenes, words on screen, spoken words"},
+    "keyword": {"type": "string", "description": "Series posts only: the one word people comment to get the link"},
+    "link": {"type": "string", "description": "Series posts only: https link they get. Leave out if it is not online yet."},
     "theme": {"type": "string", "enum": list(post_cards.THEMES), "description": "Picture colours"},
     "slides": {
         "type": "array",
@@ -1416,8 +1454,9 @@ AGENT_TOOLS = [
     {
         "name": "ai_agents_save_posts",
         "description": "Save 1-15 LinkedIn or Instagram posts into the content calendar, each with its date, time and picture. Drafts only: the user approves them. Refuses a date and time that already has a post, so repeating a call is safe.",
-        "input_schema": {"type": "object", "properties": {"channel": _CHANNEL, "account": _ACCOUNT, "posts": {"type": "array", "items": {
-            "type": "object", "properties": _POST_FIELDS, "required": ["date", "time", "title", "body", "format"]}}}, "required": ["posts"]},
+        "input_schema": {"type": "object", "properties": {"channel": _CHANNEL, "account": _ACCOUNT,
+            "series": {"type": "string", "description": "Name of the series, when saving into its content calendar; the calendar then gives the time. See ai_agents_series."}, "posts": {"type": "array", "items": {
+            "type": "object", "properties": _POST_FIELDS, "required": ["date", "title", "body", "format"]}}}, "required": ["posts"]},
         "handler": _tool_save_posts,
     },
     {

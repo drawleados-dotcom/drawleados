@@ -342,6 +342,10 @@ async def start_upload(payload: UploadIn, request: Request):
 @ai_instagram_router.put("/ai-agents/media/{media_id}/{n}")
 async def upload_piece(media_id: str, n: int, request: Request):
     await agents._require(request)
+    return await save_piece(media_id, n, request)
+
+
+async def save_piece(media_id: str, n: int, request: Request) -> dict:
     m = await agents.db.ai_media.find_one({"media_id": media_id, "status": "uploading"})
     if not m or not 0 <= n * CHUNK < m["size"]:
         raise HTTPException(status_code=404, detail="Upload not found")

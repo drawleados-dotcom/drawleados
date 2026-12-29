@@ -50,6 +50,7 @@ from automation_routes import automation_router, init_automation_db
 from ai_agents_routes import ai_agents_router, init_ai_agents_db, ai_agents_scheduler_loop
 from ai_analytics import ai_analytics_router
 from ai_auto_reply import ai_auto_reply_router, auto_reply_loop
+from ai_series import ai_series_router
 from ai_comments import ai_comments_router
 from ai_email import ai_email_router, email_loop
 from ai_instagram import ai_instagram_router, instagram_loop
@@ -3153,6 +3154,7 @@ api_router.include_router(ai_comments_router)
 api_router.include_router(ai_analytics_router)
 api_router.include_router(ai_instagram_router)
 api_router.include_router(ai_auto_reply_router)
+api_router.include_router(ai_series_router)
 api_router.include_router(ai_email_router)
 api_router.include_router(recruitment_router)
 api_router.include_router(sales_kit_router)

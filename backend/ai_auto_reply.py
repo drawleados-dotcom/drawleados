@@ -576,6 +576,8 @@ AUTO_REPLY_TOOLS: List[dict] = [{
 async def auto_reply_loop():
     try:
         await ensure_indexes()
+        import ai_series
+        await ai_series.ensure_indexes()
     except Exception as e:
         logger.error(f"Auto reply indexes not created: {e}")
     await insta._every(20, read_comments, answer_comments, read_answers)
