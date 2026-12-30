@@ -848,9 +848,30 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
     const k = String(p.date).slice(0, 10);
     (permissionsByDate[k] = permissionsByDate[k] || []).push(p);
   });
+  // Saturdays/Sundays with no record are office-off days: one "Office leave"
+  // row each, from the first day with data this month up to today (a weekend
+  // that was worked already has its own record).
+  const weekOffRows = (() => {
+    const absentDates = new Set(absentDays.map(a => a.date));
+    const known = [...recordedDates, ...absentDates].sort();
+    if (known.length === 0) return [];
+    const pad = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+    const out = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const key = `${selectedYear}-${pad(selectedMonth)}-${pad(d)}`;
+      if (key < known[0] || key > todayKey || recordedDates.has(key) || absentDates.has(key)) continue;
+      const dow = new Date(selectedYear, selectedMonth - 1, d).getDay();
+      if (dow === 0 || dow === 6) out.push({ date: key, isWeekOffRow: true, weekOffLabel: dow === 6 ? 'Saturday office leave' : 'Sunday office leave' });
+    }
+    return out;
+  })();
   const historyRows = [
     ...filteredHistory,
     ...absentDays.filter(a => !recordedDates.has(a.date)).map(a => ({ date: a.date, leave_type: a.leave_type, isAbsentRow: true })),
+    ...weekOffRows,
   ].sort((a, b) => recordDateKey(b).localeCompare(recordDateKey(a)));
   const isPositiveBalance = finalBalance >= 0;
 
@@ -1116,6 +1137,19 @@ function AttendanceTab({ todayAttendance, attendanceHistory, attendanceSummary, 
                   const recordDate = new Date(record.date);
                   const dayName = recordDate.toLocaleDateString('en-US', { weekday: 'short' });
                   const absentInfo = absentByDate[recordDateKey(record)];
+                  if (record.isWeekOffRow) {
+                    return (
+                      <tr key={`off-${record.date}`} className={`border-b ${borderColor} bg-gray-500/5`} data-testid={`history-weekoff-${record.date}`}>
+                        <td className={`p-3 ${textPrimary} font-medium whitespace-nowrap`}>{formatDate(record.date)}</td>
+                        <td className={`p-3 ${textSecondary}`}>{dayName}</td>
+                        {Array.from({ length: 7 }).map((_, i) => (
+                          <td key={i} className={`p-3 ${textSecondary}`}>-</td>
+                        ))}
+                        <td className="p-3"><Badge className="bg-gray-500/20 text-gray-400 whitespace-nowrap">Office Leave</Badge></td>
+                        <td className={`p-3 text-sm ${textSecondary} whitespace-nowrap`}>{record.weekOffLabel}</td>
+                      </tr>
+                    );
+                  }
                   if (record.isAbsentRow || (absentInfo && !record.clock_in && !record.sessions?.length)) {
                     const leaveType = record.leave_type || absentInfo?.leave_type;
                     return (
