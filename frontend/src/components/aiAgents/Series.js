@@ -17,7 +17,7 @@ const FORMATS = { instagram: [['reel', 'Reels (video)'], ['image', 'Images'], ['
 const REPLY = {
   on: true, follow_first: true, replies: ['Sent you a message!', 'Check your messages!'],
   message: 'Thanks for your comment! Here is the link: {link}\n\nThis is an automatic message.',
-  follow_message: 'Thanks for your comment! Please follow us first, then tap "I follow you" and I will send the link.',
+  follow_message: 'Thanks for your comment! Please follow us first, then answer DONE and I will send the link.',
 };
 const BLANK = { name: '', brief: '', style: '', reel_prompt: '', reel_kit: '', claude_link: '', time: '18:00', pattern: DAILY };
 

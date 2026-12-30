@@ -1545,14 +1545,31 @@ def ig_person(cid="1", **kw):
     return {**insta_comment(cid, **kw), "from": {"id": "555", "username": "sam"}}
 
 
+def done_works(env):
+    run(env.db.ai_auto_replies.insert_one({"key": "old", "code": "old", "ig_id": "77", "post_id": "old", "message": "sent", "followed": True, "at": utc(days=-1)}))
+
+
+def test_second_button_until_an_answer_worked(env):
+    follow_env(env, [ig_person()], HTTPException(502, "consent"))
+    round_(env)
+    titles = lambda dm: [b["title"] for b in dm["message"]["attachment"]["payload"]["buttons"]]
+    assert titles(dms(env)[0]) == ["Follow", "I follow you"] and "/api/go/" in link_of(dms(env)[0])
+    env.follows, env.inbox = True, [("555", utc(seconds=9))]
+    inbox_round(env)
+    assert titles(dms(env)[1]) == ["Open website"]
+    run(ai_auto_reply._ask_follow({"ig_id": "77", "username": "drawlead", "access_token": "t"}, {"id": "9"}, ASK, "c"))
+    assert titles(dms(env)[2]) == ["Follow"]
+
+
 def test_follow_first_then_link(env):
     follow_env(env, [ig_person()], HTTPException(502, "User consent is required"))
+    done_works(env)
     inbox_round(env)
     assert "77/conversations" not in env.reads  # nobody is waiting
     round_(env)
     ask = dms(env)[0]
-    assert ask["recipient"] == {"comment_id": "1"} and "/api/go/" in link_of(ask)
-    assert [b["title"] for b in ask["message"]["attachment"]["payload"]["buttons"]] == ["Open profile", "I follow you"]
+    assert ask["recipient"] == {"comment_id": "1"} and "api/go" not in str(ask)
+    assert [b["title"] for b in ask["message"]["attachment"]["payload"]["buttons"]] == ["Follow"]
     assert ask["message"]["attachment"]["payload"]["buttons"][0]["url"] == "https://www.instagram.com/drawlead/"
     env.inbox = [("555", utc(minutes=-30)), ("999", utc(seconds=9))]  # an older message, and someone else
     inbox_round(env)
@@ -1596,11 +1613,42 @@ def test_follow_first_when_instagram_is_difficult(env):
     assert len(dms(env)) == 4 and "/api/go/" in dms(env)[3]["message"]["text"]  # they did what we asked; buttons refused, so text
 
 
-def test_follow_button_opens_the_link(env):
-    """Works without reading the inbox: open profile, come back, tap."""
+def test_link_goes_out_as_soon_as_they_follow(env):
+    follow_env(env, [ig_person()], HTTPException(502, "consent"))
+    done_works(env)
+    round_(env)
+    env.follows, env.inbox = False, [("555", utc(seconds=9))]  # DONE, but not following yet
+    inbox_round(env)
+    inbox_round(env)
+    assert len(dms(env)) == 2 and "api/go" not in str(dms(env))  # one reminder
+    env.follows = HTTPException(502, "no")
+    inbox_round(env)
+    assert len(dms(env)) == 2
+    env.follows = True  # nothing written again
+    inbox_round(env)
+    inbox_round(env)
+    assert len(dms(env)) == 3 and "/api/go/" in link_of(dms(env)[2])
+
+
+def test_button_text_and_old_wording(env):
+    flow_env(env, [insta_comment()], flow=None)
+    put = lambda **kw: env.api.put("/ai-agents/instagram/flows/ig1", json={**FLOW, **kw})
+    name = lambda link, button="": ai_auto_reply._button({"link": link, "button": button})
+    assert name("https://drawlead.com/book") == "Open website" and name("https://x.in/a.PDF?v=1") == name("https://drive.google.com/file/d/1") == "Open document"
+    assert put(button="x" * 21).status_code == 400 and put(button="Open link").json()["button"] == "Open link"
+    old = 'Follow பண்ணிட்டு "I follow you" அழுத்துங்க, இல்ல DONE-னு அனுப்புங்க.'
+    run(env.db.ai_reply_flows.update_one({}, {"$set": {"follow_message": old}}))
+    assert env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["flow"]["follow_message"] == "Follow பண்ணிட்டு DONE-னு அனுப்புங்க."
+    round_(env)
+    assert dms(env)[0]["message"]["attachment"]["payload"]["buttons"][0]["title"] == "Open link"
+    assert "I follow you" not in ai_auto_reply._ask_text(ai_auto_reply.ASK_DEFAULT) and '"Follow"' in ai_auto_reply.ASK_DEFAULT
+
+
+def test_buttons_sent_before_still_open_the_link(env):
+    """"I follow you" buttons that are already in people's messages."""
     follow_env(env, [ig_person()], HTTPException(502, "User consent is required"))
     round_(env)
-    path = link_of(dms(env)[0]).split("/api")[1]
+    path = "/go/" + run(env.db.ai_auto_replies.find_one({}))["code"]
     tap = lambda agent="Mozilla/5.0 (iPhone) Instagram 400": env.api.get(path, headers={"user-agent": agent}, follow_redirects=False)
     env.who["user"] = {"role": ""}
     assert tap().headers["location"] == "https://drawlead.com/book"  # Instagram can't say: let them in

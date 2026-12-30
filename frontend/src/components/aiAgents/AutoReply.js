@@ -15,19 +15,22 @@ const FIRST = {
   keywords: [],
   replies: ['Sent you a message! Please check your inbox.', 'Done! Please check your messages.'],
   follow_first: true,
-  follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, then come back and tap "I follow you" to open the link.',
+  follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Follow", then come back and answer DONE. We will send you the link right away.',
   message: 'Hi! Thanks for your comment. This is an automatic message.\n\nHere is the link:\n{link}\n\nReply here if you have a question.',
 };
 const MESSAGE = { sent: 'Message sent', asked: 'Asked to follow', failed: 'Message failed', unclear: 'Check your messages', sending: 'Sending', none: 'Public reply only' };
 const postDay = (p) => (p.date ? `${new Date(`${p.date}T00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${p.time}` : 'No date yet');
 const rate = (p) => (p.sent + p.asked ? `${Math.round((p.clicked / (p.sent + p.asked)) * 100)}%` : '–');
 
+// The same choice as the server makes when the button text is empty.
+const buttonFor = (link) => (/^https?:\/\/(docs|drive)\.google\.com\/|\.(pdf|docx?|pptx?|xlsx?)([?#]|$)/i.test(link.trim()) ? 'Open document' : 'Open website');
+
 // On unless it was switched off here. Drafts from before this default (no any_comment yet) start with it too.
 const startsWithFollow = (flow) => !!flow.follow_first || (flow.any_comment === undefined && !flow.enabled);
 
 const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
   const s = useStyles();
-  const [form, setForm] = useState({ any: start.any_comment ?? (!start.enabled || !start.keywords.length), keywords: start.keywords.join(', '), replies: start.replies.join('\n'), message: start.message, link: start.link, follow_first: startsWithFollow(start), follow_message: start.follow_message || FIRST.follow_message });
+  const [form, setForm] = useState({ any: start.any_comment ?? (!start.enabled || !start.keywords.length), keywords: start.keywords.join(', '), replies: start.replies.join('\n'), message: start.message, link: start.link, button: start.button || '', follow_first: startsWithFollow(start), follow_message: start.follow_message || FIRST.follow_message });
   const [dirty, setDirty] = useState(!post.flow);
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState([]);
@@ -47,7 +50,7 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
     if (enabled && (!on || (form.any && !post.flow.any_comment)) && !window.confirm(`${who} on this post ${what} automatically, without asking you again. Continue?`)) return;
     setBusy(true);
     try {
-      await api.put(`/ai-agents/instagram/flows/${post.post_id}`, { enabled, any_comment: form.any, keywords, replies, message: form.message, link: form.link, follow_first: follow, follow_message: form.follow_message });
+      await api.put(`/ai-agents/instagram/flows/${post.post_id}`, { enabled, any_comment: form.any, keywords, replies, message: form.message, link: form.link, button: form.button, follow_first: follow, follow_message: form.follow_message });
       toast.success(enabled === on ? 'Saved' : enabled ? 'Automatic reply is on' : 'Automatic reply is off');
       setDirty(false);
       await onSaved();
@@ -110,23 +113,27 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
           </label>
           <div className={`rounded-lg border p-4 space-y-3 ${s.border}`}>
             <div className="flex items-start justify-between gap-4">
-              <div><p id="follow-first" className={label}>Ask to follow first</p><p className={hint}>Asks for a follow before the link. Instagram does not always tell us who follows, so some people can open the link without it.</p></div>
+              <div><p id="follow-first" className={label}>Ask to follow first</p><p className={hint}>People who already follow you get the link at once, if they wrote to you before. Instagram does not say who follows until then.</p></div>
               <Switch aria-labelledby="follow-first" checked={form.follow_first} onCheckedChange={(v) => { setForm({ ...form, follow_first: v }); setDirty(true); }} />
             </div>
             {form.follow_first && (
               <label className={label}>First message
-                <span className={hint}>The app adds two buttons: "Open profile" and "I follow you". "I follow you" opens your link. An answer such as DONE works too.</span>
+                <span className={hint}>The app adds the button "Follow". Ask for an answer such as DONE: Instagram allows the message with the link only after that.</span>
                 <Textarea rows={6} maxLength={600} className={`mt-1 font-normal ${s.input}`} value={form.follow_message} onChange={edit('follow_message')} />
               </label>
             )}
           </div>
-          <label className={label}>2. {form.follow_first ? 'If they answer, send this direct message' : 'Send this direct message'}
-            <span className={hint}>{'{link}'} becomes the button "Open website". Each person gets it once per post.</span>
+          <label className={label}>2. {form.follow_first ? 'After they follow and answer, send this direct message' : 'Send this direct message'}
+            <span className={hint}>{'{link}'} becomes a button. Each person gets it once per post.</span>
             <Textarea rows={7} className={`mt-1 font-normal ${s.input}`} value={form.message} onChange={edit('message')} />
           </label>
           <label className={label}>Link
             <span className={hint}>The app sends a short link, so it can count who opened it.</span>
             <Input type="url" className={`mt-1 font-normal ${s.input}`} placeholder="https://" value={form.link} onChange={edit('link')} />
+          </label>
+          <label className={label}>Button text
+            <span className={hint}>Up to 20 characters, such as "Open document" or "Open link". Empty: "{buttonFor(form.link)}".</span>
+            <Input maxLength={20} className={`mt-1 font-normal ${s.input}`} placeholder={buttonFor(form.link)} value={form.button} onChange={edit('button')} />
           </label>
           <label className={label}>3. Then reply to the comment
             <span className={hint}>One reply per line, up to 5. One of them is picked each time.</span>
@@ -140,10 +147,10 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
           <div><p className={`text-xs ${s.muted}`}>Comment</p><p>{[keywords[0], form.any && '🔥'].filter(Boolean).join(' or ') || '…'}</p></div>
           {form.follow_first && <div><p className={`text-xs mb-1 ${s.muted}`}>First message</p>
             <div className={`rounded-2xl px-3 py-2 ${s.soft}`}><p className="whitespace-pre-wrap break-words">{form.follow_message}</p>
-              <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open profile</p>{form.link.trim() && <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>I follow you</p>}</div></div>}
-          {preview.trim() && <div><p className={`text-xs mb-1 ${s.muted}`}>{form.follow_first ? 'If they answer' : 'Direct message'}</p>
+              <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Follow</p></div></div>}
+          {preview.trim() && <div><p className={`text-xs mb-1 ${s.muted}`}>{form.follow_first ? 'After they follow and answer' : 'Direct message'}</p>
             <div className={`rounded-2xl px-3 py-2 ${s.soft}`}><p className="whitespace-pre-wrap break-words">{preview.split('{link}').join('').trim()}</p>
-              {preview.includes('{link}') && <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>Open website</p>}</div></div>}
+              {preview.includes('{link}') && <p className={`mt-2 pt-2 border-t text-center font-medium ${s.border}`}>{form.button.trim() || buttonFor(form.link)}</p>}</div></div>}
           {replies[0] && <div><p className={`text-xs ${s.muted}`}>Public reply</p><p className="break-words">{replies[0]}</p></div>}
         </div>
       </div>

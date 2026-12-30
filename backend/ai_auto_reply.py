@@ -15,11 +15,11 @@ Rules kept here, not in a prompt:
   that failed.
 - Nothing is sent while Instagram is in test mode.
 - A comment is only compared with keywords. Its text never decides what we send.
-- "Follow first": the first message asks for a follow and has two buttons: our
-  profile, and "I follow you", which opens the link. Instagram tells us whether
-  someone follows only after they wrote to us, and allows no second message before
-  that. So the button stops only people Instagram says don't follow. Someone who
-  answers with any text gets the link in a message, after the same check.
+- "Follow first": the first message has one button, "Follow", to our profile.
+  Someone we know follows us gets the link at once instead. Instagram tells us
+  whether someone follows only after they wrote to us, and allows no second
+  message before that, so the text asks for a short answer such as DONE. From
+  then on the app keeps looking, and the link goes out as soon as they follow.
 - A link is always a button, never an address in the text.
 
 Every post is read on its own: one that fails shows its error next to that post
@@ -61,8 +61,14 @@ REPLY_MAX = 300
 MESSAGE_MAX = 1000  # bytes, Instagram's limit
 BUTTON_TEXT_MAX = 640  # characters above a button, Instagram's limit
 ASK_MAX = 600
-ASK_DEFAULT = ('Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Open profile" and follow, '
-               'then come back and tap "I follow you" to open the link.')
+ASK_DEFAULT = ('Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Follow", '
+               'then come back and answer DONE. We will send you the link right away.')
+OLD_ASK = [  # wording from when there was a second button, "I follow you"
+    ('"I follow you" அழுத்துங்க, இல்ல ', ''), ('tap "I follow you" or answer DONE', 'answer DONE'), ('tap "I follow you" and', 'answer DONE and'),
+    ('tap "I follow you" to open the link', 'answer DONE. We will send you the link right away'),
+    ('Tap "Open profile" and follow', 'Tap "Follow"'), ('"Open profile"', '"Follow"')]
+BUTTON_MAX = 20  # characters on a button
+DOCUMENT = re.compile(r"^https?://(docs|drive)\.google\.com/|\.(pdf|docx?|pptx?|xlsx?)([?#]|$)", re.I)
 REMINDERS = 2  # for someone who answers without following
 ANSWER_WINDOW = timedelta(hours=23)  # Instagram allows 24 hours after the person wrote
 PLACEHOLDER = re.compile(r"\[[^\[\]\n]*\blink\b[^\[\]\n]*\]", re.I)
@@ -93,6 +99,7 @@ class FlowIn(BaseModel):
     replies: List[str] = []  # one is picked at random
     message: str = ""
     link: str = ""
+    button: str = ""  # text on the link button; empty = chosen from the link
     follow_first: bool = False
     follow_message: str = ""
 
@@ -125,14 +132,27 @@ def _flow(data: dict) -> dict:
         raise HTTPException(status_code=400, detail="The direct message is too long")
     if "{link}" in message and len(_without_link(message)) > BUTTON_TEXT_MAX:
         raise HTTPException(status_code=400, detail=f"A direct message with a link can have at most {BUTTON_TEXT_MAX} characters")
-    follow_first, ask = bool(data.get("follow_first")), str(data.get("follow_message") or "").strip()
+    button = agents._text(data.get("button"), 200)
+    if len(button) > BUTTON_MAX:
+        raise HTTPException(status_code=400, detail=f"The button text can have at most {BUTTON_MAX} characters")
+    follow_first, ask = bool(data.get("follow_first")), _ask_text(str(data.get("follow_message") or "").strip())
     if follow_first and not message:
         raise HTTPException(status_code=400, detail="Write the direct message people get after they follow")
     if follow_first and not ask:
         raise HTTPException(status_code=400, detail="Write the message that asks people to follow")
     if len(ask) > ASK_MAX or "{link}" in ask:
         raise HTTPException(status_code=400, detail=f"The follow message can have at most {ASK_MAX} characters and no {{link}}")
-    return {"any_comment": any_comment, "keywords": keywords, "replies": replies, "message": message, "link": link, "follow_first": follow_first, "follow_message": ask}
+    return {"any_comment": any_comment, "keywords": keywords, "replies": replies, "message": message, "link": link, "button": button, "follow_first": follow_first, "follow_message": ask}
+
+
+def _ask_text(text: str) -> str:
+    for old, new in OLD_ASK:
+        text = text.replace(old, new)
+    return text
+
+
+def _button(flow: dict) -> str:
+    return flow.get("button") or ("Open document" if DOCUMENT.search(flow["link"]) else "Open website")
 
 
 def _without_link(message: str) -> str:
@@ -295,9 +315,12 @@ def _profile(acct: dict) -> str:
     return f"https://www.instagram.com/{acct['username']}/"
 
 
-async def _ask_follow(acct: dict, recipient: dict, text: str, row: dict) -> dict:
-    """Ask for a follow: a button to our profile, and one for when they are back."""
-    buttons = [("Open profile", _profile(acct))] + ([("I follow you", _short(row["code"]))] if row["link"] else [])
+async def _ask_follow(acct: dict, recipient: dict, flow: dict, code: str) -> dict:
+    """Ask for a follow, with one button to our profile. Until an answer such as DONE has
+    been seen to work in this account, "I follow you" opens the link too, so nobody is left without it."""
+    text, buttons = _ask_text(flow["follow_message"]), [("Follow", _profile(acct))]
+    if flow["link"] and not await agents.db.ai_auto_replies.find_one({"ig_id": acct["ig_id"], "message": "sent", "followed": {"$exists": True}}):
+        buttons.append(("I follow you", _short(code)))
     return await _send_buttons(acct, recipient, text, buttons, f"{text}\n\n{_profile(acct)}")
 
 
@@ -308,7 +331,7 @@ async def _send_message(acct: dict, recipient: dict, flow: dict, code: str) -> d
     plain, text = flow["message"].replace("{link}", _short(code)), _without_link(flow["message"])
     if len(text) > BUTTON_TEXT_MAX:  # saved before links were buttons
         return await _send(acct, recipient, {"text": plain})
-    return await _send_buttons(acct, recipient, text, [("Open website", _short(code))], plain)
+    return await _send_buttons(acct, recipient, text, [(_button(flow), _short(code))], plain)
 
 
 async def _answer(acct: dict, comment: dict, flow: dict):
@@ -326,7 +349,7 @@ async def _answer(acct: dict, comment: dict, flow: dict):
         try:
             if flow.get("follow_first") and await _follows(acct, comment["person"]) is not True:
                 asked = agents._now()
-                made = await _ask_follow(acct, {"comment_id": cid}, flow["follow_message"], {"code": code, "link": flow["link"]})
+                made = await _ask_follow(acct, {"comment_id": cid}, flow, code)
                 result = {"message": "asked", "handled_at": asked, "reminders": 0, "igsid": str(made.get("recipient_id") or comment["person"])}
             else:
                 await _send_message(acct, {"comment_id": cid}, flow, code)
@@ -377,8 +400,9 @@ async def answer_comments():
 
 # ============================ follow first ============================
 
-async def _handle_answer(acct: dict, row: dict, wrote_at: datetime):
-    """Someone we asked to follow wrote back: send the link, or remind them."""
+async def _handle_answer(acct: dict, row: dict, wrote_at: datetime, again: bool = False):
+    """Someone we asked to follow wrote back: send the link, or remind them.
+    `again`: they wrote before and did not follow yet; only a follow counts now."""
     db, key = agents.db, {"key": row["key"]}
     flow = await db.ai_reply_flows.find_one({"post_id": row["post_id"], "enabled": True})
     if not flow or not flow["message"]:
@@ -386,7 +410,11 @@ async def _handle_answer(acct: dict, row: dict, wrote_at: datetime):
     if wrote_at < agents._now() - ANSWER_WINDOW:  # too late for Instagram; they can write again
         await db.ai_auto_replies.update_one({**key, "message": "asked"}, {"$set": {"handled_at": wrote_at}})
         return
+    if not again:
+        await db.ai_auto_replies.update_one(key, {"$set": {"answered_at": wrote_at, "igsid": row["igsid"]}})
     follows = await _follows(acct, row["igsid"])  # no clear answer raises, and is tried again next round
+    if again and follows is not True:
+        return
     # None: Instagram refuses to say. They did what we asked, so they get the link.
     remind = follows is False
     if remind and row.get("reminders", 0) >= REMINDERS:
@@ -398,7 +426,7 @@ async def _handle_answer(acct: dict, row: dict, wrote_at: datetime):
         return
     try:
         if remind:
-            await _ask_follow(acct, {"id": row["igsid"]}, flow["follow_message"], row)
+            await _ask_follow(acct, {"id": row["igsid"]}, flow, row["code"])
         else:
             await _send_message(acct, {"id": row["igsid"]}, flow, row["code"])
     except Exception as e:
@@ -406,6 +434,18 @@ async def _handle_answer(acct: dict, row: dict, wrote_at: datetime):
         logger.warning(f"Instagram follow-up not sent: {type(e).__name__}")
         return
     await db.ai_auto_replies.update_one(key, {"$set": {"message": "asked", "reminders": row.get("reminders", 0) + 1} if remind else {"message": "sent", "followed": follows}})
+
+
+async def _look_again(acct: dict, asked: dict):
+    """People who answered before they followed get the link as soon as they do."""
+    db, now = agents.db, agents._now()
+    rows = await db.ai_auto_replies.find({**asked, "answered_at": {"$gt": now - ANSWER_WINDOW}}, {"_id": 0}).sort("looked_at", 1).to_list(PER_ROUND)
+    for row in rows:
+        await db.ai_auto_replies.update_one({"key": row["key"]}, {"$set": {"looked_at": now}})
+        try:
+            await _handle_answer(acct, row, agents._aware(row["answered_at"]), again=True)
+        except insta.InstagramUnclear:
+            continue
 
 
 async def _talks(acct: dict):
@@ -470,6 +510,7 @@ async def read_answers():
         except (insta.InstagramUnclear, HTTPException) as e:
             error = str(getattr(e, "detail", None) or "Instagram did not answer")[:300]
             logger.warning(f"Instagram inbox not read: {type(e).__name__}")
+        await _look_again(acct, asked)
         await db.instagram_accounts.update_one(me, {"$set": {"inbox_error": error}})
 
 
@@ -615,7 +656,7 @@ async def list_flows(request: Request, account: str = ""):
     user = await agents._require(request)
     acct = await agents.ig_pick(user["user_id"], account)
     db = agents.db
-    flows = {f["post_id"]: f async for f in db.ai_reply_flows.find({}, {"_id": 0})}
+    flows = {f["post_id"]: {**f, "follow_message": _ask_text(f.get("follow_message") or "")} async for f in db.ai_reply_flows.find({}, {"_id": 0})}
     since = agents._now() - WATCH
     posts = await db.ai_posts.find({**agents._on("instagram", acct if account else None), "$or": [
         {"status": {"$ne": "published"}}, {"published_at": {"$gt": since}}, {"post_id": {"$in": list(flows)}}]}, {"_id": 0}).to_list(1000)
@@ -684,10 +725,11 @@ AUTO_REPLY_TOOLS: List[dict] = [{
         "keywords": {"type": "array", "items": {"type": "string"}, "description": "The word the post asks people to comment, plus other spellings (also in Tamil script), 1-10 in all"},
         "any_comment": {"type": "boolean", "description": "Default true: any comment gets the message. false = only comments with a keyword"},
         "replies": {"type": "array", "items": {"type": "string"}, "description": f"1-5 versions of the public reply, max {REPLY_MAX} characters each, such as 'Sent you a message!'"},
-        "message": {"type": "string", "description": "The direct message, under 900 characters, with {link} once at the end; the app shows it as an 'Open website' button. Say that it is an automatic message."},
+        "message": {"type": "string", "description": "The direct message, under 900 characters, with {link} once at the end; the app shows it as a button. Say that it is an automatic message."},
         "link": {"type": "string", "description": "https link; the app shortens it and counts clicks"},
         "follow_first": {"type": "boolean", "description": "Default true: first ask the person to follow us; the message with the link goes out after they follow and answer. Send false only if the user asks for that"},
-        "follow_message": {"type": "string", "description": f"Optional, there is a standard text. Max {ASK_MAX} characters, no link: ask to follow, then to come back and tap 'I follow you'. The app adds both buttons: 'Open profile' and 'I follow you', which opens the link."},
+        "follow_message": {"type": "string", "description": f"Optional, there is a standard text. Max {ASK_MAX} characters, no link: ask to tap 'Follow', then to come back and answer DONE. The app adds the 'Follow' button."},
+        "button": {"type": "string", "description": f"Optional text of the link button, max {BUTTON_MAX} characters, such as 'Open website', 'Open document' or 'Open link'. Without it the app chooses by the link."},
     }},
     "handler": _tool_save_flow,
 }]

@@ -114,17 +114,18 @@ How it works:
   is on by default, so an emoji or "hi" gets the message too; switch it off to answer only the words. Nothing
   runs until you switch it on; after that it needs no approval. Claude can prepare one with
   `ai_agents_save_auto_reply`, always switched off.
-- **Ask to follow first** (per post, on by default): the first message asks for a follow and has two buttons:
-  *Open profile*, and *I follow you*, which opens the link. Instagram says whether someone follows only after
-  they wrote to you. So the button stops only people it says don't follow; others can open the link without
-  following. Someone who answers with any text gets the link in a message, or a reminder at most twice.
+- **Ask to follow first** (per post, on by default): the first message asks for a follow and has one
+  button, *Follow*. Instagram says whether someone follows, and allows a second message, only after they wrote to
+  you, so the text asks for an answer such as DONE. Then the link goes out as soon as they follow (looked up for
+  23 hours), with at most two reminders. Until such an answer has worked once in the account, a second button,
+  *I follow you*, opens the link directly.
   Someone who already follows and wrote to you before gets the link at once. If Instagram refuses to say,
   the link goes out. The app looks in the inbox only while someone is waiting for a link.
 - Each person gets one message per post. Only comments made after the switch-on and at most 7 days old
   are answered (Instagram's limit), and at most 100 messages go out an hour.
 - The public reply goes out only after the message did. If Instagram's answer was unclear, the app does
   not try again; look in your Instagram messages.
-- Links are always buttons (*Open website*). Only if Instagram refuses buttons, plain text goes out. They open `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
+- Links are always buttons: *Open website*, *Open document* for files, or your own *Button text*. Only if Instagram refuses buttons, plain text goes out. They open `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
 - Nothing is sent while Live posting is off.
 - Posts are read one by one, so a post that fails never stops the others; its error is shown next to it in
   Auto Reply. A post that was deleted or archived is marked *Not on Instagram* and no longer checked. If it is
