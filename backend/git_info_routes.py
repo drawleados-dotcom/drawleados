@@ -28,6 +28,7 @@ from git_info_core import (
     AuthExpired, FULL_NAME_RE, GitHubClient, GitHubError, RateLimited, account_token, audit, config, decrypt,
     enqueue, get_settings, ist_iso, iso, missing_config, new_id, now, oauth_token, revoke_token, token_fields,
 )
+from git_info_time import fill_times
 from git_info_sync import DEPLOY_WORD_RE, NON_PRODUCTION_RE
 
 git_info_router = APIRouter(prefix="/git-info", tags=["Git Info"])
@@ -785,6 +786,7 @@ async def dismiss_review(review_id: str, request: Request):
 
 # --------------------------------------------------------------- My Tasks
 async def _tasks_out(db, rows: list) -> list:
+    await fill_times(db, rows)
     names = await _names(db, [t["assigned_to"] for t in rows])
     projects = {p["project_id"]: p.get("name") async for p in db.projects.find(
         {"project_id": {"$in": list({t["project_id"] for t in rows if t.get("project_id")})}}, {"_id": 0, "project_id": 1, "name": 1})}
@@ -834,6 +836,70 @@ async def my_tasks(request: Request, date_from: str = "", date_to: str = "", pag
         out["accounts"] = sorted(x for x in await db.git_tasks.distinct("git.account_login", scope) if x)
         out["repositories"] = sorted(x for x in await db.git_tasks.distinct("git.repository", scope) if x)
     return out
+
+
+# -------------------------------------------------------------- approvals
+class SendForApproval(BaseModel):
+    task_ids: List[str] = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=1000)
+
+
+@git_info_router.post("/tasks/request-approval")
+async def request_approval(payload: SendForApproval, request: Request):
+    """Sends my imported tasks to Operations, with the times they have now."""
+    db, user = await _ctx(request, enabled=True)
+    rows = await db.git_tasks.find({
+        "task_id": {"$in": payload.task_ids}, "assigned_to": user.user_id,
+        "approval_request.status": {"$nin": ["pending", "approved"]}}, {"_id": 0}).to_list(200)
+    if not rows:
+        raise HTTPException(status_code=409, detail="These tasks are already sent for approval, or aren't yours")
+    await fill_times(db, rows)
+    at, sent = iso(), 0
+    for t in rows:
+        # Only if still unsent: a double click must not send or re-time it twice.
+        res = await db.git_tasks.update_one(
+            {"task_id": t["task_id"], "approval_request.status": {"$nin": ["pending", "approved"]}},
+            {"$set": {
+                "time_tracking": t["time_tracking"], "time_saved_at": t.get("time_saved_at") or at,
+                "approval_request": {
+                    "approver_role": "operations", "approver_user_id": None, "department": t.get("department"),
+                    "note": payload.note.strip() or None, "work_link": t.get("work_link"), "status": "pending",
+                    "requested_by": user.user_id, "requested_by_name": user.name, "requested_at": at,
+                    "decided_by": None, "decided_at": None, "decision_remarks": None}}})
+        sent += res.modified_count
+    return {"sent": sent}
+
+
+async def _approves_git_tasks(db, user) -> bool:
+    if is_admin(user) or await _is_operations(db, user):
+        return True
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "designation": 1}) or {}
+    title = (doc.get("designation") or "").strip().lower()
+    return title == "ceo" or "chief executive" in title
+
+
+async def pending_git_approvals(db, user, approver_role: Optional[str] = None, department: Optional[str] = None) -> list:
+    """Imported tasks waiting for a decision, for the Approvals page."""
+    if not (await get_settings(db))["enabled"] or not await _approves_git_tasks(db, user):
+        return []
+    q = {"approval_request.status": "pending"}
+    if approver_role:
+        q["approval_request.approver_role"] = approver_role
+    if department:
+        q["approval_request.department"] = department
+    return await _tasks_out(db, await db.git_tasks.find(q, {"_id": 0}).sort("approval_request.requested_at", -1).to_list(500))
+
+
+async def git_task_to_decide(db, user, task_id: str) -> Optional[dict]:
+    """The imported task behind an approval decision, if it is one."""
+    task = await db.git_tasks.find_one({"task_id": task_id})
+    if not task:
+        return None
+    if not await _approves_git_tasks(db, user):
+        raise HTTPException(status_code=403, detail="Only Operations or an admin can decide on this task")
+    if (task.get("approval_request") or {}).get("status") != "pending":
+        raise HTTPException(status_code=409, detail="This task isn't waiting for approval any more")
+    return task
 
 
 # ------------------------------------------------------------------ events

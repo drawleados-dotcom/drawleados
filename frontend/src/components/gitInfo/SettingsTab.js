@@ -75,7 +75,8 @@ export default function SettingsTab({ t, headers, status, onChanged }) {
       <ul className={`list-disc pl-5 text-sm space-y-1 ${t.textSecondary}`}>
         <li>Only successful production deployments create tasks. Failed, cancelled and staging ones don't.</li>
         <li>Work goes to the person who wrote the commit, not the person who deployed it.</li>
-        <li>Imported tasks never add worked hours, start times or timers.</li>
+        <li>Start and end times are an estimate: your clocked-in time up to the last deployment, without breaks and other tracked tasks, shared equally. They don't count as worked hours in HR.</li>
+        <li>Send your tasks to Operations for approval from My Tasks. Their times are fixed from then on.</li>
         <li>Git Info as a whole is switched on or off by an admin or Operations.</li>
       </ul>
     </Panel>

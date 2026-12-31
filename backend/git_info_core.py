@@ -145,6 +145,7 @@ async def ensure_indexes(db) -> None:
         ("git_tasks", [("assigned_to", 1), ("completed_day", -1)], {}),
         ("git_tasks", [("completed_day", -1)], {}),
         ("git_tasks", [("git.deployment_id", 1)], {}),
+        ("git_tasks", [("approval_request.status", 1)], {}),
         ("git_review_items", [("review_id", 1)], {"unique": True}),
         ("git_review_items", [("repo_id", 1), ("status", 1)], {}),
         ("git_sync_jobs", [("job_id", 1)], {"unique": True}),

@@ -34,5 +34,5 @@ export default function useGitTasks({ from, to, headers }) {
 
   useEffect(() => { load(); }, [load]);
   useAutoRefresh(load, { interval: 120000, enabled: state.enabled });
-  return state;
+  return { ...state, reload: load };
 }

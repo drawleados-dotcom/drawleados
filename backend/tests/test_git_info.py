@@ -934,3 +934,72 @@ def test_deleted_project_stops_import_until_remapped(shop):
 
 def test_bad_dates_are_rejected():
     call("GET", f"{API}/my-tasks", "asha", 400, params={"date_from": "yesterday"})
+
+
+# -------------------------------------------------- start / end times, approval
+def clock_in(user, day, start, end=None, breaks=()):
+    """As the clock-in button stores it: the wall clock, labelled UTC."""
+    at = lambda hm: datetime.fromisoformat(f"{day}T{hm}:00+00:00")
+    run(db.attendance.insert_one({
+        "attendance_id": uuid.uuid4().hex, "user_id": user, "date": at("00:00"), "clock_in": at(start),
+        "clock_out": at(end) if end else None, "sessions": [],
+        "breaks": [{"start_time": at(a), "end_time": at(b)} for a, b in breaks]}))
+
+
+def imported(n, user="asha", day="2026-03-02", first=6):
+    """n tasks that went live 30 minutes apart, from first:00 UTC (11:30 IST)."""
+    for i in range(n):
+        at = f"{day}T{first + i // 2:02d}:{30 * (i % 2):02d}:00+00:00"
+        run(db.git_tasks.insert_one({
+            "task_id": f"{user}-{day}-{first}-{i}", "task_name": f"Work {i}", "status": "completed", "source": "github",
+            "assigned_to": user, "project_id": "p1", "completed_at": at, "completed_day": day, "work_link": "https://x/y",
+            "time_tracking": {"total_seconds": 0, "status": "not_started", "sessions": []},
+            "git": {"deployment_id": "d", "account_login": "a", "repository": "r"}}))
+
+
+def ist_times(user, day="2026-03-02"):
+    hm = lambda s: datetime.fromisoformat(s).astimezone(core.IST).strftime("%H:%M")
+    rows = sorted(tasks(user, date_from=day, date_to=day), key=lambda t: (t["completed_at"], t["task_id"]))
+    return [[(hm(s["start"]), hm(s["end"])) for s in t["time_tracking"]["sessions"]] for t in rows]
+
+
+def test_times_share_the_clocked_in_day_equally():
+    imported(4)  # live 11:30, 12:00, 12:30, 13:00 IST
+    assert ist_times("asha") == [[], [], [], []]  # never clocked in: nothing is made up
+    clock_in("asha", "2026-03-02", "10:00", "19:00", breaks=[("11:00", "11:20")])
+    # 10:00-13:00 without the break = 160 minutes = 40 each
+    assert ist_times("asha") == [[("10:00", "10:40")], [("10:40", "11:00"), ("11:20", "11:40")],
+                                 [("11:40", "12:20")], [("12:20", "13:00")]]
+    # Time tracked by hand on another task is not counted twice.
+    run(db.our_tasks.insert_one({"task_id": "m1", "assigned_to": "asha", "time_tracking": {"sessions": [
+        {"start": "2026-03-02T06:10:00.000Z", "end": "2026-03-02T07:30:00.000Z", "user_id": "asha"}]}}))
+    assert ist_times("asha")[-1] == [("11:20", "11:40")]
+    assert ist_times("ravi") == []
+
+
+def test_send_to_operations_fixes_times_and_can_be_decided():
+    imported(2)
+    clock_in("asha", "2026-03-02", "10:00")
+    before = ist_times("asha")
+    assert before == [[("10:00", "11:00")], [("11:00", "12:00")]]
+    ids = [f"asha-2026-03-02-6-{i}" for i in range(2)]
+    send = f"{API}/tasks/request-approval"
+    call("POST", send, "ravi", 409, json={"task_ids": ids})  # not Ravi's
+    assert call("POST", send, "asha", json={"task_ids": ids}) == {"sent": 2}
+    call("POST", send, "asha", 409, json={"task_ids": ids})
+    imported(1, first=8)  # live 13:30: only shares what is left
+    assert ist_times("asha") == [*before, [("12:00", "13:30")]]
+
+    pending = "/api/our-tasks/approvals/pending"
+    assert {t["task_id"] for t in call("GET", pending, "ops")} == set(ids)
+    assert len(call("GET", pending, "boss")) == 2 and call("GET", pending, "ravi") == []
+    decide = "/api/our-tasks/tasks/{}/approval-decision".format
+    call("POST", decide(ids[0]), "asha", 403, json={"decision": "approve", "approved_by": "operations"})
+    done = call("POST", decide(ids[0]), "ops", json={"decision": "approve", "approved_by": "operations"})
+    assert done["approval_request"]["status"] == "approved"
+    call("POST", decide(ids[0]), "ops", 409, json={"decision": "approve", "approved_by": "operations"})
+    call("POST", decide(ids[1]), "ops", json={"decision": "reject", "remarks": "Wrong colour"})
+    assert run(db.our_tasks.count_documents({"parent_task_id": ids[1], "assigned_to": "asha", "status": "pending"})) == 1
+    assert call("GET", pending, "ops") == []
+    assert call("POST", send, "asha", json={"task_ids": ids}) == {"sent": 1}  # the rejected one, again
+    assert ist_times("asha")[:2] == before

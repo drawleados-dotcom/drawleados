@@ -1749,7 +1749,7 @@ async def list_pending_task_approvals(request: Request, approver_role: Optional[
     """Return tasks with pending approval_request, optionally filtered by approver_role and department.
     The Approvals page calls this to show pending task approval requests."""
     from server import get_current_user, db
-    await get_current_user(request)
+    user = await get_current_user(request)
 
     query: dict = {"approval_request.status": "pending"}
     if approver_role:
@@ -1758,6 +1758,11 @@ async def list_pending_task_approvals(request: Request, approver_role: Optional[
         query["approval_request.department"] = department
 
     tasks = await db.our_tasks.find(query, {"_id": 0}).sort("approval_request.requested_at", -1).to_list(200)
+    # Tasks imported from GitHub live in their own collection.
+    from git_info_routes import pending_git_approvals
+    git = await pending_git_approvals(db, user, approver_role, department)
+    if git:
+        tasks = sorted(tasks + git, key=lambda t: str(t["approval_request"].get("requested_at") or ""), reverse=True)
     return tasks
 
 
@@ -1782,7 +1787,11 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
     if decision not in {"approve", "reject", "forward_ceo", "forward_operations"}:
         raise HTTPException(status_code=400, detail="decision must be 'approve', 'reject', 'forward_ceo', or 'forward_operations'")
 
+    tasks_coll = db.our_tasks
     task = await db.our_tasks.find_one({"task_id": task_id})
+    if not task:
+        from git_info_routes import git_task_to_decide
+        task, tasks_coll = await git_task_to_decide(db, user, task_id), db.git_tasks
     if not task or not task.get("approval_request"):
         raise HTTPException(status_code=404, detail="Task or pending approval not found")
 
@@ -1793,7 +1802,7 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
         approved_by = (payload or {}).get("approved_by")
         if approved_by not in {"operations", "client"}:
             raise HTTPException(status_code=400, detail="approved_by must be 'operations' or 'client'")
-        await db.our_tasks.update_one(
+        await tasks_coll.update_one(
             {"task_id": task_id},
             {"$set": {
                 "approval_request.status": "approved",
@@ -1806,7 +1815,7 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
 
     elif decision == "forward_ceo":
         # Re-route the same pending request to CEO queue
-        await db.our_tasks.update_one(
+        await tasks_coll.update_one(
             {"task_id": task_id},
             {"$set": {
                 "approval_request.approver_role": "ceo",
@@ -1819,7 +1828,7 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
 
     elif decision == "forward_operations":
         # PM / Marketing Head approves at their level and forwards to Operations for final approval
-        await db.our_tasks.update_one(
+        await tasks_coll.update_one(
             {"task_id": task_id},
             {"$set": {
                 "approval_request.approver_role": "operations",
@@ -1850,7 +1859,7 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
         rejected_label = role_label_map.get(rejected_by_role, rejected_by_role.title())
 
         # Mark original task's approval as rejected
-        await db.our_tasks.update_one(
+        await tasks_coll.update_one(
             {"task_id": task_id},
             {"$set": {
                 "approval_request.status": "rejected",
@@ -1892,7 +1901,7 @@ async def decide_task_approval(task_id: str, payload: dict, request: Request):
         }
         await db.our_tasks.insert_one(new_task)
 
-    updated = await db.our_tasks.find_one({"task_id": task_id}, {"_id": 0})
+    updated = await tasks_coll.find_one({"task_id": task_id}, {"_id": 0})
     return updated
 
 

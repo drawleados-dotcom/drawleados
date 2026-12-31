@@ -351,6 +351,30 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     [tasks, gitTasks.items]
   );
 
+  // Imported tasks → Operations. The server saves their times as it sends them.
+  const [sendingGit, setSendingGit] = useState(false);
+  const canSendGitTask = (t) => t.source === 'github' && t.assigned_to === user?.user_id
+    && !['pending', 'approved'].includes(t.approval_request?.status);
+  const sendGitTasks = async (list) => {
+    if (sendingGit || !list.length) return;
+    const untimed = list.filter((t) => !t.time_tracking?.sessions?.length).length;
+    if (!window.confirm(`Send ${list.length} GitHub task${list.length === 1 ? '' : 's'} to Operations for approval? Start and end times are fixed after this.${untimed ? ` ${untimed} without a time (no clocked-in time that day).` : ''}`)) return;
+    setSendingGit(true);
+    let sent = 0;
+    try {
+      for (let i = 0; i < list.length; i += 200) {
+        const { data } = await axios.post(`${API}/api/git-info/tasks/request-approval`, { task_ids: list.slice(i, i + 200).map((t) => t.task_id) }, { headers });
+        sent += data.sent;
+      }
+      toast.success(`${sent} task${sent === 1 ? '' : 's'} sent to Operations`);
+    } catch (error) {
+      toast.error(error.response?.data?.detail || 'Failed to send for approval');
+    } finally {
+      setSendingGit(false);
+      gitTasks.reload();
+    }
+  };
+
   // Load users for assignment
   const loadUsers = useCallback(async () => {
     try {
@@ -1864,7 +1888,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     // Start ↑/↓ toggle; ties beyond that keep original order for stability).
     const isDone = (t) => (t.status === 'completed' ? 1 : 0);
     const toMin = (t) => {
-      const s = (t.start_time || '').trim();
+      const s = (t.start_time || (t.source === 'github' && t.time_tracking?.sessions?.[0]?.start) || '').trim();
       if (!s) return Number.POSITIVE_INFINITY;
       const m = s.match(/^(\d{1,2}):(\d{2})/);
       if (m) return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
@@ -1910,8 +1934,9 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
       worked_hours: { formatted: fmtH(wsec) },
       total_to_do: filteredTasks.filter(t => t.status === 'pending' || t.status === 'in_progress').length,
       pending: filteredTasks.filter(t => t.status === 'pending').length,
-      awaiting_ops: filteredTasks.filter(t => t.approval_request?.status === 'pending_ops' || t.approval_request?.queue === 'operations').length,
-      awaiting_ceo: filteredTasks.filter(t => t.approval_request?.status === 'pending_ceo' || t.approval_request?.queue === 'ceo').length,
+      // Same rule as the server's summary: PM and Marketing Head count under Ops.
+      awaiting_ops: filteredTasks.filter(t => t.approval_request?.status === 'pending' && ['operations', 'pm', 'marketing_head'].includes(t.approval_request.approver_role)).length,
+      awaiting_ceo: filteredTasks.filter(t => t.approval_request?.status === 'pending' && t.approval_request.approver_role === 'ceo').length,
       completed: filteredTasks.filter(t => t.status === 'completed').length,
     };
   })();
@@ -2765,6 +2790,20 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                 <Plus className="h-4 w-4 mr-1.5" />
                 Create Task
               </Button>
+              {mainTab === 'assigned_to_me' && (() => {
+                const list = filteredTasks.filter(canSendGitTask);
+                return list.length > 0 && (
+                  <Button
+                    onClick={() => sendGitTasks(list)}
+                    disabled={sendingGit}
+                    className="bg-[#10b981] hover:bg-[#059669] text-white rounded-xl h-9 px-4"
+                    data-testid="git-send-all-btn"
+                  >
+                    <Github className="h-4 w-4 mr-1.5" />
+                    {sendingGit ? 'Sending…' : `Send ${list.length} to Operations`}
+                  </Button>
+                );
+              })()}
             </div>
           );
         })()}
@@ -3251,6 +3290,18 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                                 <Check className="h-3 w-3 mr-1" /> Complete
                               </Button>
                             )
+                          )}
+                          {mainTab === 'assigned_to_me' && canSendGitTask(task) && (
+                            <Button
+                              size="sm"
+                              className="bg-[#10b981] hover:bg-[#059669] text-white h-8 px-3"
+                              disabled={sendingGit}
+                              onClick={(e) => { e.stopPropagation(); sendGitTasks([task]); }}
+                              data-testid={`git-send-btn-${task.task_id}`}
+                              title="Send to Operations for approval"
+                            >
+                              <Check className="h-3 w-3 mr-1" /> Send
+                            </Button>
                           )}
                           {/* Approval state — read-only. Sending for approval now
                               happens through Complete → the time summary → Send to

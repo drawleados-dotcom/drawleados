@@ -1322,7 +1322,9 @@ export default function ApprovalsPage({ embedded = false }) {
                   {(() => {
                     const createdAt = decisionTask.created_at;
                     const completedAt = decisionTask.approval_request?.requested_at;
-                    const durationSeconds = createdAt && completedAt
+                    const durationSeconds = decisionTask.source === 'github'
+                      ? decisionTask.time_tracking?.total_seconds || null
+                      : createdAt && completedAt
                       ? Math.max(0, (new Date(completedAt) - new Date(createdAt)) / 1000)
                       : null;
                     return (

@@ -2,6 +2,7 @@ import React from 'react';
 import { ExternalLink, GitCommit, Github, Rocket } from 'lucide-react';
 
 const when = (s) => (s ? new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-');
+const clock = (s) => new Date(s).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
 
 // Where an imported task came from. Read-only: it records work that is already live.
 export default function GitTaskPanel({ task, textPrimary, textSecondary, bgSecondary }) {
@@ -12,7 +13,8 @@ export default function GitTaskPanel({ task, textPrimary, textSecondary, bgSecon
     <div className={`p-4 rounded-lg ${bgSecondary} space-y-3`} data-testid="git-task-panel">
       <p className={`text-sm font-medium ${textPrimary} flex items-center gap-2`}><Github className="h-4 w-4" /> Completed through a production deployment</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-        {[['Deployed', when(task.completed_at)], ['Project', task.project_name || '-'], ['Repository', git.repository], ['GitHub account', `@${git.account_login}`]].map(([k, v]) => (
+        {[['Deployed', when(task.completed_at)], ['Project', task.project_name || '-'], ['Repository', git.repository], ['GitHub account', `@${git.account_login}`],
+          ...(task.time_tracking?.sessions?.length ? [['Time (estimated)', task.time_tracking.sessions.map((s) => `${clock(s.start)} – ${clock(s.end)}`).join(', ')]] : [])].map(([k, v]) => (
           <div key={k} className="min-w-0"><p className={`text-xs ${textSecondary}`}>{k}</p><p className={`${textPrimary} break-words`}>{v}</p></div>
         ))}
       </div>
