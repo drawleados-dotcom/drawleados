@@ -31,7 +31,7 @@ const monthText = (m) => dayText(`${m}-01`, { month: 'long', year: 'numeric' });
 const num = (n) => (n == null ? '–' : n.toLocaleString('en-IN'));
 const pct = (n) => (n == null ? '–' : `${n}%`);
 
-const claudePrompt = (month) => `Use the Drawlead tools to analyse my LinkedIn posts of ${monthText(month)}.
+const claudePrompt = (month, account) => `Use the Drawlead tools to analyse my LinkedIn posts of ${monthText(month)}${account ? `, account ${account}` : ''}.
 Call ai_agents_analytics for ${month}. Look at the numbers, the posts, the comments and my replies. Then save the analysis with ai_agents_save_month_review and show me a short summary.`;
 
 const Tile = ({ label, value, now, before, note }) => {
@@ -227,11 +227,11 @@ const PostsTable = ({ posts, onEdit }) => {
   );
 };
 
-const MonthReview = ({ entry, instant, busy, onWrite }) => {
+const MonthReview = ({ entry, instant, busy, onWrite, claude, account }) => {
   const s = useStyles();
   const { month, review } = entry;
   const withClaude = () => {
-    const text = claudePrompt(month);
+    const text = claudePrompt(month, account);
     navigator.clipboard?.writeText(text).catch(() => {});
     window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
     toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -250,7 +250,7 @@ const MonthReview = ({ entry, instant, busy, onWrite }) => {
           <Button size="sm" className={PRIMARY} disabled={!!busy} onClick={() => onWrite(month)}>
             {busy === month ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1.5" />}{busy === month ? 'Analysing' : verb}</Button>
         )}
-        {entry.can_analyse && <Button size="sm" variant={instant ? 'outline' : 'default'} className={instant ? s.outline : PRIMARY} onClick={withClaude}>{instant ? 'Use my Claude plan' : `${verb} with Claude`}</Button>}
+        {claude && entry.can_analyse && <Button size="sm" variant={instant ? 'outline' : 'default'} className={instant ? s.outline : PRIMARY} onClick={withClaude}>{instant ? 'Use my Claude plan' : `${verb} with Claude`}</Button>}
       </div>
       {review && (
         <>
@@ -269,7 +269,8 @@ const MonthReview = ({ entry, instant, busy, onWrite }) => {
   );
 };
 
-const Analytics = () => {
+const Analytics = ({ account, claude }) => {
+  const id = account.ig_id;
   const s = useStyles();
   const [choice, setChoice] = useState('this');
   const [custom, setCustom] = useState(() => [addMonths(thisMonth(), -1), thisMonth()]);
@@ -289,11 +290,11 @@ const Analytics = () => {
     turn.current += 1;
     const mine = turn.current;
     setLoading(true);
-    return api.get('/ai-agents/analytics', { params: { start, end } })
+    return api.get('/ai-agents/analytics', { params: { start, end, account: id } })
       .then((r) => { if (mine === turn.current) { setData(r.data); setFailed(false); setReadAt(new Date()); } })
       .catch((e) => { if (mine === turn.current) { setFailed(true); toast.error(errorText(e, 'Could not load the numbers')); } })
       .finally(() => { if (mine === turn.current) setLoading(false); });
-  }, [start, end]);
+  }, [start, end, id]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const back = () => document.visibilityState === 'visible' && load();
@@ -307,7 +308,7 @@ const Analytics = () => {
     try {
       const body = new FormData();
       body.append('file', file);
-      const { data: r } = await api.post('/ai-agents/analytics/import', body, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const { data: r } = await api.post('/ai-agents/analytics/import', body, { params: { account: id }, headers: { 'Content-Type': 'multipart/form-data' } });
       toast.success(r.start ? `Numbers added: ${dayText(r.start)} to ${dayText(r.end)}, ${r.posts} ${r.posts === 1 ? 'post' : 'posts'}` : 'Numbers of one post added');
       load();
     } catch (e) {
@@ -320,7 +321,7 @@ const Analytics = () => {
   const write = async (month) => {
     setWriting(month);
     try {
-      await api.post(`/ai-agents/analytics/${month}/review`);
+      await api.post(`/ai-agents/analytics/${month}/review`, null, { params: { account: id } });
       toast.success('Analysis ready');
       load();
     } catch (e) {
@@ -385,7 +386,7 @@ const Analytics = () => {
           </div>
           {b && <p className={`text-xs ${s.muted}`}>Before = {dayText(b.start)} to {dayText(b.end)}.</p>}
           <DailyChart data={data} />
-          {data.months.map((m) => <MonthReview key={m.month} entry={m} instant={data.instant} busy={writing} onWrite={write} />)}
+          {data.months.map((m) => <MonthReview key={m.month} entry={m} instant={data.instant} busy={writing} onWrite={write} claude={claude} account={id && account.name} />)}
           {(data.formats.length > 0 || data.audience) && (
             <div className="grid md:grid-cols-2 gap-4">
               {data.formats.length > 0 && <Bars title="Average impressions per post, by format" rows={data.formats.map((f) => ({

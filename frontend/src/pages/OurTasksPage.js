@@ -22,7 +22,9 @@ import {
 import axios from 'axios';
 import { toast } from 'sonner';
 import ApprovalsPage from './ApprovalsPage';
+import api from '../utils/api';
 import ProjectsPanel from '../components/ProjectsPanel';
+import SocialMediaAgent from '../components/aiAgents/SocialMediaAgent';
 import DepartmentsPanel from '../components/DepartmentsPanel';
 import MeetingsPanel from '../components/MeetingsPanel';
 import useAutoRefresh from '../hooks/useAutoRefresh';
@@ -102,6 +104,8 @@ const LiveSeconds = ({ base = 0, since = null, format }) => {
   return <>{format(Number(base || 0) + (elapsed > 0 ? elapsed : 0))}</>;
 };
 
+const linkToSocialAgent = () => new URLSearchParams(window.location.search).get('social_agent') === '1';
+
 export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_to_me' }) {
   const { isDark } = useTheme();
   const { user } = useAuth();
@@ -118,6 +122,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
   // while on Operations/Projects doesn't drop the user back to My Tasks. Never
   // overrides an explicit defaultTab (e.g. the Approvals deep link modal).
   const [mainTab, setMainTab] = useState(() => {
+    if (!inModal && linkToSocialAgent()) return 'projects';
     if (inModal || defaultTab !== 'assigned_to_me') return defaultTab;
     try {
       return localStorage.getItem('dl_our_tasks_main_tab') || defaultTab;
@@ -130,6 +135,16 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
     if (inModal) return;
     try { localStorage.setItem('dl_our_tasks_main_tab', mainTab); } catch { /* ignore storage errors */ }
   }, [mainTab, inModal]);
+  // Social Media Agent: a Super Admin, or someone in the team of one of its projects.
+  const [socialAccess, setSocialAccess] = useState(false);
+  useEffect(() => {
+    if (!user?.user_id) return;
+    api.get('/ai-agents/social/access').then((r) => {
+      setSocialAccess(r.data.can_manage || r.data.projects > 0);
+      // The tab bar may have moved away from Projects before the answer came.
+      if (!inModal && linkToSocialAgent() && (r.data.can_manage || r.data.projects > 0)) setMainTab('projects');
+    }).catch(() => {});
+  }, [user?.user_id, inModal]);
   // View/Edit toggle for Projects tab — visible only to super_admin
   const [projectsViewMode, setProjectsViewMode] = useState('view'); // 'view' | 'edit'
   // Operations Summary cards (Feb 2026) — driven by /api/our-tasks/summary/{date}
@@ -2022,6 +2037,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
         {/* Main Tabs — pill style matching My Profile */}
         <OperationsTabsBar
           user={user}
+          hasSocialProjects={socialAccess}
           mainTab={mainTab}
           setMainTab={setMainTab}
           setMeetingsSubActive={setMeetingsSubActive}
@@ -2066,6 +2082,8 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
           // restriction — the backend already trusts their PATCH either way). Regular
           // staff still follow their designation's operations_projects setting.
           const contentCalendarViewOnly = isPrivileged ? false : designationGrantsView;
+          // In here only for a social media project: none of the other projects.
+          if (!isPrivileged && !designationGrantsEdit && !designationGrantsView) return socialAccess ? <SocialMediaAgent /> : null;
           return (
             <>
               {/* The View/Edit toggle used to render here (full-width row,
@@ -2085,6 +2103,7 @@ export default function OurTasksPage({ inModal = false, defaultTab = 'assigned_t
                 onTaskCreated={loadTasks}
                 viewOnly={effectiveViewOnly}
                 contentCalendarViewOnly={contentCalendarViewOnly}
+                socialAgentAccess={socialAccess && !inModal}
                 showModeToggle={showToggle}
                 projectsViewMode={projectsViewMode}
                 setProjectsViewMode={setProjectsViewMode}

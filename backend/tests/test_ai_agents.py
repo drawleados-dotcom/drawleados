@@ -93,8 +93,9 @@ def save(website="https://acme.com", **extra):
 
 def go_live(env, days=60):
     run(env.db.linkedin_oauth_tokens.insert_one({
-        "user_id": "u1", "is_active": True, "token_expiry": utc(days=days), "access_token": "t", "linkedin_member_urn": "urn:li:person:x"}))
-    assert env.api.put("/ai-agents/settings", json={"live_posting": True}).status_code == 200
+        "user_id": "u1", "is_active": True, "token_expiry": utc(days=days), "access_token": "t", "linkedin_member_urn": "urn:li:person:x",
+        "linkedin_name": "Boss", "li_id": "li_x", "added_at": utc()}))
+    assert env.api.put("/ai-agents/linkedin/accounts/li_x", json={"live_posting": True}).status_code == 200
 
 
 def due_post(env, body="Hello", **extra):
@@ -111,7 +112,8 @@ def post_status(env, pid):
 def fake_publish(env, error=None):
     calls = []
 
-    async def publish(user_id, text, link=None, media=None):
+    async def publish(user_id, text, link=None, media=None, account=None):
+        assert account == "li_x"
         calls.append(text)
         env.media = media
         await asyncio.sleep(0)
@@ -393,10 +395,13 @@ def test_approve_all_uses_calendar_times_and_skips_changed_posts(env):
 
 
 def test_approve_needs_linkedin_when_live(env):
-    env.api.put("/ai-agents/settings", json={"live_posting": True})
+    go_live(env)
     tool("ai_agents_save_posts", posts=[cal_post(1)])
+    run(env.db.linkedin_oauth_tokens.update_one({"li_id": "li_x"}, {"$set": {"is_active": False}}))
     p = month_posts(env)[0]
-    assert env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]}]}).status_code == 400
+    r = env.api.post("/ai-agents/posts/approve", json={"items": [{"post_id": p["post_id"], "rev": p["rev"]}]}).json()
+    assert r["approved"] == 0 and "Connect this LinkedIn account" in r["skipped"][0]["reason"]
+    assert env.api.post(f"/ai-agents/posts/{p['post_id']}/schedule", json={"scheduled_at": utc(days=1).isoformat(), "rev": p["rev"]}).status_code == 400
 
 
 def test_calendar_routes_are_super_admin_only(env):
@@ -417,6 +422,9 @@ def test_posts_from_before_the_calendar_still_work(env):
     old = {"topic": "", "body": "Old", "approved_by": "Boss", "owner_id": "u1", "linkedin_urn": "", "error": "",
            "created_by": "Boss", "created_at": utc(), "updated_at": utc(), "published_at": None, "status": "scheduled"}
     run(env.db.ai_posts.insert_many([{**old, "post_id": "a", "scheduled_at": at}, {**old, "post_id": "b", "scheduled_at": utc(seconds=-5)}]))
+    run(env.db.linkedin_oauth_tokens.update_one({}, {"$unset": {"added_at": "", "li_id": ""}}))
+    run(env.db.ai_agent_settings.update_one({"key": "default"}, {"$set": {"live_posting": True}}, upsert=True))
+    run(agents.migrate_linkedin())
     a = next(p for p in month_posts(env) if p["post_id"] == "a")
     assert (a["time"], a["format"]) == ("10:30", "text")
     run(agents.publish_due_posts())
@@ -436,10 +444,12 @@ def test_bulk_delete_keeps_posted_ones(env):
 
 
 def test_posting_times_setting(env):
-    assert env.api.put("/ai-agents/settings", json={"post_times": ["18:00", "09:00", "09:00"]}).json()["post_times"] == ["09:00", "18:00"]
+    go_live(env)
+    url = "/ai-agents/linkedin/accounts/li_x"
+    assert env.api.put(url, json={"post_times": ["18:00", "09:00", "09:00"]}).json()["post_times"] == ["09:00", "18:00"]
     assert len(tool("ai_agents_calendar", month=next_month())["open_slots"]) >= 56
     for bad in ([], ["25:00"], ["9"], [f"{h}:00" for h in range(10, 21)]):
-        assert env.api.put("/ai-agents/settings", json={"post_times": bad}).status_code == 400
+        assert env.api.put(url, json={"post_times": bad}).status_code == 400
 
 
 # ---- pictures
@@ -586,7 +596,7 @@ def test_pasted_comments_get_replies_once(env):
     assert data["instant"] and sam["private_message"] == "Book here: https://drawlead.com/book or"
     assert "evil" not in jane["reply"] and jane["private_message"] == ""
     assert env.api.post(url, json={"text": PASTE}).json()["added"] == 0
-    assert env.api.get("/ai-agents/overview").json()["comments_waiting"] == 2
+    assert env.api.get("/ai-agents/overview").json()["linkedin_accounts"][0]["comments_waiting"] == 2
     assert env.api.put(f"/ai-agents/comments/{sam['comment_id']}", json={"status": "replied"}).status_code == 200
     post = next(p for p in env.api.get("/ai-agents/posts").json() if p["post_id"] == pid)
     assert post["comments_waiting"] == 1
@@ -812,7 +822,7 @@ def test_bad_files_are_refused(env):
 def test_compares_with_the_same_days_before(env):
     async def fill():
         for m, top, views in (("2026-03", 31, 10), ("2026-04", 10, 20)):
-            await env.db.ai_linkedin_days.insert_many([{"date": f"{m}-{d:02d}", "impressions": views, "engagements": 1, "updated_at": utc()} for d in range(1, top + 1)])
+            await env.db.ai_linkedin_days.insert_many([{"ig_id": "", "date": f"{m}-{d:02d}", "impressions": views, "engagements": 1, "updated_at": utc()} for d in range(1, top + 1)])
     run(fill())
     before = stats(env, "2026-04", "2026-04")["before"]
     assert (before["impressions"], before["start"], before["end"]) == (100, "2026-03-01", "2026-03-10")

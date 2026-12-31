@@ -162,7 +162,7 @@ def _days_text(cal: dict) -> str:
 # ============================ series ============================
 
 async def _series(series_id: str) -> dict:
-    s = await agents.db.ai_series.find_one({"series_id": series_id}, {"_id": 0})
+    s = await agents.db.ai_series.find_one({"series_id": series_id, **agents._mine()}, {"_id": 0})
     if not s:
         raise HTTPException(status_code=404, detail="Series not found")
     return s
@@ -172,11 +172,13 @@ async def _calendar(calendar_id: str) -> dict:
     c = await agents.db.ai_series_calendars.find_one({"calendar_id": calendar_id}, {"_id": 0})
     if not c:
         raise HTTPException(status_code=404, detail="Content calendar not found")
+    if agents.scope():
+        await _series(c["series_id"])
     return c
 
 
 async def _place(user: dict, channel: str, account: str) -> dict:
-    acct = await agents.ig_pick(user.get("user_id"), account) if agents._channel(channel) == "instagram" else None
+    acct = await agents.pick(agents._channel(channel), user.get("user_id"), account)
     return {"channel": channel, "ig_id": acct["ig_id"] if acct else ""}
 
 
@@ -205,7 +207,7 @@ async def _fields(d: SeriesIn) -> dict:
 @ai_series_router.get("/ai-agents/series")
 async def list_series(request: Request, channel: str = "instagram", account: str = "", month: str = ""):
     """The series of one account, and the content calendars of one month."""
-    user = await agents._require(request)
+    user = await agents._member(request)
     series = await agents.db.ai_series.find(await _place(user, channel, account), {"_id": 0}).sort("created_at", 1).to_list(200)
     names = {s["series_id"]: s["name"] for s in series}
     query = {"series_id": {"$in": list(names)}, **({"month": month} if month else {})}
@@ -215,7 +217,7 @@ async def list_series(request: Request, channel: str = "instagram", account: str
 
 @ai_series_router.post("/ai-agents/series")
 async def create_series(payload: SeriesIn, request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request)
     place, fields = await _place(user, payload.channel, payload.account), await _fields(payload)
     if await agents.db.ai_series.find_one({**place, "name": fields["name"]}):
         raise HTTPException(status_code=409, detail="There is already a series with this name")
@@ -227,7 +229,7 @@ async def create_series(payload: SeriesIn, request: Request):
 @ai_series_router.put("/ai-agents/series/{series_id}")
 async def save_series(series_id: str, payload: SeriesIn, request: Request):
     """Saving locks it again. Calendars that exist keep their own time and days."""
-    await agents._require(request)
+    await agents._member(request)
     s = await _series(series_id)
     if s["locked"]:
         raise HTTPException(status_code=409, detail="This series is locked. Unlock it first.")
@@ -240,7 +242,7 @@ async def save_series(series_id: str, payload: SeriesIn, request: Request):
 
 @ai_series_router.post("/ai-agents/series/{series_id}/lock")
 async def lock_series(series_id: str, payload: LockIn, request: Request):
-    await agents._require(request)
+    await agents._member(request)
     await _series(series_id)
     await agents.db.ai_series.update_one({"series_id": series_id}, {"$set": {"locked": payload.locked}})
     return {"locked": payload.locked}
@@ -248,7 +250,7 @@ async def lock_series(series_id: str, payload: LockIn, request: Request):
 
 @ai_series_router.delete("/ai-agents/series/{series_id}")
 async def delete_series(series_id: str, request: Request):
-    await agents._require(request)
+    await agents._member(request)
     await _series(series_id)
     if await agents.db.ai_series_calendars.find_one({"series_id": series_id}):
         raise HTTPException(status_code=409, detail="This series has content calendars. Remove those first.")
@@ -282,7 +284,7 @@ async def add_calendar(series: dict, given: CalendarIn) -> dict:
 
 @ai_series_router.post("/ai-agents/series/{series_id}/calendars")
 async def create_calendar(series_id: str, payload: CalendarIn, request: Request):
-    await agents._require(request)
+    await agents._member(request)
     c = await add_calendar(await _series(series_id), payload)
     return agents._out({**c, "dates": dates(c)})
 
@@ -290,7 +292,7 @@ async def create_calendar(series_id: str, payload: CalendarIn, request: Request)
 @ai_series_router.put("/ai-agents/calendars/{calendar_id}")
 async def change_calendar(calendar_id: str, payload: CalendarIn, request: Request):
     """New time or days. Posts that have not gone out move along, in the same order, and keep their approval."""
-    await agents._require(request)
+    await agents._member(request)
     cal, db = await _calendar(calendar_id), agents.db
     series = await _series(cal["series_id"])
     new = {**cal, **_plan(series, cal["month"], payload)}
@@ -303,7 +305,7 @@ async def change_calendar(calendar_id: str, payload: CalendarIn, request: Reques
     if len(slots) < len(moving):
         raise HTTPException(status_code=400, detail=f"This gives {len(slots)} open dates, but {len(moving)} posts are waiting. Choose more days, or delete some posts first.")
     slots = slots[:len(moving)]
-    on = {"channel": "instagram", "ig_id": series["ig_id"]} if series["channel"] == "instagram" else agents._on("linkedin")
+    on = {**agents._on(series["channel"]), "ig_id": series["ig_id"]}
     others = {agents._post_time(p) for p in await db.ai_posts.find({**on, **agents._between(*agents._month_range(cal["month"])), "post_id": {"$nin": list(ids)}}, {"_id": 0}).to_list(1000)}
     taken = next((s for s in slots if s in others), None)
     if taken:
@@ -322,7 +324,7 @@ async def change_calendar(calendar_id: str, payload: CalendarIn, request: Reques
 @ai_series_router.delete("/ai-agents/calendars/{calendar_id}")
 async def delete_calendar(calendar_id: str, request: Request):
     """Removes its posts that have not gone out. Posted ones stay in All."""
-    await agents._require(request)
+    await agents._member(request)
     await _calendar(calendar_id)
     res = await agents.db.ai_posts.delete_many({"calendar_id": calendar_id, "status": {"$in": agents.EDITABLE}})
     await agents.db.ai_series_calendars.delete_one({"calendar_id": calendar_id})
@@ -332,8 +334,8 @@ async def delete_calendar(calendar_id: str, request: Request):
 @ai_series_router.post("/ai-agents/plan-ok")
 async def approve_plan(payload: PostIds, request: Request):
     """Yes to the ideas: Claude may make the videos. Nothing is published by this."""
-    await agents._require(request)
-    res = await agents.db.ai_posts.update_many({"post_id": {"$in": payload.post_ids[:200]}, "plan": "waiting"}, {"$set": {"plan": "ok"}})
+    await agents._member(request)
+    res = await agents.db.ai_posts.update_many({"post_id": {"$in": payload.post_ids[:200]}, "plan": "waiting", **agents._mine()}, {"$set": {"plan": "ok"}})
     return {"approved": res.modified_count}
 
 

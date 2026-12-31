@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { categoryBadgeClass } from '../lib/categoryColor';
 import axios from 'axios';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Plus, Briefcase, X, Calendar, Users, ListChecks, Check, ExternalLink, FileText, FileSpreadsheet, FolderOpen, Pencil, Trash2, Video, Wallet, Building2, TrendingDown, Globe, Target, BarChart3, Layers, Megaphone, KeyRound, Link2, History, NotebookPen, Info, MoreHorizontal, ListTodo, Clock, CheckCircle2, ShieldQuestion, Eye, Timer, Play, Pause, GripVertical, Pin, PinOff, Workflow, Copy, Sparkles, Plug, ShoppingBag, Zap, UserCircle, Image as ImageIcon, Receipt, Gauge } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
@@ -42,6 +43,7 @@ import { Badge } from './ui/badge';
 import { SearchableSelect } from './ui/searchable-select';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import MeetingModal from './MeetingModal';
+import SocialMediaAgent from './aiAgents/SocialMediaAgent';
 import useAutoRefresh from '../hooks/useAutoRefresh';
 import { ERP_TASK_TYPE_OPTIONS } from '../utils/erpTaskTypes';
 import { buildErpPrompt } from '../utils/erpPrompt';
@@ -71,7 +73,7 @@ const emptyTaskDraft = {
 
 export default function ProjectsPanel({
   isDark, textPrimary, textSecondary, bgCard, bgSecondary, borderColor, headers, onTaskCreated, currentUser,
-  viewOnly = false, contentCalendarViewOnly,
+  viewOnly = false, contentCalendarViewOnly, socialAgentAccess = false,
   // View/Edit mode toggle — owned by the parent (OurTasksPage), just rendered
   // here too so it's reachable from inside a project's header without
   // scrolling back up to the top of the Projects tab.
@@ -189,6 +191,10 @@ export default function ProjectsPanel({
   // Notes History — the date-wise feed of every project's Daily Notes for the
   // department tab currently selected. Replaces the project table while open.
   const [showNotesHistory, setShowNotesHistory] = useState(false);
+  // Social Media Agent — its state lives in the address, so a link or a
+  // sign-in can come back to it. Any other pill in the nav bar closes it.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const socialOpen = !!socialAgentAccess && searchParams.get('social_agent') === '1';
   const [docsTab, setDocsTab] = useState('sheets'); // 'sheets' | 'docs' | 'drive'
   const [editingDocId, setEditingDocId] = useState(null);
   const [docDraft, setDocDraft] = useState({ name: '', link: '' });
@@ -1131,7 +1137,13 @@ export default function ProjectsPanel({
     ? DEPARTMENTS
     : DEPARTMENTS.filter(d => deptGroupOf(d.value) === projectGroupFilter);
   const navTabsBar = (
-    <div data-testid="project-nav-tabs">
+    <div
+      data-testid="project-nav-tabs"
+      onClickCapture={(e) => {
+        const btn = socialOpen && e.target.closest('button');
+        if (btn && btn.dataset.testid !== 'dept-filter-social-agent') setSearchParams({});
+      }}
+    >
       {/* Technology / Marketing scope — narrows the department pills below */}
       <div className="flex flex-wrap gap-2 mb-3">
         {[{ value: 'all', label: 'All' }, { value: 'technology', label: 'Technology' }, { value: 'marketing', label: 'Marketing' }].map(g => (
@@ -1159,7 +1171,7 @@ export default function ProjectsPanel({
         <button
           onClick={() => { setSelectedProject(null); setDeptFilter('all'); setStatusFilter('all'); }}
           className={`px-3 py-1.5 rounded-full text-sm transition-all ${
-            deptFilter === 'all' ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
+            deptFilter === 'all' && !socialOpen ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
           }`}
           data-testid="dept-filter-all"
         >
@@ -1167,19 +1179,33 @@ export default function ProjectsPanel({
         </button>
         {scopedDepartments.map(d => {
           const count = projects.filter(p => (p.departments || []).includes(d.value)).length;
-          if (count === 0) return null;
-          return (
+          const social = d.value === 'social_media' && socialAgentAccess && (
+            <button
+              key="social_agent"
+              onClick={() => { setSelectedProject(null); setShowNotesHistory(false); setSearchParams({ social_agent: '1' }); }}
+              className={`px-3 py-1.5 rounded-full text-sm transition-all inline-flex items-center gap-1.5 ${
+                socialOpen ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
+              }`}
+              data-testid="dept-filter-social-agent"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Social Media Agent
+            </button>
+          );
+          if (count === 0) return social || null;
+          return [
             <button
               key={d.value}
               onClick={() => { setSelectedProject(null); setDeptFilter(d.value); setStatusFilter(defaultStatusForDept(d.value)); }}
               className={`px-3 py-1.5 rounded-full text-sm transition-all ${
-                deptFilter === d.value ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
+                deptFilter === d.value && !socialOpen ? 'bg-[#6366f1] text-white' : `${bgSecondary} ${textSecondary} hover:bg-[#6366f1]/20`
               }`}
               data-testid={`dept-filter-${d.value}`}
             >
               {d.label} ({count})
-            </button>
-          );
+            </button>,
+            social,
+          ];
         })}
 
         {/* Notes History — sits at the end of the department row and opens the
@@ -1199,7 +1225,7 @@ export default function ProjectsPanel({
       {/* Status sub-tabs — only meaningful once a specific department is
           selected, since status vocabularies are defined per department
           (Operations → Departments → {Dept} → Status tab). */}
-      {!showNotesHistory && (() => {
+      {!showNotesHistory && !socialOpen && (() => {
         const inDept = projects.filter(p => deptFilter === 'all' || (p.departments || []).includes(deptFilter));
         const inCategory = (p, cat) => cat === 'all' || p.project_category === cat;
         // Each control's counts respect the other one's current choice.
@@ -1280,6 +1306,15 @@ export default function ProjectsPanel({
   );
 
   // ---------- Project Detail View ----------
+  if (socialOpen) {
+    return (
+      <div className="space-y-4" data-testid="social-media-agent">
+        {navTabsBar}
+        <SocialMediaAgent />
+      </div>
+    );
+  }
+
   if (selectedProject) {
     const projectTasks = selectedProject.tasks || [];
     const todayStr = new Date().toISOString().slice(0, 10);

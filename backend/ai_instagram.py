@@ -229,11 +229,11 @@ async def _live_post(acct: dict, media_id: str, caption: str) -> dict:
 
 @ai_instagram_router.get("/oauth/instagram/connect")
 async def connect(request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request, admin=True)
     if not APP_ID or not APP_SECRET or not CONFIG_ID:
         raise HTTPException(status_code=409, detail="The Instagram app is not set up on the server yet")
     state = secrets.token_urlsafe(32)
-    await agents.db.instagram_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "created_at": agents._now()})
+    await agents.db.instagram_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "project_id": (agents.scope() or {}).get("project_id"), "created_at": agents._now()})
     return {"authorization_url": "https://www.facebook.com/dialog/oauth?" + urlencode({
         "client_id": APP_ID, "config_id": CONFIG_ID, "redirect_uri": REDIRECT_URI, "response_type": "code",
         "display": "popup", "prompt": "login", "state": state})}
@@ -271,8 +271,9 @@ def _sign_in(code: str) -> dict:
 
 @ai_instagram_router.get("/oauth/instagram/callback")
 async def callback(code: str = "", state: str = "", error: str = ""):
-    back = f"{FRONTEND_URL}/my-ai-agents?"
+    from ai_projects import add_new, back_to
     pending = await agents.db.instagram_oauth_states.find_one_and_delete({"state": state}) if state else None
+    back = FRONTEND_URL + back_to(pending)
     if error:
         return RedirectResponse(f"{back}instagram_error=denied")
     if not code or not pending or agents._aware(pending["created_at"]) < agents._now() - STATE_TTL:
@@ -292,13 +293,14 @@ async def callback(code: str = "", state: str = "", error: str = ""):
             "$setOnInsert": {**agents.IG_DEFAULTS, "added_at": now + timedelta(milliseconds=n)}}, upsert=True)
     if not before:  # posts written before anything was connected
         await agents.db.ai_posts.update_many({"channel": "instagram", "ig_id": {"$in": [None, ""]}}, {"$set": {"ig_id": (await agents.ig_pick(owner))["ig_id"]}})
+    await add_new(pending, "ig_ids", [a["ig_id"] for a in shared if a["ig_id"] not in before])
     new = next((a["ig_id"] for a in shared if a["ig_id"] not in before), shared[0]["ig_id"])
     return RedirectResponse(f"{back}instagram_connected=true&account={new}")
 
 
 @ai_instagram_router.post("/oauth/instagram/disconnect")
 async def disconnect(request: Request, account: str = ""):
-    user = await agents._require(request)
+    user = await agents._member(request, admin=True)
     acct = await agents.ig_pick(user["user_id"], account)
     if acct:
         await agents.db.instagram_accounts.update_one({"user_id": user["user_id"], "ig_id": acct["ig_id"]}, {"$set": {"is_active": False, "access_token": ""}})
@@ -346,7 +348,7 @@ def linked_video(url: Any) -> dict:
 
 @ai_instagram_router.post("/ai-agents/media")
 async def start_upload(payload: UploadIn, request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request)
     most, name = {"kit": (KIT_MAX, "kit"), "thumbnail": (THUMB_MAX, "thumbnail")}.get(payload.kind, (VIDEO_MAX, "video"))
     if not 1 <= payload.size <= most:
         raise HTTPException(status_code=400, detail=f"The {name} can have at most {most // 1048576} MB")
@@ -355,7 +357,7 @@ async def start_upload(payload: UploadIn, request: Request):
 
 @ai_instagram_router.put("/ai-agents/media/{media_id}/{n}")
 async def upload_piece(media_id: str, n: int, request: Request):
-    await agents._require(request)
+    await agents._member(request)
     return await save_piece(media_id, n, request)
 
 
@@ -394,7 +396,7 @@ async def _finish(media_id: str) -> dict:
 
 @ai_instagram_router.post("/ai-agents/media/{media_id}/finish")
 async def finish_upload(media_id: str, request: Request):
-    await agents._require(request)
+    await agents._member(request)
     return await _finish(media_id)
 
 
@@ -477,7 +479,7 @@ async def kit_link(media_id: str) -> str:
 @ai_instagram_router.post("/ai-agents/posts/{post_id}/video-link")
 async def video_link(post_id: str, request: Request):
     """A short-lived address for the player: a <video> can't send our login."""
-    await agents._require(request)
+    await agents._member(request)
     post = await agents._post(post_id)
     if (post.get("video") or {}).get("status") != "ready":
         raise HTTPException(status_code=404, detail="This post has no video")

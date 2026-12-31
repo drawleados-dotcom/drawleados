@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ArrowLeft, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
 import api from '../../utils/api';
@@ -7,7 +6,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { Textarea } from '../ui/textarea';
-import { Empty, errorText, PRIMARY, Tag, useStyles, when } from './shared';
+import { Empty, errorText, PRIMARY, Tag, useStyles, when, useAgentParams } from './shared';
 
 // One automatic reply per Instagram post: keyword -> direct message with a link -> public reply.
 
@@ -175,7 +174,7 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
 
 const AutoReply = ({ account }) => {
   const s = useStyles();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAgentParams();
   const [data, setData] = useState(null);
   const load = useCallback(() => api.get('/ai-agents/instagram/flows', { params: { account: account.ig_id } }).then((r) => setData(r.data))
     .catch((e) => { setData((d) => d || { posts: [] }); toast.error(errorText(e, 'Could not load the automatic replies')); }), [account.ig_id]);

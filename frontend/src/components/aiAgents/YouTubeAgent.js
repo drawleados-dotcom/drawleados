@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, List, Loader2, Pencil, Plus, Sparkles, Trash2, Youtube } from 'lucide-react';
 import api, { API_BASE } from '../../utils/api';
@@ -11,7 +10,7 @@ import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import { addMonths, dayText, istNow, MonthGrid, monthText, openClaude, toInstant } from './ContentCalendar';
 import ListEditor from './ListEditor';
-import { Empty, errorText, PRIMARY, Tag, uploadVideo, useStyles } from './shared';
+import { Empty, errorText, PRIMARY, Tag, uploadVideo, useStyles, useAgentParams } from './shared';
 
 // The YouTube channel: its calendar of Shorts and long videos, and the channel itself.
 // Dates and times are India time, the same as the server's.
@@ -302,9 +301,9 @@ const Viewer = ({ post, testMode, onClose, onEdit, onApprove, reload }) => {
 
 // ============== CALENDAR ==============
 
-const Calendar = ({ channel, info }) => {
+const Calendar = ({ channel, info, onChanged, claude }) => {
   const s = useStyles();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAgentParams();
   const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(params.get('month') || '') ? params.get('month') : info.month;
   const [posts, setPosts] = useState(null);
   const [filter, setFilter] = useState('all');
@@ -318,9 +317,9 @@ const Calendar = ({ channel, info }) => {
   const id = channel.channel_id;
   const load = useCallback(() => {
     api.get(`${URL_BASE}/posts`, { params: { month, channel: id } })
-      .then((r) => { if (wanted.current === month) setPosts(r.data); })
+      .then((r) => { if (wanted.current === month) setPosts(r.data); onChanged?.(); })
       .catch((e) => { if (wanted.current === month) { setPosts((p) => p || []); toast.error(errorText(e, 'Could not load the videos')); } });
-  }, [month, id]);
+  }, [month, id]); // eslint-disable-line react-hooks/exhaustive-deps -- onChanged only refreshes the cards above
   useEffect(() => { setPosts(null); setPicked([]); load(); }, [load]);
   // Claude and the scheduler change things in the background.
   useEffect(() => {
@@ -388,7 +387,7 @@ const Calendar = ({ channel, info }) => {
         <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button variant="outline" className={s.outline} onClick={() => setEditing({ kind: 'short' })}><Plus className="h-4 w-4 mr-1.5" />Short</Button>
           <Button variant="outline" className={s.outline} onClick={() => setEditing({ kind: 'long' })}><Plus className="h-4 w-4 mr-1.5" />Long video</Button>
-          {!isPast && posts && toWrite && <Button className={PRIMARY} onClick={() => openClaude(claudeMonth(channel.title, month))}><Sparkles className="h-4 w-4 mr-1.5" />Write {dayText(`${month}-01`, { month: 'long' })} with Claude</Button>}
+          {claude && !isPast && posts && toWrite && <Button className={PRIMARY} onClick={() => openClaude(claudeMonth(channel.title, month))}><Sparkles className="h-4 w-4 mr-1.5" />Write {dayText(`${month}-01`, { month: 'long' })} with Claude</Button>}
         </div>
       </div>
       {posts === null ? <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} /> : !all.length ? (
@@ -436,7 +435,7 @@ const Calendar = ({ channel, info }) => {
 
 // ============== ACCOUNT ==============
 
-const signIn = async () => {
+export const signIn = async () => {
   try {
     window.location.href = (await api.get('/oauth/youtube/connect')).data.authorization_url;
   } catch (e) {
@@ -444,7 +443,7 @@ const signIn = async () => {
   }
 };
 
-const Account = ({ channel, info, onChanged }) => {
+export const Account = ({ channel, info, onChanged }) => {
   const s = useStyles();
   const [form, setForm] = useState(channel);
   const [busy, setBusy] = useState(false);
@@ -493,7 +492,7 @@ const Account = ({ channel, info, onChanged }) => {
         </div>
         <label className={label}>Copy approved reels from
           <select className={select} value={form.ig_id} disabled={busy} onChange={(e) => save({ ig_id: e.target.value }, 'Saved')}>
-            <option value="">No Instagram account</option>{info.instagram_accounts.map((a) => <option key={a.ig_id} value={a.ig_id}>@{a.name}</option>)}</select>
+            <option value="">No Instagram account</option>{form.ig_id && !info.instagram_accounts.some((a) => a.ig_id === form.ig_id) && <option value={form.ig_id}>An account outside this project</option>}{info.instagram_accounts.map((a) => <option key={a.ig_id} value={a.ig_id}>@{a.name}</option>)}</select>
           <span className={hint}>Each reel you approve there appears here as a Short for the same date and time. Only the plan is copied: the YouTube video is a different file.</span></label>
       </div>
       <div className={box}>
@@ -513,16 +512,16 @@ const Account = ({ channel, info, onChanged }) => {
   );
 };
 
-const YouTubeAgent = () => {
+const YouTubeAgent = ({ inProject = false, onChanged, claude = true }) => {
   const s = useStyles();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAgentParams();
   const [info, setInfo] = useState(null);
   const [failed, setFailed] = useState(false);
   const load = useCallback(() => { api.get(URL_BASE).then((r) => { setInfo(r.data); setFailed(false); }).catch(() => setFailed(true)); }, []);
   useEffect(() => { load(); }, [load]);
   if (!info) return failed ? <Empty title="Could not load YouTube Agent"><button type="button" className="text-[#6366f1] underline" onClick={load}>Try again</button></Empty> : <Loader2 className={`h-6 w-6 animate-spin mx-auto my-16 ${s.muted}`} />;
   const channel = info.channels.find((c) => c.channel_id === params.get('channel')) || info.channels[0];
-  const view = params.get('view') === 'account' ? 'account' : 'calendar';
+  const view = params.get('view') === 'account' && !inProject ? 'account' : 'calendar';
   if (!channel) {
     return (
       <div className={`rounded-xl border p-5 max-w-3xl space-y-3 ${s.card}`}>
@@ -536,7 +535,7 @@ const YouTubeAgent = () => {
   const go = (v, id = channel.channel_id) => setParams({ tab: 'youtube', view: v, channel: id });
   return (
     <div className="space-y-5">
-      {channel.test_mode && <div className={`flex items-center gap-2 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}><AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" /><span>Test mode: approved videos do not go public on {channel.title}. Turn on Live posting in Account.</span></div>}
+      {channel.test_mode && <div className={`flex items-center gap-2 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}><AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" /><span>Test mode: approved videos do not go public on {channel.title}. {inProject ? 'A Super Admin can turn on Live posting in Accounts.' : 'Turn on Live posting in Account.'}</span></div>}
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="YouTube channel">
         {info.channels.map((c) => (
           <button key={c.channel_id} type="button" aria-pressed={c === channel} onClick={() => go(view, c.channel_id)}
@@ -544,15 +543,15 @@ const YouTubeAgent = () => {
             <Youtube className="h-4 w-4 shrink-0" /><span className="truncate">{c.title}</span>
             <span className={`text-xs font-normal ${c.connected ? s.muted : 'text-red-500'}`}>{!c.connected ? 'Reconnect' : c.test_mode ? 'Test mode' : 'Live'}</span></button>
         ))}
-        <Button size="sm" variant="outline" className={s.outline} onClick={signIn}><Plus className="h-4 w-4 mr-1.5" />Add channel</Button>
+        {!inProject && <Button size="sm" variant="outline" className={s.outline} onClick={signIn}><Plus className="h-4 w-4 mr-1.5" />Add channel</Button>}
       </div>
-      <nav className="flex gap-1" aria-label="YouTube">
+      {!inProject && <nav className="flex gap-1" aria-label="YouTube">
         {[['calendar', 'Calendar'], ['account', 'Account']].map(([key, name]) => (
           <button key={key} type="button" aria-current={view === key ? 'page' : undefined} onClick={() => go(key)} data-testid={`youtube-${key}`} className={`text-sm px-3 py-1.5 rounded-md ${view === key ? `${s.soft} ${s.text} font-medium` : s.muted}`}>{name}</button>
         ))}
-      </nav>
-      {!channel.connected && view !== 'account' && <p className={`text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>{channel.title} is not connected any more, so videos cannot go out. <button type="button" className="text-[#6366f1] font-medium" onClick={() => go('account')}>Open Account</button></p>}
-      {view === 'calendar' ? <Calendar key={channel.channel_id} channel={channel} info={info} /> : <Account key={channel.channel_id} channel={channel} info={info} onChanged={load} />}
+      </nav>}
+      {!channel.connected && view !== 'account' && <p className={`text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>{channel.title} is not connected any more, so videos cannot go out. {inProject ? 'A Super Admin can connect it in Accounts.' : <button type="button" className="text-[#6366f1] font-medium" onClick={() => go('account')}>Open Account</button>}</p>}
+      {view === 'calendar' ? <Calendar key={channel.channel_id} channel={channel} info={info} onChanged={onChanged} claude={claude} /> : <Account key={channel.channel_id} channel={channel} info={info} onChanged={load} />}
     </div>
   );
 };

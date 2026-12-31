@@ -20,6 +20,7 @@ export default function OperationsTabsBar({
   setFilter,
   setFilters,
   counts = {},
+  hasSocialProjects = false,
   bgCard,
   textSecondary,
   hoverBg,
@@ -50,7 +51,8 @@ export default function OperationsTabsBar({
       );
     }
     if (id === 'assign_to_team') return !!cfg.operations_assign_to_team;
-    if (id === 'projects') return (cfg.operations_projects || 'none') !== 'none';
+    // Someone in a social media project needs the tab to reach Social Media Agent.
+    if (id === 'projects') return hasSocialProjects || (cfg.operations_projects || 'none') !== 'none';
     if (id === 'departments') return !!cfg.operations_departments_tab;
     if (id === 'approvals') return !!cfg.operations_approvals_tab;
     if (id === 'meetings') return !!cfg.operations_meetings_tab;

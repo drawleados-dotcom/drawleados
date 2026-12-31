@@ -45,7 +45,7 @@ const CommentCard = ({ comment, onStatus, busy }) => {
       )}
       {comment.private_message && comment.status !== 'ignored' && (
         <details className="mt-2 text-sm">
-          <summary className="cursor-pointer text-[#6366f1]">Private message with your booking link, for after they answer</summary>
+          <summary className="cursor-pointer text-[#6366f1]">Private message, for after they answer</summary>
           <p className="mt-2 whitespace-pre-wrap break-words">{comment.private_message}</p>
           <Button size="sm" variant="outline" className={`mt-2 ${s.outline}`} onClick={() => copyText(comment.private_message)}><Copy className="h-4 w-4 mr-1.5" />Copy message</Button>
         </details>
@@ -55,7 +55,7 @@ const CommentCard = ({ comment, onStatus, busy }) => {
 };
 
 // LinkedIn does not let an app read these, so the owner pastes the comment section.
-const PostComments = ({ post, onChanged }) => {
+const PostComments = ({ post, onChanged, claude = true }) => {
   const s = useStyles();
   const [data, setData] = useState(null);
   const [text, setText] = useState('');
@@ -127,8 +127,9 @@ const PostComments = ({ post, onChanged }) => {
               <Button size="sm" className={PRIMARY} disabled={!ready || writing} onClick={write}>
                 {writing ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Sparkles className="h-4 w-4 mr-1.5" />}{writing ? 'Writing replies' : 'Write replies'}</Button>
             )}
-            <Button size="sm" variant={data.instant ? 'outline' : 'default'} className={data.instant ? s.outline : PRIMARY} disabled={!ready || writing} onClick={withClaude}>
-              {!data.instant && <Sparkles className="h-4 w-4 mr-1.5" />}Use my Claude plan</Button>
+            {!claude && !data.instant && <p className={`text-sm ${s.muted}`}>Writing replies needs the AI key in AI settings. A Super Admin can add it.</p>}
+            {claude && <Button size="sm" variant={data.instant ? 'outline' : 'default'} className={data.instant ? s.outline : PRIMARY} disabled={!ready || writing} onClick={withClaude}>
+              {!data.instant && <Sparkles className="h-4 w-4 mr-1.5" />}Use my Claude plan</Button>}
           </div>
         </>
       )}

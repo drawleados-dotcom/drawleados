@@ -5,7 +5,9 @@ LinkedIn Integration Routes: personal-profile OAuth connect + a manual
 
 Tokens are kept in `linkedin_oauth_tokens`, NOT `linkedin_connections`: that
 collection is the LinkedIn page's contact list, which any signed-in user can
-list and "delete all".
+list and "delete all". A Super Admin can connect several accounts for the
+agents, one document each. Exactly one of them is `main`: the one the Content
+Calendar in Operations ("Publish Now") posts to, as before.
 
 Mirrors backend/google_calendar_routes.py's OAuth shape. Key difference:
 LinkedIn's standard 3-legged access tokens (~60 days) do NOT come with a
@@ -85,16 +87,18 @@ def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-async def get_linkedin_connection(user_id: str):
+async def get_linkedin_connection(user_id: str, account: Optional[str] = None):
+    """One account of this person by its id (see linkedin_id); without it their main one."""
+    which = {"li_id": account} if account else {"main": {"$ne": False}}
     return await db.linkedin_oauth_tokens.find_one(
-        {"user_id": user_id, "is_active": True}, {"_id": 0}
+        {"user_id": user_id, "is_active": True, **which}, {"_id": 0}
     )
 
 
-async def get_valid_linkedin_credentials(user_id: str):
+async def get_valid_linkedin_credentials(user_id: str, account: Optional[str] = None):
     """No refresh path (see module docstring) — returns None past expiry,
     forcing the caller to prompt reconnect rather than silently failing."""
-    connection = await get_linkedin_connection(user_id)
+    connection = await get_linkedin_connection(user_id, account)
     if not connection:
         return None
     expiry = connection.get("token_expiry")
@@ -140,12 +144,12 @@ async def _upload_media(connection: dict, media: dict) -> str:
         raise HTTPException(status_code=502, detail=f"The {field} upload to LinkedIn failed. Nothing was posted.")
 
 
-async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = None, media: Optional[dict] = None) -> str:
-    """Publish a post to the user's personal LinkedIn profile, with an optional
+async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = None, media: Optional[dict] = None, account: Optional[str] = None) -> str:
+    """Publish a post to one of the user's personal LinkedIn profiles, with an optional
     link or media ({"kind": "image"|"carousel", "data": bytes, "title": str}).
     Raises HTTPException on any failure — callers decide how to surface that
     (e.g. store publish_error on a Content Calendar entry)."""
-    connection = await get_valid_linkedin_credentials(user_id)
+    connection = await get_valid_linkedin_credentials(user_id, account)
     if not connection:
         raise HTTPException(status_code=400, detail="LinkedIn account not connected or needs reconnecting")
 
@@ -196,8 +200,13 @@ async def publish_linkedin_post(user_id: str, text: str, link: Optional[str] = N
 
 @linkedin_router.get("/connect")
 async def start_oauth(request: Request, return_to: str = "dashboard"):
-    from server import get_current_user
-    user = await get_current_user(request)
+    import ai_agents_routes as agents
+    project = request.headers.get("x-social-project")
+    if project or return_to == "my-ai-agents":
+        user_id = (await agents._member(request, admin=True))["user_id"]
+    else:
+        from server import get_current_user
+        user_id = (await get_current_user(request)).user_id
 
     if not LINKEDIN_CLIENT_ID or not LINKEDIN_CLIENT_SECRET:
         raise HTTPException(status_code=500, detail="LinkedIn is not configured")
@@ -207,7 +216,8 @@ async def start_oauth(request: Request, return_to: str = "dashboard"):
     state = secrets.token_urlsafe(32)
     await db.linkedin_oauth_states.insert_one({
         "state": state,
-        "user_id": user.user_id,
+        "user_id": user_id,
+        "project_id": project or None,
         "return_to": return_to if return_to in RETURN_PATHS else "dashboard",
         "created_at": datetime.now(timezone.utc),
     })
@@ -225,15 +235,17 @@ async def start_oauth(request: Request, return_to: str = "dashboard"):
 
 @linkedin_router.get("/callback")
 async def oauth_callback(code: str = None, state: str = None, error: str = None):
+    from ai_projects import back_to
     pending = await db.linkedin_oauth_states.find_one_and_delete({"state": state}) if state else None
-    back = FRONTEND_URL + RETURN_PATHS.get((pending or {}).get("return_to"), "/dashboard")
+    in_project = bool((pending or {}).get("project_id"))
+    back = FRONTEND_URL + (back_to(pending) if in_project else RETURN_PATHS.get((pending or {}).get("return_to"), "/dashboard") + "?")
     if error:
         logger.error(f"LinkedIn OAuth error: {error[:100]}")
-        return RedirectResponse(f"{back}?linkedin_error=denied")
+        return RedirectResponse(f"{back}linkedin_error=denied")
     if not code:
-        return RedirectResponse(f"{back}?linkedin_error=no_code")
+        return RedirectResponse(f"{back}linkedin_error=no_code")
     if not pending or _aware(pending["created_at"]) < datetime.now(timezone.utc) - OAUTH_STATE_TTL:
-        return RedirectResponse(f"{back}?linkedin_error=invalid_state")
+        return RedirectResponse(f"{back}linkedin_error=invalid_state")
     user_id = pending["user_id"]
 
     try:
@@ -251,7 +263,7 @@ async def oauth_callback(code: str = None, state: str = None, error: str = None)
         )
         if token_resp.status_code != 200:
             logger.error(f"LinkedIn token exchange failed: {token_resp.text}")
-            return RedirectResponse(f"{back}?linkedin_error=token_exchange_failed")
+            return RedirectResponse(f"{back}linkedin_error=token_exchange_failed")
 
         tokens = token_resp.json()
         access_token = tokens.get("access_token")
@@ -265,30 +277,53 @@ async def oauth_callback(code: str = None, state: str = None, error: str = None)
         member_urn, linkedin_name = None, "LinkedIn User"
         if userinfo_resp.status_code == 200:
             info = userinfo_resp.json()
-            member_urn = f"urn:li:person:{info.get('sub')}"
+            member_urn = f"urn:li:person:{info['sub']}" if info.get("sub") else None
             linkedin_name = info.get("name") or linkedin_name
 
         if not member_urn:
             logger.error(f"LinkedIn userinfo lookup failed: {userinfo_resp.text}")
-            return RedirectResponse(f"{back}?linkedin_error=userinfo_failed")
+            return RedirectResponse(f"{back}linkedin_error=userinfo_failed")
 
         connection_doc = {
-            "user_id": user_id,
-            "linkedin_member_urn": member_urn,
             "linkedin_name": linkedin_name,
             "access_token": access_token,
             "token_expiry": datetime.now(timezone.utc) + timedelta(seconds=expires_in),
             "connected_at": datetime.now(timezone.utc),
             "is_active": True,
+            "expiry_warned": False,
         }
-        await db.linkedin_oauth_tokens.update_one(
-            {"user_id": user_id}, {"$set": connection_doc}, upsert=True
-        )
+        account = await _store_account(pending, member_urn, connection_doc)
         logger.info(f"LinkedIn connected for user {user_id} ({linkedin_name})")
-        return RedirectResponse(f"{back}?linkedin_connected=true")
+        return RedirectResponse(f"{back}linkedin_connected=true&account={account}")
     except Exception as e:
         logger.error(f"LinkedIn OAuth callback error: {e}")
-        return RedirectResponse(f"{back}?linkedin_error=callback_failed")
+        return RedirectResponse(f"{back}linkedin_error=callback_failed")
+
+
+async def _store_account(pending: dict, urn: str, doc: dict) -> str:
+    """Save the sign-in and return the account's id. Other accounts of a Super Admin stay connected."""
+    import ai_agents_routes as agents
+    from ai_projects import add_new
+    tokens, user_id, li_id = db.linkedin_oauth_tokens, pending["user_id"], agents.linkedin_id(urn)
+    boss = agents.is_super_admin(await db.users.find_one({"user_id": user_id}) or {})
+    for_agents = bool(pending.get("project_id")) or pending.get("return_to") == "my-ai-agents"
+    others = {"user_id": user_id, "linkedin_member_urn": {"$ne": urn}}
+    first = not await tokens.find_one({"user_id": user_id, "is_active": True})
+    # An account connected for a client must never become the one Operations posts to.
+    main = not for_agents or (not pending.get("project_id") and not await tokens.find_one({**others, "is_active": True, "main": {"$ne": False}}))
+    start = {**agents.DEFAULTS["linkedin"], "added_at": datetime.now(timezone.utc)}  # a new one starts in test mode
+    if boss and first and not pending.get("project_id"):  # what was set up before anything was connected
+        old = await agents.get_settings()
+        start.update({k: old[k] for k in ("post_times", "content_plan") if old.get(k)})
+    if main:
+        await tokens.update_many(others, {"$set": {"main": False} if boss else {"main": False, "is_active": False, "access_token": ""}})
+    await tokens.update_one({"user_id": user_id, "linkedin_member_urn": urn}, {
+        "$set": {**doc, "li_id": li_id, **({"main": True} if main else {})},
+        "$setOnInsert": {**start, **({} if main else {"main": False})}}, upsert=True)
+    if boss and first and not pending.get("project_id"):
+        await agents.claim_linkedin(li_id)
+    await add_new(pending, "li_ids", [li_id])
+    return li_id
 
 
 @linkedin_router.get("/status")
@@ -307,11 +342,17 @@ async def get_connection_status(request: Request):
 
 
 @linkedin_router.post("/disconnect")
-async def disconnect_linkedin(request: Request):
-    from server import get_current_user
-    user = await get_current_user(request)
+async def disconnect_linkedin(request: Request, account: str = ""):
+    """One account of the agents, or without `account` the person's own main one."""
+    if account or request.headers.get("x-social-project"):
+        import ai_agents_routes as agents
+        user_id = (await agents._member(request, admin=True))["user_id"]
+        which = {"li_id": (await agents.pick("linkedin", user_id, account))["ig_id"]}
+    else:
+        from server import get_current_user
+        user_id, which = (await get_current_user(request)).user_id, {"main": {"$ne": False}}
     await db.linkedin_oauth_tokens.update_one(
-        {"user_id": user.user_id}, {"$set": {"is_active": False}}
+        {"user_id": user_id, **which}, {"$set": {"is_active": False, "access_token": ""}}
     )
     return {"message": "LinkedIn disconnected"}
 

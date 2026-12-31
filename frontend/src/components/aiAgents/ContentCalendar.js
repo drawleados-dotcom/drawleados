@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   AlertTriangle, CalendarClock, CalendarDays, Check, ChevronLeft, ChevronRight, ExternalLink, Layers, List, Loader2, MessageCircle, Pencil, Plus, Sparkles, Trash2, X,
@@ -12,7 +11,7 @@ import { Textarea } from '../ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../ui/dialog';
 import PostComments from './PostComments';
 import { CalendarDialog, scheduleText, SeriesDialog } from './Series';
-import { Empty, errorText, PRIMARY, uploadVideo, Tag, useStyles } from './shared';
+import { Empty, errorText, PRIMARY, uploadVideo, Tag, useStyles, useAgentParams } from './shared';
 
 // Dates and times here are always India time, the same as the server's.
 
@@ -287,7 +286,7 @@ const ChangeReel = ({ busy, onSend }) => {
 
 const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload }) => {
   const s = useStyles();
-  const [, setParams] = useSearchParams();
+  const [, setParams] = useAgentParams();
   const [slide, setSlide] = useState(0);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setSlide(0); }, [post.post_id]);
@@ -350,7 +349,7 @@ const PostViewer = ({ post, position, onMove, onClose, onEdit, onApprove, reload
             )}
           </div>
         </div>
-        {post.status === 'published' && post.channel === 'linkedin' && <PostComments key={post.post_id} post={post} onChanged={reload} />}
+        {post.status === 'published' && post.channel === 'linkedin' && <PostComments key={post.post_id} post={post} claude={claude} onChanged={reload} />}
         <div className={`flex flex-wrap items-center gap-2 border-t pt-4 ${s.border}`}>
           {planStage(post) === 'waiting' && <Button size="sm" className={PRIMARY} disabled={busy} onClick={() => act(() => api.post('/ai-agents/plan-ok', { post_ids: [post.post_id] }), 'Plan approved')}><Check className="h-4 w-4 mr-1.5" />Approve the plan</Button>}
           {canApprove && noVideo && post.series_id && post.video?.status !== 'fetching' && <Button size="sm" variant={planStage(post) === 'waiting' ? 'outline' : undefined} className={planStage(post) === 'waiting' ? s.outline : PRIMARY} onClick={() => onEdit(post)}>Add the video</Button>}
@@ -473,11 +472,14 @@ export const MonthGrid = ({ month, posts, empty, onOpen, onAdd, badgeOf = badge 
 // ============== TAB ==============
 
 const ContentCalendar = ({ channel, data, onChanged }) => {
-  const { ig_id: igId, name: accountName, drawlead_logo: logo } = channel === 'instagram' ? data.instagram : {};
+  const claude = data.can_manage !== false; // the team of a project has no Claude tools yet
+  const { ig_id: igId, name: accountName, drawlead_logo: logo } = data[channel];
   const sign = igId && !logo ? accountName : ''; // what the pictures are signed with, so an old one is not shown from the cache
   const s = useStyles();
-  const [params, setParams] = useSearchParams();
+  const [params, setParams] = useAgentParams();
   const month = /^20\d\d-(0[1-9]|1[0-2])$/.test(params.get('month') || '') ? params.get('month') : data.channels[channel].month;
+  // Approving the last draft changes the month to open with; the one on the screen stays.
+  useEffect(() => { if (params.get('month') !== month) setParams({ ...Object.fromEntries(params), month }, { replace: true }); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- only on opening
   const [posts, setPosts] = useState(null);
   const [filter, setFilter] = useState('all');
   const [view, setView] = useState('list');
@@ -552,7 +554,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
   };
   const approveMany = (list) => {
     const { name } = CHANNEL[channel];
-    const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on ${igId ? `@${accountName}` : `your ${name} profile`} at its date and time.`;
+    const what = data.channels[channel].test_mode ? `Test mode is on, so they will not reach ${name}.` : `Each one goes out on ${igId ? (channel === 'instagram' ? `@${accountName}` : `the LinkedIn profile of ${accountName}`) : `your ${name} profile`} at its date and time.`;
     const plans = list.filter(isPlan).length;
     const note = plans ? ` ${plans} ${plans === 1 ? 'is a reel plan' : 'are reel plans'}: Claude makes the video and it goes on the schedule without asking you again.` : '';
     if (window.confirm(`Approve ${list.length} ${list.length === 1 ? 'post' : 'posts'}? ${what}${note}`)) return approve(list);
@@ -630,7 +632,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
         <div className="flex flex-wrap gap-2 sm:ml-auto">
           <Button variant="outline" className={s.outline} onClick={() => setEditing({})}><Plus className="h-4 w-4 mr-1.5" />New post</Button>
           <Button variant="outline" className={s.outline} onClick={() => setDialog('series')} data-testid="open-series"><Layers className="h-4 w-4 mr-1.5" />Series</Button>
-          {!isPast && posts !== null && !sets.series.length && (!dated.length || empty.length > 0) && (
+          {claude && !isPast && posts !== null && !sets.series.length && (!dated.length || empty.length > 0) && (
             <Button className={PRIMARY} onClick={askClaude}><Sparkles className="h-4 w-4 mr-1.5" />
               {dated.length ? `Write ${empty.length} empty ${empty.length === 1 ? 'day' : 'days'} with Claude` : `Write ${dayText(`${month}-01`, { month: 'long' })} with Claude`}</Button>
           )}
@@ -640,7 +642,7 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
       {toMake > 0 && (
         <div className={`flex flex-wrap items-center justify-between gap-3 text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`} data-testid="reels-to-make">
           <span>{toMake} approved {toMake === 1 ? 'reel is' : 'reels are'} waiting for a video. Finished reels go on the schedule by themselves.</span>
-          <Button size="sm" className={PRIMARY} onClick={() => openClaude(reelPrompt(igId && accountName))}><Sparkles className="h-4 w-4 mr-1.5" />Make {toMake === 1 ? 'it' : 'them'} with Claude</Button>
+          {claude && <Button size="sm" className={PRIMARY} onClick={() => openClaude(reelPrompt(igId && accountName))}><Sparkles className="h-4 w-4 mr-1.5" />Make {toMake === 1 ? 'it' : 'them'} with Claude</Button>}
         </div>
       )}
       {sets.series.length > 0 && (
@@ -658,8 +660,8 @@ const ContentCalendar = ({ channel, data, onChanged }) => {
           {!isPast && <Button size="sm" variant="outline" className={s.outline} onClick={() => setDialog('change')}><CalendarClock className="h-4 w-4 mr-1.5" />Change schedule</Button>}
           <Button size="sm" variant="outline" className={s.outline} onClick={removeCal}><Trash2 className="h-4 w-4 mr-1.5" />Remove</Button>
           {plans.length > 0 && <Button size="sm" className={PRIMARY} disabled={busy} onClick={approvePlans}><Check className="h-4 w-4 mr-1.5" />Approve the plan ({plans.length})</Button>}
-          {!isPast && empty.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(false)}><Sparkles className="h-4 w-4 mr-1.5" />Plan {empty.length} {empty.length === 1 ? 'post' : 'posts'} with Claude</Button>}
-          {!isPast && videos.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(true)}><Sparkles className="h-4 w-4 mr-1.5" />Make {videos.length} {videos.length === 1 ? 'video' : 'videos'} with Claude</Button>}
+          {claude && !isPast && empty.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(false)}><Sparkles className="h-4 w-4 mr-1.5" />Plan {empty.length} {empty.length === 1 ? 'post' : 'posts'} with Claude</Button>}
+          {claude && !isPast && videos.length > 0 && <Button size="sm" className={PRIMARY} onClick={() => askSeries(true)}><Sparkles className="h-4 w-4 mr-1.5" />Make {videos.length} {videos.length === 1 ? 'video' : 'videos'} with Claude</Button>}
         </div>
       )}
 

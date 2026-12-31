@@ -154,8 +154,8 @@ def slide_png(slides: List[dict], index: int, theme: str, width: int = W, handle
     return out.getvalue()
 
 
-def carousel_pdf(slides: List[dict], theme: str) -> bytes:
-    pages = [draw_slide(slides, i, theme) for i in range(len(slides))]
+def carousel_pdf(slides: List[dict], theme: str, handle: str = "") -> bytes:
+    pages = [draw_slide(slides, i, theme, handle) for i in range(len(slides))]
     out = io.BytesIO()
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=144, quality=92)
     return out.getvalue()

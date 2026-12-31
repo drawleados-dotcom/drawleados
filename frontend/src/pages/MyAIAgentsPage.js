@@ -11,7 +11,7 @@ import EmailAgent from '../components/aiAgents/EmailAgent';
 import ListEditor from '../components/aiAgents/ListEditor';
 import SocialAgent from '../components/aiAgents/SocialAgent';
 import YouTubeAgent from '../components/aiAgents/YouTubeAgent';
-import { copyText, errorText, when, useInstagramAccount, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
+import { copyText, errorText, when, accountName, useAccount, useStyles, PRIMARY, SIGN_IN_ERRORS, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Textarea } from '../components/ui/textarea';
@@ -38,13 +38,6 @@ const KIND = {
   comment: { label: 'Comment', max: 1200 },
   reply: { label: 'Reply', max: 1900 },
   email: { label: 'Email', max: 5000 },
-};
-const SIGN_IN_ERRORS = {
-  denied: 'The sign-in was cancelled',
-  invalid_state: 'The sign-in link expired. Please try again.',
-  no_account: 'No Instagram account was shared. Press Connect again and choose your Instagram account.',
-  no_channel: 'This Google account has no YouTube channel. Press Connect again and choose the channel.',
-  no_permission: 'YouTube was not allowed. Press Connect again and tick the YouTube permission.',
 };
 const OLD_TABS = { posts: 'linkedin', analytics: 'linkedin' }; // links from before the agents had their own tabs
 
@@ -123,11 +116,12 @@ const TodayTab = ({ data, reload, openProspect, goTo }) => {
     ['Reply rate', data.contacted ? `${Math.round((data.replied / data.contacted) * 100)}%` : '–'],
     ['Booked', data.counts.Booked || 0],
   ];
-  const accounts = data.instagram_accounts;
   const social = [ // tab, name, calendar, comments to reply, account
-    ['linkedin', 'LinkedIn', data.channels.linkedin, data.comments_waiting],
-    ...(accounts.length ? accounts.map((a) => ['instagram', accounts.length > 1 ? `Instagram (@${a.name})` : 'Instagram', a.calendar, a.comments_waiting, a.ig_id])
-      : [['instagram', 'Instagram', data.channels.instagram, data.instagram.comments_waiting]]),
+    ...[['linkedin', 'LinkedIn'], ['instagram', 'Instagram']].flatMap(([key, name]) => {
+      const accounts = data[`${key}_accounts`];
+      return accounts.length ? accounts.map((a) => [key, accounts.length > 1 ? `${name} (${accountName(key, a.name)})` : name, a.calendar, a.comments_waiting, a.ig_id])
+        : [[key, name, data.channels[key], data[key].comments_waiting]];
+    }),
   ];
   return (
     <div className="space-y-6">
@@ -538,8 +532,8 @@ const MyAIAgentsPage = () => {
   const [failed, setFailed] = useState(false);
   const [version, setVersion] = useState(0);
   const [openId, setOpenId] = useState(null);
-  const insta = useInstagramAccount(data);
-  const testMode = tab === 'instagram' && insta ? insta.calendar.test_mode : data?.channels[tab]?.test_mode;
+  const chosen = useAccount(tab, data);
+  const testMode = (chosen?.calendar || data?.channels[tab])?.test_mode;
 
   const load = useCallback(() => {
     api.get('/ai-agents/overview').then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true));
@@ -586,7 +580,7 @@ const MyAIAgentsPage = () => {
             {(!data.agents_enabled || testMode) && (
               <div className={`flex items-center gap-2 text-sm rounded-lg px-3 py-2 mb-5 ${s.soft} ${s.text}`}>
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
-                <span>{[!data.agents_enabled && 'Agents are switched off.', testMode && `Test mode: approved posts do not reach ${tab === 'linkedin' ? 'LinkedIn' : insta ? `@${insta.name}` : 'Instagram'}. Turn on Live posting in Account.`].filter(Boolean).join(' ')}</span>
+                <span>{[!data.agents_enabled && 'Agents are switched off.', testMode && `Test mode: approved posts do not reach ${chosen ? accountName(tab, chosen.name) : tab === 'linkedin' ? 'LinkedIn' : 'Instagram'}. Turn on Live posting in Account.`].filter(Boolean).join(' ')}</span>
               </div>
             )}
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}

@@ -1,10 +1,25 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import api from '../../utils/api';
 import { useTheme } from '../../contexts/ThemeContext';
 
-// Shared by the My AI Agents tabs.
+// Shared by the My AI Agents tabs and by Operations, Projects, Social Media Agent.
+
+// A social media project is open when the address names one. The server then shows only that project's accounts.
+const PROJECT = 'social_project';
+api.interceptors.request.use((config) => {
+  const project = new URLSearchParams(window.location.search).get(PROJECT);
+  if (project && /^\/(ai-agents|oauth)\//.test(config.url || '')) config.headers['X-Social-Project'] = project;
+  return config;
+});
+// Like useSearchParams, but the open project stays in the address.
+export const useAgentParams = () => {
+  const [params, setAll] = useSearchParams();
+  const setParams = useCallback((next, options) => setAll((now) => ({
+    ...(now.get(PROJECT) && { social_agent: '1', [PROJECT]: now.get(PROJECT) }), ...next }), options), [setAll]);
+  return [params, setParams];
+};
 
 export const errorText = (e, fallback) => {
   const d = e.response?.data?.detail;
@@ -23,16 +38,25 @@ export const useStyles = () => {
     outline: isDark ? 'bg-transparent border-[#3f3f46] text-[#fafafa] hover:bg-[#27272a] hover:text-[#fafafa]' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-100 hover:text-gray-900',
   }), [isDark]);
 };
-// The Instagram account being looked at. A link can name one (?account=); the choice is remembered.
-const CHOSEN = 'instagram_account';
-export const useInstagramAccount = (data) => {
+// The Instagram or LinkedIn account being looked at. A link can name one (?account=); the choice is remembered.
+export const useAccount = (channel, data) => {
+  const CHOSEN = `${channel}_account`;
   const [params] = useSearchParams();
   const asked = params.get('account');
-  const accounts = data?.instagram_accounts || [];
+  const accounts = data?.[`${channel}_accounts`] || [];
   const find = (id) => id && accounts.find((a) => a.ig_id === id);
   const found = find(asked);
-  useEffect(() => { if (found) localStorage.setItem(CHOSEN, found.ig_id); }, [found]);
+  useEffect(() => { if (found) localStorage.setItem(CHOSEN, found.ig_id); }, [found, CHOSEN]);
   return found || find(localStorage.getItem(CHOSEN)) || accounts[0] || null;
+};
+// How an account is written: @name on Instagram, the person's name on LinkedIn.
+export const accountName = (channel, name) => (channel === 'instagram' ? `@${name}` : name);
+export const SIGN_IN_ERRORS = {
+  denied: 'The sign-in was cancelled',
+  invalid_state: 'The sign-in link expired. Please try again.',
+  no_account: 'No Instagram account was shared. Press Connect again and choose your Instagram account.',
+  no_channel: 'This Google account has no YouTube channel. Press Connect again and choose the channel.',
+  no_permission: 'YouTube was not allowed. Press Connect again and tick the YouTube permission.',
 };
 export const PRIMARY = 'bg-[#6366f1] hover:bg-[#4f46e5] text-white';
 

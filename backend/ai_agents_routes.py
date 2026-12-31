@@ -1,5 +1,5 @@
 """
-My AI Agents (Super Admin only) — Phase 1.
+My AI Agents (Super Admin only; the team of a social media project can work on its posts, see ai_projects.py).
 
 Claude (the owner's own Claude plan, through the Drawlead MCP server) finds and
 researches companies and writes drafts; this module stores them, puts every
@@ -28,6 +28,7 @@ import os
 import re
 import secrets
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -54,8 +55,7 @@ MESSAGE_KINDS = {
     "reply": ("Reply", 1900),
 }
 CHANNELS = {
-    "linkedin": {"name": "LinkedIn", "max": 3000, "formats": ["text", "image", "carousel"], "live": "live_posting", "times": "post_times", "plan": "content_plan"},
-    # Live posting, times and plan are kept with each Instagram account.
+    "linkedin": {"name": "LinkedIn", "max": 3000, "formats": ["text", "image", "carousel"]},
     "instagram": {"name": "Instagram", "max": 2200, "formats": ["image", "carousel", "reel"]},
 }
 POST_FORMATS = CHANNELS["linkedin"]["formats"]
@@ -69,7 +69,6 @@ MAKING_HOLD = timedelta(hours=2)  # how long a reel stays with the Claude chat t
 
 DEFAULT_SETTINGS = {
     "agents_enabled": True,
-    "live_posting": False,
     "daily_prospect_limit": 15,
     "countries": ["United States", "United Kingdom", "United Arab Emirates", "Australia", "Singapore"],
     "services": ["Business OS", "Custom ERP", "Custom software", "AI automation", "AI solutions"],
@@ -83,13 +82,13 @@ DEFAULT_SETTINGS = {
     "voice": "Simple, direct and friendly. Short sentences. No hype.",
     "booking_url": "https://drawlead.com/book",
     "alert_email": "",
-    "post_times": ["09:30"],  # India time; one post per time, every day
-    "content_plan": "",
     "daily_ai_limit_usd": 1.0,  # for replies written with the API key; 0 = never use it
 }
 
 
+# Kept with each account. post_times are India time; one post per time, every day.
 IG_DEFAULTS = {"live_posting": False, "post_times": ["18:00"], "content_plan": "", "about": "", "drawlead_logo": True}
+DEFAULTS = {"instagram": IG_DEFAULTS, "linkedin": {**IG_DEFAULTS, "post_times": ["09:30"]}}
 
 
 def init_ai_agents_db(database):
@@ -108,6 +107,32 @@ async def ensure_indexes():
     import ai_comments
     await ai_comments.ensure_indexes()
     await ai_analytics.ensure_indexes()
+
+
+async def migrate_linkedin():
+    """From one LinkedIn account with shared settings to several, each with its own. Runs once per old sign-in."""
+    old = await db.ai_agent_settings.find_one({"key": "default"}) or {}
+    async for t in db.linkedin_oauth_tokens.find({"added_at": {"$exists": False}}).sort("connected_at", 1):
+        li_id = linkedin_id(t["linkedin_member_urn"])
+        boss = is_super_admin(await db.users.find_one({"user_id": t["user_id"]}) or {})
+        if boss and t.get("is_active"):
+            await db.ai_posts.update_many({**_on("linkedin"), "owner_id": t["user_id"], "ig_id": {"$in": [None, ""]}}, {"$set": {"ig_id": li_id}})
+            await claim_linkedin(li_id)  # drafts have no owner yet
+        await db.linkedin_oauth_tokens.update_one({"_id": t["_id"], "added_at": {"$exists": False}}, {"$set": {
+            "li_id": li_id, **DEFAULTS["linkedin"], "live_posting": bool(boss and old.get("live_posting")), "main": True,
+            "post_times": old.get("post_times") or DEFAULTS["linkedin"]["post_times"], "content_plan": old.get("content_plan") or "",
+            "added_at": t.get("connected_at") or _now()}})
+    await db.linkedin_oauth_tokens.create_index([("user_id", 1), ("linkedin_member_urn", 1)], unique=True)
+
+
+async def claim_linkedin(li_id: str):
+    """What was written or uploaded while no account had a name goes to this one."""
+    nobody = {"$in": [None, ""]}
+    await db.ai_posts.update_many({**_on("linkedin"), "owner_id": None, "ig_id": nobody}, {"$set": {"ig_id": li_id}})
+    await db.ai_series.update_many({"channel": "linkedin", "ig_id": nobody}, {"$set": {"ig_id": li_id}})
+    for name in ("ai_linkedin_days", "ai_linkedin_posts", "ai_linkedin_meta", "ai_month_reviews"):
+        if not await db[name].find_one({"ig_id": li_id}):
+            await db[name].update_many({"ig_id": nobody}, {"$set": {"ig_id": li_id}})
 
 
 # ============================ helpers ============================
@@ -142,7 +167,38 @@ async def _require(request: Request) -> dict:
     user = await get_current_user_from_request(request)
     if user.get("is_active") is False or not is_super_admin(user):
         raise HTTPException(status_code=403, detail="My AI Agents is only for Super Admin")
+    _scope.set(None)
     return user
+
+
+# The social media project this request works in (see ai_projects.py); None = everything the Super Admin has.
+# While it is set, only posts, series and comments of its accounts can be read or changed.
+_scope: ContextVar[Optional[dict]] = ContextVar("social_project", default=None)
+
+
+def scope() -> Optional[dict]:
+    return _scope.get()
+
+
+async def _member(request: Request, admin: bool = False) -> dict:
+    """Like _require, but in a project (X-Social-Project) its team may work too. `admin` = Super Admin only, there as well.
+    The accounts belong to the Super Admin who owns the project, so user_id is theirs; the name stays the person's own."""
+    project_id = request.headers.get("x-social-project")
+    if not project_id:
+        return await _require(request)
+    from ai_projects import project_for
+    from leads_v2_routes import get_current_user_from_request
+    user = await get_current_user_from_request(request)
+    project = await project_for(user, project_id)
+    if admin and not is_super_admin(user):
+        raise HTTPException(status_code=403, detail="Only a Super Admin can do this")
+    _scope.set(project)
+    return {**user, "user_id": project["owner_id"]}
+
+
+def _mine() -> dict:
+    """Added to every query that finds a post, series or comment by its id."""
+    return {"ig_id": {"$in": scope()["ig_ids"] + scope()["li_ids"]}} if scope() else {}
 
 
 def http_url(value: Any) -> str:
@@ -187,31 +243,68 @@ def _dry_run() -> bool:
     return os.environ.get("AI_AGENTS_DRY_RUN", "").lower() == "true"
 
 
-def is_test_mode(settings: dict) -> bool:
-    """LinkedIn. Every Instagram account has its own: ig_test_mode."""
-    return _dry_run() or not settings["live_posting"]
-
-
-def ig_test_mode(acct: Optional[dict]) -> bool:
+def test_mode_of(acct: Optional[dict]) -> bool:
+    """Every account has its own live posting switch."""
     return _dry_run() or not (acct or {}).get("live_posting")
 
 
+ig_test_mode = test_mode_of
+
+
+# An account's id is called ig_id on posts, series and numbers, also when it is a LinkedIn account ("li_...").
+def linkedin_id(urn: str) -> str:
+    return f"li_{urn.rsplit(':', 1)[-1]}"
+
+
+def _store(channel: str) -> tuple:
+    """Where the accounts of a channel are kept, and the name of their id there."""
+    return (db.instagram_accounts, "ig_id") if channel == "instagram" else (db.linkedin_oauth_tokens, "li_id")
+
+
+async def accounts_of(channel: str, user_id: Optional[str]) -> List[dict]:
+    """The accounts this person connected, the first one first. Each has ig_id and username."""
+    rows, key = _store(channel)
+    found = await rows.find({"user_id": user_id, "is_active": True, key: {"$exists": True}}, {"_id": 0}).to_list(100)
+    found.sort(key=lambda a: str(a.get("added_at") or a.get("connected_at") or ""))
+    if channel == "linkedin":
+        found = [{**a, "ig_id": a["li_id"], "username": a.get("linkedin_name") or "LinkedIn"} for a in found]
+    if scope():
+        return [{**DEFAULTS[channel], **a, "first": False} for a in found if a["ig_id"] in scope()[f"{key}s"]]
+    return [{**DEFAULTS[channel], **a, "first": n == 0} for n, a in enumerate(found)]
+
+
+async def pick(channel: str, user_id: Optional[str], wanted: Any = None) -> Optional[dict]:
+    """One account by id or name; without either the first. None = nothing connected."""
+    accounts, wanted, name = await accounts_of(channel, user_id), str(wanted or "").strip().lstrip("@").lower(), CHANNELS[channel]["name"]
+    if scope() and not accounts:
+        raise HTTPException(status_code=409, detail=f"This project has no {name} account yet")
+    if not wanted:
+        return accounts[0] if accounts else None
+    found = [a for a in accounts if wanted == a["ig_id"].lower()] or [a for a in accounts if wanted == a["username"].lower()]
+    if len(found) > 1:  # two people can have the same name on LinkedIn
+        raise HTTPException(status_code=400, detail=f"Two accounts have this name. Pass one of these ids: {', '.join(a['ig_id'] for a in found)}")
+    if not found:
+        raise HTTPException(status_code=404, detail=f"This {name} account is not connected")
+    return found[0]
+
+
+async def account_doc(channel: str, user_id: Optional[str], account_id: Any) -> dict:
+    """The stored account, also when it is disconnected; {} if there is none."""
+    rows, key = _store(channel)
+    return (await rows.find_one({"user_id": user_id, key: account_id}, {"_id": 0}) if account_id else None) or {}
+
+
+def is_client(acct: Optional[dict]) -> bool:
+    """In a project an account that says who it is speaks for itself, not for Drawlead's business."""
+    return bool(scope() and (acct or {}).get("about"))
+
+
 async def ig_accounts(user_id: Optional[str]) -> List[dict]:
-    """The Instagram accounts this person connected, the first one first."""
-    rows = await db.instagram_accounts.find({"user_id": user_id, "is_active": True}, {"_id": 0}).to_list(100)
-    rows.sort(key=lambda a: str(a.get("added_at") or a.get("connected_at") or ""))
-    return [{**IG_DEFAULTS, **a, "first": n == 0} for n, a in enumerate(rows)]
+    return await accounts_of("instagram", user_id)
 
 
 async def ig_pick(user_id: Optional[str], wanted: Any = None) -> Optional[dict]:
-    """One account by id or name; without either the first. None = nothing connected."""
-    accounts, wanted = await ig_accounts(user_id), str(wanted or "").strip().lstrip("@").lower()
-    if not wanted:
-        return accounts[0] if accounts else None
-    found = next((a for a in accounts if wanted in (a["ig_id"], a["username"].lower())), None)
-    if not found:
-        raise HTTPException(status_code=404, detail="This Instagram account is not connected")
-    return found
+    return await pick("instagram", user_id, wanted)
 
 
 def _channel(value: Any) -> str:
@@ -221,13 +314,12 @@ def _channel(value: Any) -> str:
 
 
 def _on(channel: str, acct: Optional[dict] = None) -> dict:
-    """Posts of one channel, or of one Instagram account. Posts from before Instagram have no channel."""
-    if channel != "instagram":
-        return {"channel": {"$ne": "instagram"}}
+    """Posts of one channel, or of one account. Posts from before Instagram have no channel."""
+    posts = {"channel": "instagram" if channel == "instagram" else {"$ne": "instagram"}}
     if not acct:
-        return {"channel": "instagram"}
+        return {**posts, **_mine()}
     # Written while nothing was connected: shown with the first account.
-    return {"channel": "instagram", "ig_id": {"$in": [acct["ig_id"], None, ""]} if acct.get("first") else acct["ig_id"]}
+    return {**posts, "ig_id": {"$in": [acct["ig_id"], None, ""]} if acct.get("first") else acct["ig_id"]}
 
 
 def booking_link(settings: dict, ref: str) -> str:
@@ -243,7 +335,7 @@ async def _prospect(prospect_id: str) -> dict:
 
 
 async def _post(post_id: str) -> dict:
-    p = await db.ai_posts.find_one({"post_id": post_id}, {"_id": 0})
+    p = await db.ai_posts.find_one({"post_id": post_id, **_mine()}, {"_id": 0})
     if not p:
         raise HTTPException(status_code=404, detail="Post not found")
     return p
@@ -383,20 +475,66 @@ class BodyIn(BaseModel):
     body: str
 
 
-async def _comments_month() -> Optional[str]:
-    """The calendar month to open for the oldest comment still waiting."""
-    first = await db.ai_comments.find_one({"status": "waiting"}, sort=[("created_at", 1)])
-    post = first and await db.ai_posts.find_one({"post_id": first["post_id"]})
-    return (_show(post)["date"] or "")[:7] or None if post else None
+async def _linkedin_waiting() -> Dict[str, int]:
+    """post_id -> comments still to answer, the oldest comment first."""
+    return {r["_id"]: r["n"] async for r in db.ai_comments.aggregate([
+        {"$match": {"status": "waiting"}}, {"$group": {"_id": "$post_id", "n": {"$sum": 1}, "at": {"$min": "$created_at"}}}, {"$sort": {"at": 1}}])}
+
+
+async def linkedin_overview(user_id: str) -> dict:
+    """What the LinkedIn screens need. In a project only its own accounts."""
+    accounts, waiting = await accounts_of("linkedin", user_id), await _linkedin_waiting()
+
+    async def comments(acct: Optional[dict]) -> dict:
+        posts = {p["post_id"]: p for p in await db.ai_posts.find({**_on("linkedin", acct), "post_id": {"$in": list(waiting)}}, {"_id": 0}).to_list(1000)}
+        first = next((posts[i] for i in waiting if i in posts), None)
+        return {"comments_waiting": sum(waiting[i] for i in posts), "comments_month": ((_show(first)["date"] or "")[:7] or None) if first else None}
+    rows = [{
+        "ig_id": a["ig_id"], "name": a["username"], "connected": _aware(a["token_expiry"]) > _now(), "expires_at": a["token_expiry"],
+        **await comments(a), **{k: a[k] for k in DEFAULTS["linkedin"]}, "calendar": await _calendar_state(_on("linkedin", a), test_mode_of(a)),
+    } for a in accounts]
+    return {
+        "accounts": rows,
+        "calendar": await _calendar_state(_on("linkedin"), all(test_mode_of(a) for a in accounts)),
+        "all": {"connected": any(a["connected"] for a in rows), "name": rows[0]["name"] if rows else None, "expires_at": rows[0]["expires_at"] if rows else None, **await comments(None)},
+    }
+
+
+async def _calendar_state(posts: dict, test_mode: bool) -> dict:
+    next_draft = await db.ai_posts.find_one({**posts, "status": "draft", "planned_at": {"$gt": _now()}}, sort=[("planned_at", 1)])
+    return {
+        "month": (_show(next_draft)["date"][:7] if next_draft else datetime.now(IST).strftime("%Y-%m")), "test_mode": test_mode,
+        "to_review": await db.ai_posts.count_documents({**posts, "status": "draft"}),
+        "problem": await db.ai_posts.count_documents({**posts, "status": {"$in": ["failed", "check"]}}),
+    }
+
+
+async def instagram_overview(user_id: str) -> dict:
+    """What the Instagram screens need. In a project only its own accounts."""
+    from ai_instagram import REPLY_SCOPES
+    accounts = await ig_accounts(user_id)
+    unanswered = {"status": "waiting", "auto": {"$nin": ["pending", "sending"]}}
+    rows = [{
+        "ig_id": a["ig_id"], "name": a["username"], "connected": _aware(a["token_expiry"]) > _now(), "expires_at": a["token_expiry"],
+        "can_reply": not a.get("permissions") or all(p in a["permissions"] for p in REPLY_SCOPES),
+        "comments_waiting": await db.ai_instagram_comments.count_documents({**unanswered, "ig_id": a["ig_id"]}),
+        **{k: a[k] for k in IG_DEFAULTS}, "calendar": await _calendar_state(_on("instagram", a), ig_test_mode(a)),
+    } for a in accounts]
+    return {
+        "accounts": rows,
+        "calendar": await _calendar_state(_on("instagram"), not any(not ig_test_mode(a) for a in accounts)),
+        "all": {  # all accounts together
+            "connected": any(a["connected"] for a in rows), "can_reply": any(a["can_reply"] for a in rows),
+            "comments_waiting": await db.ai_instagram_comments.count_documents({**unanswered, **_mine()}), "name": rows[0]["name"] if rows else None},
+    }
 
 
 @ai_agents_router.get("/overview")
 async def overview(request: Request):
     from ai_email import overview as email_overview
-    from ai_instagram import REPLY_SCOPES
     user = await _require(request)
     settings = await get_settings()
-    accounts = await ig_accounts(user["user_id"])
+    instagram, linkedin = await instagram_overview(user["user_id"]), await linkedin_overview(user["user_id"])
     counts = {s: 0 for s in STAGES}
     async for row in db.ai_prospects.aggregate([{"$group": {"_id": "$stage", "n": {"$sum": 1}}}]):
         counts[row["_id"]] = row["n"]
@@ -412,42 +550,15 @@ async def overview(request: Request):
                     "prospect_id", "company", "country", "contact_name", "contact_title", "linkedin_url", "score")}})
     # Someone is waiting on a reply; then the rest in score order.
     actions.sort(key=lambda a: a["kind"] != "reply")
-    token = await db.linkedin_oauth_tokens.find_one(
-        {"user_id": user["user_id"], "is_active": True}, {"_id": 0, "linkedin_name": 1, "token_expiry": 1})
-    this_month = datetime.now(IST).strftime("%Y-%m")
-
-    async def calendar(posts: dict, test_mode: bool) -> dict:
-        next_draft = await db.ai_posts.find_one({**posts, "status": "draft", "planned_at": {"$gt": _now()}}, sort=[("planned_at", 1)])
-        return {
-            "month": (_show(next_draft)["date"][:7] if next_draft else this_month), "test_mode": test_mode,
-            "to_review": await db.ai_posts.count_documents({**posts, "status": "draft"}),
-            "problem": await db.ai_posts.count_documents({**posts, "status": {"$in": ["failed", "check"]}}),
-        }
-    channels = {"linkedin": await calendar(_on("linkedin"), is_test_mode(settings)),
-                "instagram": await calendar(_on("instagram"), not any(not ig_test_mode(a) for a in accounts))}
-    unanswered = {"status": "waiting", "auto": {"$nin": ["pending", "sending"]}}
-    instagram = [{
-        "ig_id": a["ig_id"], "name": a["username"], "connected": _aware(a["token_expiry"]) > _now(), "expires_at": a["token_expiry"],
-        "can_reply": not a.get("permissions") or all(p in a["permissions"] for p in REPLY_SCOPES),
-        "comments_waiting": await db.ai_instagram_comments.count_documents({**unanswered, "ig_id": a["ig_id"]}),
-        **{k: a[k] for k in IG_DEFAULTS}, "calendar": await calendar(_on("instagram", a), ig_test_mode(a)),
-    } for a in accounts]
     return _out({
         "counts": counts, "contacted": contacted, "replied": replied, "actions": actions,
-        "channels": channels,
-        "comments_waiting": await db.ai_comments.count_documents({"status": "waiting"}),
-        "comments_month": await _comments_month(),
+        "channels": {"linkedin": linkedin["calendar"], "instagram": instagram["calendar"]},
         "agents_enabled": settings["agents_enabled"],
         "email": await email_overview(),
-        "instagram_accounts": instagram,
-        "instagram": {  # all accounts together
-            "connected": any(a["connected"] for a in instagram), "can_reply": any(a["can_reply"] for a in instagram),
-            "comments_waiting": await db.ai_instagram_comments.count_documents(unanswered), "name": instagram[0]["name"] if instagram else None,
-        },
-        "linkedin": {
-            "connected": bool(token and _aware(token["token_expiry"]) > _now()),
-            "name": (token or {}).get("linkedin_name"), "expires_at": (token or {}).get("token_expiry"),
-        },
+        "instagram_accounts": instagram["accounts"],
+        "instagram": instagram["all"],
+        "linkedin_accounts": linkedin["accounts"],
+        "linkedin": linkedin["all"],
     })
 
 
@@ -708,7 +819,7 @@ async def add_post(body: str, topic: str, by: str, planned_at: Optional[datetime
         "post_id": f"aipost_{uuid.uuid4().hex[:12]}", "channel": channel, "topic": _text(topic, 200), "body": _body(body, channel),
         **visual, "video": video if is_reel else None, "video_script": _text(video_script, 5000) if is_reel else "", **UNAPPROVED, "planned_at": planned_at, "linkedin_urn": "",
         "created_by": by, "created_at": now, "updated_at": now, "published_at": None,
-        **({"ig_id": ig_id} if channel == "instagram" else {}), **(extra or {}),
+        "ig_id": ig_id, **(extra or {}),
     }
     if is_reel:
         doc.update(await _reel_no(doc))
@@ -734,7 +845,7 @@ class PostIn(BaseModel):
     theme: str = "dark"
     planned_at: Optional[datetime] = None
     channel: str = "linkedin"  # fixed once the post exists
-    account: str = ""  # Instagram account id; fixed too
+    account: str = ""  # its id; fixed too
     video_id: Optional[str] = None  # a finished upload; "" takes the video away
     video_script: str = ""
     keyword: str = ""
@@ -782,7 +893,7 @@ def _future(when: Optional[datetime]) -> datetime:
 
 async def _move_post(post_id: str, from_statuses: List[str], fields: dict, extra: Optional[dict] = None) -> dict:
     doc = await db.ai_posts.find_one_and_update(
-        {"post_id": post_id, "status": {"$in": from_statuses}, **(extra or {})},
+        {"post_id": post_id, "status": {"$in": from_statuses}, **(extra or {}), **_mine()},
         {"$set": {**fields, "updated_at": _now()}}, return_document=ReturnDocument.AFTER)
     if not doc:
         await _post(post_id)
@@ -790,23 +901,18 @@ async def _move_post(post_id: str, from_statuses: List[str], fields: dict, extra
     return _show(doc)
 
 
-async def _ig_of(post: dict, user_id: str) -> str:
-    """The Instagram account a post belongs to. Nobody can approve for an account they never connected."""
+async def _account_of(post: dict, user_id: str) -> str:
+    """The account a post belongs to. Nobody can approve for an account they never connected."""
+    channel = post.get("channel") or "linkedin"
     if not post.get("ig_id"):
-        first = await ig_pick(user_id)
+        first = await pick(channel, user_id)
         return first["ig_id"] if first else ""
-    acct = await db.instagram_accounts.find_one({"user_id": user_id, "ig_id": post["ig_id"]})
-    if not acct or not (acct.get("is_active") or ig_test_mode(acct)):
-        raise HTTPException(status_code=400, detail="Connect this Instagram account first (Instagram Agent, Account)")
+    rows, key = _store(channel)
+    acct = await rows.find_one({"user_id": user_id, key: post["ig_id"]})
+    if not acct or not (acct.get("is_active") or test_mode_of(acct)):
+        name = CHANNELS[channel]["name"]
+        raise HTTPException(status_code=400, detail=f"Connect this {name} account first ({name} Agent, Account)")
     return post["ig_id"]
-
-
-async def _need_account(user: dict, post_ids: List[str]):
-    """Instagram posts are checked one by one, in _approve."""
-    if is_test_mode(await get_settings()) or await db.linkedin_oauth_tokens.find_one({"user_id": user["user_id"], "is_active": True}):
-        return
-    if await db.ai_posts.find_one({**_on("linkedin"), "post_id": {"$in": post_ids}}):
-        raise HTTPException(status_code=400, detail="Connect LinkedIn first (LinkedIn Agent, Account)")
 
 
 async def _approve(post_id: str, rev: str, when: Optional[datetime], user: dict) -> dict:
@@ -821,7 +927,7 @@ async def _approve(post_id: str, rev: str, when: Optional[datetime], user: dict)
     if plan_only and post.get("series_id"):  # a series has its own yes to the plan, and the owner sees every video
         raise HTTPException(status_code=400, detail="Add the video first")
     when = _future(when or _post_time(post))
-    account = {"ig_id": await _ig_of(post, user["user_id"])} if post.get("channel") == "instagram" else {}
+    account = {"ig_id": await _account_of(post, user["user_id"])}
     if post["status"] not in EDITABLE:
         raise HTTPException(status_code=409, detail="The post has changed. Refresh the page and try again.")
     await switch_on_reply(post)
@@ -864,22 +970,21 @@ async def ask_change(post: dict, text: Any, user: dict, statuses: List[str]) -> 
         raise HTTPException(status_code=400, detail="This works only for a reel that has a video. Edit the plan instead.")
     when = _future(_post_time(post))
     return await _move_post(post["post_id"], statuses, {
-        "ig_id": await _ig_of(post, user["user_id"]), "status": "making", "scheduled_at": None, "planned_at": when, "making_at": None, "upload_token": "", "change_request": text,
+        "ig_id": await _account_of(post, user["user_id"]), "status": "making", "scheduled_at": None, "planned_at": when, "making_at": None, "upload_token": "", "change_request": text,
         "approved_by": user.get("name", ""), "owner_id": user["user_id"], "error": "", **await _reel_no(post)}, {"updated_at": post["updated_at"]})
 
 
 @ai_agents_router.get("/posts")
 async def list_posts(request: Request, month: Optional[str] = None, channel: str = "linkedin", status: str = "", account: str = ""):
     """One calendar month (India time) plus every post that has no date yet."""
-    user = await _require(request)
-    query: dict = _on(_channel(channel), await ig_pick(user["user_id"], account) if channel == "instagram" and account else None)
+    user = await _member(request)
+    query: dict = _on(_channel(channel), await pick(channel, user["user_id"], account) if account else None)
     if status:
         query["status"] = status
     if month:
         query = {**query, "$or": [_between(*_month_range(month)), {"planned_at": None, "scheduled_at": None}]}
     posts = await db.ai_posts.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    waiting = {r["_id"]: r["n"] async for r in db.ai_comments.aggregate([
-        {"$match": {"status": "waiting"}}, {"$group": {"_id": "$post_id", "n": {"$sum": 1}}}])}
+    waiting = await _linkedin_waiting() if channel != "instagram" else {}
     replying = set(await db.ai_reply_flows.distinct("post_id", {"enabled": True})) if channel == "instagram" else set()
     return [{**_show(p), "comments_waiting": waiting.get(p["post_id"], 0), "auto_reply": p["post_id"] in replying} for p in posts]
 
@@ -887,23 +992,22 @@ async def list_posts(request: Request, month: Optional[str] = None, channel: str
 @ai_agents_router.post("/posts")
 async def create_post(payload: PostIn, request: Request):
     from ai_instagram import ready_video
-    user = await _require(request)
+    user = await _member(request)
     channel = _channel(payload.channel)
     return _show(await add_post(
         payload.body, payload.topic, user.get("name", ""), _future(payload.planned_at) if payload.planned_at else None,
         _visual(payload.format, payload.slides, payload.theme, channel), channel,
         await ready_video(payload.video_id) if payload.video_id else None, payload.video_script,
-        ((await ig_pick(user["user_id"], payload.account)) or {}).get("ig_id", "") if channel == "instagram" else ""))
+        ((await pick(channel, user["user_id"], payload.account)) or {}).get("ig_id", "")))
 
 
 # Before /posts/{post_id}/... so "approve" is never read as a post id.
 @ai_agents_router.post("/posts/approve")
 async def approve_many(payload: ApproveIn, request: Request):
     """Approve the chosen posts for their own calendar times."""
-    user = await _require(request)
+    user = await _member(request)
     if len(payload.items) > 200:
         raise HTTPException(status_code=400, detail="Approve at most 200 posts at a time")
-    await _need_account(user, [i.post_id for i in payload.items])
     approved, making, skipped = 0, 0, []
     for item in payload.items:
         try:
@@ -916,22 +1020,28 @@ async def approve_many(payload: ApproveIn, request: Request):
 
 @ai_agents_router.post("/posts/delete")
 async def delete_many(payload: DeleteIn, request: Request):
-    await _require(request)
-    res = await db.ai_posts.delete_many({"post_id": {"$in": payload.post_ids[:200]}, "status": {"$in": EDITABLE}})
+    await _member(request)
+    res = await db.ai_posts.delete_many({"post_id": {"$in": payload.post_ids[:200]}, "status": {"$in": EDITABLE}, **_mine()})
     return {"deleted": res.deleted_count}
 
 
 async def picture_handle(post: dict, user_id: Optional[str]) -> str:
-    """"@name" when the post's Instagram account does not want our logo on its pictures."""
-    if post.get("channel") != "instagram" or not post.get("ig_id"):
+    """The account's name when it does not want our logo on its pictures."""
+    if not post.get("ig_id"):
         return ""
-    acct = await db.instagram_accounts.find_one({"user_id": post.get("owner_id") or user_id, "ig_id": post["ig_id"]}) or {}
-    return f"@{acct['username']}" if acct.get("drawlead_logo") is False else ""
+    rows, key = _store(post.get("channel") or "linkedin")
+    acct = await rows.find_one({"user_id": post.get("owner_id") or user_id, key: post["ig_id"]}) or {}
+    if acct.get("drawlead_logo") is not False:
+        return ""
+    if key == "ig_id":
+        return f"@{acct['username']}"
+    name = acct.get("linkedin_name") or ""
+    return name if name and not post_cards.unsupported(name) else " "  # a name the font can't draw: nothing at all
 
 
 @ai_agents_router.get("/posts/{post_id}/slides/{index}")
 async def slide_image(post_id: str, index: int, request: Request, w: int = post_cards.W):
-    user = await _require(request)
+    user = await _member(request)
     post = await _post(post_id)
     slides = post.get("slides") or []
     if not 0 <= index < len(slides):
@@ -945,7 +1055,7 @@ async def slide_image(post_id: str, index: int, request: Request, w: int = post_
 async def edit_post(post_id: str, payload: PostIn, request: Request):
     """Saving takes the approval away: the new version needs its own. Only a new date or time keeps it."""
     from ai_instagram import ready_video
-    await _require(request)
+    await _member(request)
     post = await _post(post_id)
     given, channel = payload.model_fields_set, _channel(post.get("channel"))
     fields = {**UNAPPROVED, "body": _body(payload.body, channel), "planned_at": _post_time(post)}
@@ -974,36 +1084,35 @@ async def edit_post(post_id: str, payload: PostIn, request: Request):
 
 @ai_agents_router.post("/posts/{post_id}/schedule")
 async def approve_and_schedule(post_id: str, payload: ScheduleIn, request: Request):
-    user = await _require(request)
-    await _need_account(user, [post_id])
+    user = await _member(request)
     return await _approve(post_id, payload.rev, payload.scheduled_at, user)
 
 
 @ai_agents_router.post("/posts/{post_id}/unschedule")
 async def unschedule(post_id: str, request: Request):
-    await _require(request)
+    await _member(request)
     post = await _post(post_id)
     return await _move_post(post_id, ["scheduled", "making"], {**UNAPPROVED, "planned_at": _post_time(post)})
 
 
 @ai_agents_router.post("/posts/{post_id}/change")
 async def change_reel(post_id: str, payload: ChangeIn, request: Request):
-    user = await _require(request)
+    user = await _member(request)
     return await ask_change(await _post(post_id), payload.text, user, EDITABLE)
 
 
 @ai_agents_router.post("/posts/{post_id}/resolve")
 async def resolve_check(post_id: str, payload: ResolveIn, request: Request):
     """After an unclear answer the person looks at the profile and says which it was."""
-    await _require(request)
+    await _member(request)
     fields = {"status": "published", "published_at": _now(), "error": ""} if payload.is_live else UNAPPROVED
     return await _move_post(post_id, ["check"], fields)
 
 
 @ai_agents_router.delete("/posts/{post_id}")
 async def delete_post(post_id: str, request: Request):
-    await _require(request)
-    res = await db.ai_posts.delete_one({"post_id": post_id, "status": {"$in": EDITABLE}})
+    await _member(request)
+    res = await db.ai_posts.delete_one({"post_id": post_id, "status": {"$in": EDITABLE}, **_mine()})
     if not res.deleted_count:
         await _post(post_id)
         raise HTTPException(status_code=409, detail="A post that went out, or may have, can't be deleted here")
@@ -1014,7 +1123,6 @@ async def delete_post(post_id: str, request: Request):
 
 class SettingsIn(BaseModel):
     agents_enabled: Optional[bool] = None
-    live_posting: Optional[bool] = None
     daily_prospect_limit: Optional[int] = None
     services: Optional[List[str]] = None
     industries: Optional[List[str]] = None
@@ -1025,16 +1133,13 @@ class SettingsIn(BaseModel):
     voice: Optional[str] = None
     booking_url: Optional[str] = None
     alert_email: Optional[str] = None
-    post_times: Optional[List[str]] = None
-    content_plan: Optional[str] = None
     daily_ai_limit_usd: Optional[float] = None
 
 
 @ai_agents_router.get("/settings")
 async def read_settings(request: Request):
     await _require(request)
-    settings = await get_settings()
-    return {**settings, "test_mode": is_test_mode(settings)}
+    return {k: v for k, v in (await get_settings()).items() if k in DEFAULT_SETTINGS}
 
 
 def _times(value: List[str]) -> List[str]:
@@ -1044,7 +1149,7 @@ def _times(value: List[str]) -> List[str]:
     return times
 
 
-class InstagramAccountIn(BaseModel):
+class AccountSettingsIn(BaseModel):
     live_posting: Optional[bool] = None
     post_times: Optional[List[str]] = None
     content_plan: Optional[str] = None
@@ -1053,19 +1158,29 @@ class InstagramAccountIn(BaseModel):
 
 
 @ai_agents_router.put("/instagram/accounts/{ig_id}")
-async def save_instagram_account(ig_id: str, payload: InstagramAccountIn, request: Request):
-    """Settings of one Instagram account of the person who is signed in."""
-    user = await _require(request)
-    acct, data = await ig_pick(user["user_id"], ig_id), payload.model_dump(exclude_none=True)
+async def save_instagram_account(ig_id: str, payload: AccountSettingsIn, request: Request):
+    return await _save_account("instagram", ig_id, payload, request)
+
+
+@ai_agents_router.put("/linkedin/accounts/{li_id}")
+async def save_linkedin_account(li_id: str, payload: AccountSettingsIn, request: Request):
+    return await _save_account("linkedin", li_id, payload, request)
+
+
+async def _save_account(channel: str, account_id: str, payload: AccountSettingsIn, request: Request) -> dict:
+    """Settings of one account of the person who is signed in."""
+    user = await _member(request, admin=True)
+    acct, data = await pick(channel, user["user_id"], account_id), payload.model_dump(exclude_none=True)
     if "post_times" in data:
         data["post_times"] = _times(data["post_times"])
     for k in ("content_plan", "about"):
         if k in data:
             data[k] = _text(data[k], 5000)
     if data:
-        await db.instagram_accounts.update_one({"user_id": user["user_id"], "ig_id": acct["ig_id"]}, {"$set": data})
-    acct = await ig_pick(user["user_id"], acct["ig_id"])
-    return {**{k: acct[k] for k in IG_DEFAULTS}, "test_mode": ig_test_mode(acct)}
+        rows, key = _store(channel)
+        await rows.update_one({"user_id": user["user_id"], key: acct["ig_id"]}, {"$set": data})
+    acct = await pick(channel, user["user_id"], acct["ig_id"])
+    return {**{k: acct[k] for k in DEFAULTS[channel]}, "test_mode": test_mode_of(acct)}
 
 
 @ai_agents_router.put("/settings")
@@ -1086,9 +1201,7 @@ async def save_settings(payload: SettingsIn, request: Request):
     for k in ("services", "industries", "countries"):
         if k in data and not data[k]:
             raise HTTPException(status_code=400, detail=f"Keep at least one entry in {k}")
-    if "post_times" in data:
-        data["post_times"] = _times(data["post_times"])
-    for k in ("company_size", "business_info", "voice", "content_plan"):
+    for k in ("company_size", "business_info", "voice"):
         if k in data:
             data[k] = _text(data[k], 5000)
     if data:
@@ -1112,15 +1225,15 @@ async def _alert(user_id: Optional[str], subject: str, message: str):
         logger.warning(f"AI agents alert not sent: {type(e).__name__}")
 
 
-async def _media(post: dict) -> Optional[dict]:
+async def _media(post: dict, handle: str = "") -> Optional[dict]:
     slides, theme, title = post.get("slides"), post.get("theme"), post.get("topic") or ""
     if not slides:
         return None
     try:
         if post["format"] == "carousel":
-            data = await asyncio.to_thread(post_cards.carousel_pdf, slides, theme)
+            data = await asyncio.to_thread(post_cards.carousel_pdf, slides, theme, handle)
         else:
-            data = await asyncio.to_thread(post_cards.slide_png, slides, 0, theme)
+            data = await asyncio.to_thread(post_cards.slide_png, slides, 0, theme, post_cards.W, handle)
             title = slides[0]["heading"] or title
     except Exception as e:  # nothing was sent yet, so this is a plain failure
         logger.exception("Drawing the post picture failed")
@@ -1134,7 +1247,7 @@ async def _send(post: dict, owner: str) -> dict:
         from ai_instagram import publish_instagram_post
         return await publish_instagram_post(owner, post)
     from linkedin_routes import publish_linkedin_post
-    return {"linkedin_urn": await publish_linkedin_post(owner, post["body"], media=await _media(post))}
+    return {"linkedin_urn": await publish_linkedin_post(owner, post["body"], media=await _media(post, await picture_handle(post, owner)), account=post["ig_id"])}
 
 
 async def publish_due_posts(channel: str = "linkedin"):
@@ -1161,11 +1274,8 @@ async def publish_due_posts(channel: str = "linkedin"):
             return
         owner = post.get("owner_id")
         user = await db.users.find_one({"user_id": owner}, {"_id": 0, "role": 1, "is_active": 1}) or {}
-        if channel == "instagram":
-            test_mode = ig_test_mode(await db.instagram_accounts.find_one({"user_id": owner, "ig_id": post["ig_id"]}) if post.get("ig_id") else None)
-        else:
-            test_mode = is_test_mode(await get_settings())
-        if test_mode:
+        rows, key = _store(channel)
+        if test_mode_of(await rows.find_one({"user_id": owner, key: post["ig_id"]}) if post.get("ig_id") else None):
             result = {"status": "tested", "error": ""}
             logger.info(f"[TEST MODE] {name} post {post['post_id']} was due; nothing was sent")
         elif user.get("is_active") is False or not is_super_admin(user):
@@ -1195,16 +1305,25 @@ async def warn_expiring_tokens():
             return
         user = await db.users.find_one({"user_id": token["user_id"]}, {"_id": 0, "role": 1})
         if user and is_super_admin(user):
-            await _alert(token["user_id"], "Reconnect LinkedIn", "Your LinkedIn sign-in ends within 7 days. Reconnect it in My AI Agents, LinkedIn Agent, Account.")
+            await _alert(token["user_id"], "Reconnect LinkedIn", f"The LinkedIn sign-in of {token.get('linkedin_name') or 'your account'} ends within 7 days. Reconnect it in My AI Agents, LinkedIn Agent, Account.")
 
 
 async def ai_agents_scheduler_loop():
     try:
         await ensure_indexes()
+        import ai_projects  # imports this module
+        await ai_projects.start()
     except Exception as e:
         logger.error(f"AI agents indexes not created: {e}")
+    ready = False
     while True:
-        for job in (publish_due_posts, warn_expiring_tokens):
+        if not ready:  # until every post knows its account, nothing goes out
+            try:
+                await migrate_linkedin()
+                ready = True
+            except Exception as e:
+                logger.error(f"LinkedIn accounts not prepared: {e}")
+        for job in (publish_due_posts, warn_expiring_tokens) if ready else ():
             try:
                 await job()
             except Exception as e:
@@ -1283,7 +1402,8 @@ async def _tool_save_draft(args: dict) -> dict:
 
 async def _tool_save_post(args: dict) -> dict:
     async def work():
-        p = await add_post(args.get("body") or "", args.get("topic") or "", "Claude")
+        acct = await _tool_account(args, "linkedin")
+        p = await add_post(args.get("body") or "", args.get("topic") or "", "Claude", ig_id=(acct or {}).get("ig_id", ""))
         return {"saved": True, "post_id": p["post_id"], "status": "waiting for a person to approve and schedule"}
     return await _agent_call(args, work)
 
@@ -1312,14 +1432,12 @@ async def _check_slot(when: datetime, own_id: str = "", posts: Optional[dict] = 
 
 
 async def _tool_account(args: dict, channel: str) -> Optional[dict]:
-    """The Instagram account Claude means. With several it must say which; it never falls to a default."""
-    if channel != "instagram":
-        return None
-    accounts = await ig_accounts(args["_actor"].get("user_id"))
+    """The account Claude means. With several it must say which; it never falls to a default."""
+    accounts = await accounts_of(channel, args["_actor"].get("user_id"))
     if len(accounts) > 1 and not args.get("account"):
         names = ", ".join(a["username"] for a in accounts)
-        raise HTTPException(status_code=400, detail=f"Several Instagram accounts are connected: {names}. Pass account. If the user did not say which one, ask.")
-    return await ig_pick(args["_actor"].get("user_id"), args.get("account"))
+        raise HTTPException(status_code=400, detail=f"Several {CHANNELS[channel]['name']} accounts are connected: {names}. Pass account. If the user did not say which one, ask.")
+    return await pick(channel, args["_actor"].get("user_id"), args.get("account"))
 
 
 async def _tool_calendar(args: dict) -> dict:
@@ -1330,7 +1448,7 @@ async def _tool_calendar(args: dict) -> dict:
         start, end = _month_range(args.get("month"))
         s = await get_settings()
         acct = await _tool_account(args, channel)
-        own = {**IG_DEFAULTS, **(acct or {})} if insta else s  # posting times and plan
+        own = acct or DEFAULTS[channel]  # posting times and plan
         posts = [_show(p) for p in await db.ai_posts.find({**_on(channel, acct), **_between(start, end)}, {"_id": 0}).to_list(1000)]
         posts.sort(key=lambda p: (p["date"], p["time"]))
         taken = {(p["date"], p["time"]) for p in posts}
@@ -1355,14 +1473,16 @@ async def _tool_calendar(args: dict) -> dict:
             "target_countries": s["countries"], "voice": s["voice"], "booking_link": s["booking_url"],
             "content_plan": own["content_plan"] or "Not set. Ask the user.",
             "client_results": s["proof_points"] or "None given. Do not claim any results or clients.",
-            "learnings": "None yet for Instagram." if insta else await learnings(args["month"]),
+            "learnings": "None yet for Instagram." if insta else await learnings(args["month"], acct),
             "how_to_work": [
                 *([
                     "Instagram: captions up to 2200 characters, the first line must stop the scroll, at most 30 hashtags (5-8 good ones are enough). Links in a caption can't be clicked, so don't put one there. No text-only posts: use image, carousel or reel.",
                     "For a reel save only the plan: title, caption and a video_script (hook, scenes, words on screen, spoken words). Do not make any video, picture or voice yet: the user approves the plan in Drawlead OS first. After that ai_agents_next_reel gives you the approved reels one by one to make.",
                     "Every reel asks people to comment one easy word, which you choose: put it in the caption and in video_script, in capitals. Other posts can do the same. Once the posts are saved, prepare the message people get with ai_agents_save_auto_reply for each of them. Any comment gets it, also an emoji. If you have no link yet, ask the user; never write a note such as [paste link here] in the message. The user switches it on.",
                     "Always pass channel instagram and the same account. about_this_account decides who speaks: a personal account writes as that person (I, my own lessons), a company account as the company (we). Where it differs from voice or business, it wins. Never copy a post from one account to another.",
-                ] if insta else ["Plan from learnings: do more of what worked, follow the next_month ideas, and answer the questions people asked in the comments. Never quote a commenter by name. Tell the user in the plan which learning you used."]),
+                ] if insta else [
+                    "about_this_account decides who speaks on this LinkedIn account. Where it differs from voice or business, it wins. When several accounts are connected always pass the same account, and never copy a post from one to another.",
+                    "Plan from learnings: do more of what worked, follow the next_month ideas, and answer the questions people asked in the comments. Never quote a commenter by name. Tell the user in the plan which learning you used."]),
                 "First ask the user, in one message, only what you still need: the goal of the month, topics, " f"the mix of {', '.join(c['formats'])} posts, " "posts per day and times, special dates or offers. Suggest an answer for each.",
                 "Every day of the month gets a post, Saturdays and Sundays too. Do not suggest days off or leave a day out unless the user asks for it. If the month already has posts, write only for days_without_post and leave the others as they are.",
                 "Then show a short plan (date, title, format) and wait for a yes.",
@@ -1438,7 +1558,7 @@ async def _tool_update_post(args: dict) -> dict:
         if args.get("date") or args.get("time"):
             now = _show(post)
             when = _slot(args.get("date") or now["date"], args.get("time") or now["time"])
-            await _check_slot(when, post["post_id"], {"channel": "instagram", "ig_id": post.get("ig_id")} if channel == "instagram" else None)
+            await _check_slot(when, post["post_id"], {**_on(channel), "ig_id": post.get("ig_id")})
             fields["planned_at"] = when
         if not fields:
             raise HTTPException(status_code=400, detail="Nothing to change")
@@ -1533,7 +1653,7 @@ _POST_FIELDS = {
     },
 }
 _CHANNEL = {"type": "string", "enum": list(CHANNELS), "description": "Default linkedin"}
-_ACCOUNT = {"type": "string", "description": "Instagram only: the account name. Needed when several accounts are connected."}
+_ACCOUNT = {"type": "string", "description": "The account name. Needed when several accounts of the channel are connected."}
 AGENT_TOOLS = [
     {
         "name": "ai_agents_brief",
@@ -1579,7 +1699,7 @@ AGENT_TOOLS = [
     {
         "name": "ai_agents_save_post_draft",
         "description": "Save a LinkedIn post draft for the owner's own profile (max 3000 characters). It is NOT published: a person approves it and picks the time.",
-        "input_schema": {"type": "object", "properties": {"topic": _S, "body": _S}, "required": ["topic", "body"]},
+        "input_schema": {"type": "object", "properties": {"account": _ACCOUNT, "topic": _S, "body": _S}, "required": ["topic", "body"]},
         "handler": _tool_save_post,
     },
     {

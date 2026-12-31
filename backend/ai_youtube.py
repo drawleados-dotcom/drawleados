@@ -286,7 +286,7 @@ def from_caption(post: dict, ch: dict) -> dict:
 # ============================ channels ============================
 
 async def channels(user_id: str) -> List[dict]:
-    rows = await agents.db.youtube_channels.find({"user_id": user_id, "is_active": True}, {"_id": 0}).to_list(50)
+    rows = await agents.db.youtube_channels.find({"user_id": user_id, "is_active": True, **({"channel_id": {"$in": agents.scope()["yt_ids"]}} if agents.scope() else {})}, {"_id": 0}).to_list(50)
     rows.sort(key=lambda c: str(c["added_at"]))
     return [{**DEFAULTS, **c} for c in rows]
 
@@ -316,11 +316,11 @@ def _public_channel(ch: dict) -> dict:
 
 @ai_youtube_router.get("/oauth/youtube/connect")
 async def connect(request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request, admin=True)
     if not CLIENT_ID or not CLIENT_SECRET:
         raise HTTPException(status_code=409, detail="The Google app for YouTube is not set up on the server yet")
     state = secrets.token_urlsafe(32)
-    await agents.db.youtube_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "created_at": agents._now()})
+    await agents.db.youtube_oauth_states.insert_one({"state": state, "user_id": user["user_id"], "project_id": (agents.scope() or {}).get("project_id"), "created_at": agents._now()})
     return {"authorization_url": "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
         "client_id": CLIENT_ID, "redirect_uri": REDIRECT_URI, "response_type": "code", "scope": SCOPE,
         "access_type": "offline", "prompt": "consent select_account", "state": state})}
@@ -328,8 +328,10 @@ async def connect(request: Request):
 
 @ai_youtube_router.get("/oauth/youtube/callback")
 async def callback(code: str = "", state: str = "", error: str = ""):
-    db, back = agents.db, f"{insta.FRONTEND_URL}/my-ai-agents?"
+    from ai_projects import add_new, back_to
+    db = agents.db
     pending = await db.youtube_oauth_states.find_one_and_delete({"state": state}) if state else None
+    back = insta.FRONTEND_URL + back_to(pending)
     if error:
         return RedirectResponse(f"{back}youtube_error=denied")
     if not code or not pending or agents._aware(pending["created_at"]) < agents._now() - STATE_TTL:
@@ -353,17 +355,21 @@ async def callback(code: str = "", state: str = "", error: str = ""):
         return RedirectResponse(f"{back}youtube_error=no_channel")
     owner, now = pending["user_id"], agents._now()
     accounts = await agents.ig_accounts(owner)
+    project = await db.social_projects.find_one({"project_id": pending.get("project_id")}) if pending.get("project_id") else None
+    if project:  # a new channel copies the reels of its own project
+        accounts = [a for a in accounts if a["ig_id"] in project["ig_ids"]]
     channel_id = str(found[0]["id"])
     await db.youtube_channels.update_one({"user_id": owner, "channel_id": channel_id}, {
         "$set": {"title": agents._text(found[0]["snippet"].get("title"), 100) or channel_id, "refresh_token": seal(body["refresh_token"]), "status": "connected", "is_active": True, "connected_at": now},
         # A new channel starts in test mode. With one Instagram account there is nothing to choose.
         "$setOnInsert": {**DEFAULTS, "ig_id": accounts[0]["ig_id"] if len(accounts) == 1 else "", "added_at": now}}, upsert=True)
+    await add_new(pending, "yt_ids", [channel_id])
     return RedirectResponse(f"{back}youtube_connected=true&channel={channel_id}")
 
 
 @ai_youtube_router.post("/oauth/youtube/disconnect")
 async def disconnect(request: Request, channel: str):
-    user = await agents._require(request)
+    user = await agents._member(request, admin=True)
     ch = await pick(user["user_id"], channel)
     left = await agents.db.youtube_posts.count_documents({"channel_id": ch["channel_id"], "owner_id": user["user_id"], "$or": [{"status": "scheduled", "synced": True}, {"hide_ids.0": {"$exists": True}}]})
     if left and ch["status"] == "connected":
@@ -386,7 +392,7 @@ class ChannelIn(BaseModel):
 
 @ai_youtube_router.get("/ai-agents/youtube")
 async def overview(request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request)
     return {"set_up": bool(CLIENT_ID and CLIENT_SECRET), "redirect_uri": REDIRECT_URI, "categories": CATEGORIES, "month": datetime.now(agents.IST).strftime("%Y-%m"),
             "channels": [_public_channel(c) for c in await channels(user["user_id"])],
             "instagram_accounts": [{"ig_id": a["ig_id"], "name": a["username"]} for a in await agents.ig_accounts(user["user_id"])]}
@@ -394,7 +400,7 @@ async def overview(request: Request):
 
 @ai_youtube_router.put("/ai-agents/youtube/channels/{channel_id}")
 async def save_channel(channel_id: str, payload: ChannelIn, request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request, admin=True)
     ch, d = await pick(user["user_id"], channel_id), payload.model_dump(exclude_none=True)
     if d.get("ig_id"):
         await agents.ig_pick(user["user_id"], d["ig_id"])
@@ -422,7 +428,7 @@ async def save_channel(channel_id: str, payload: ChannelIn, request: Request):
 
 @ai_youtube_router.get("/ai-agents/youtube/channels/{channel_id}/playlists")
 async def playlists(channel_id: str, request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request)
     ch = await pick(user["user_id"], channel_id)
     try:
         found = (await _call(ch, "GET", f"{API}/playlists", params={"part": "snippet", "mine": "true", "maxResults": 50})).get("items") or []
@@ -520,7 +526,7 @@ async def copy_reels(ch: dict):
 
 @ai_youtube_router.get("/ai-agents/youtube/posts")
 async def list_posts(request: Request, month: str, channel: str = ""):
-    user = await agents._require(request)
+    user = await agents._member(request)
     start, end = agents._month_range(month)
     ch = await pick(user["user_id"], channel)
     await copy_reels(ch)
@@ -561,7 +567,7 @@ async def _files(d: PostIn, post: dict) -> dict:
 
 @ai_youtube_router.post("/ai-agents/youtube/posts")
 async def create(payload: PostIn, request: Request):
-    user = await agents._require(request)
+    user = await agents._member(request)
     ch = await pick(user["user_id"], payload.channel)
     words = _clean({"category": ch["category"], **payload.model_dump(exclude_unset=True), "title": payload.title}, ch)
     when = agents._future(payload.planned_at) if payload.planned_at else None
@@ -571,13 +577,13 @@ async def create(payload: PostIn, request: Request):
 
 @ai_youtube_router.get("/ai-agents/youtube/posts/{yt_id}")
 async def read(yt_id: str, request: Request):
-    return _show(*await _own(yt_id, await agents._require(request)))
+    return _show(*await _own(yt_id, await agents._member(request)))
 
 
 @ai_youtube_router.put("/ai-agents/youtube/posts/{yt_id}")
 async def edit(yt_id: str, payload: PostIn, request: Request):
     """Saving takes the approval away; only a new date or time keeps it."""
-    user = await agents._require(request)
+    user = await agents._member(request)
     post, ch = await _own(yt_id, user)
     _not_going_out(post)
     fields = {**_clean(payload.model_dump(exclude_unset=True), ch), **await _files(payload, post)}
@@ -603,7 +609,7 @@ class ApproveIn(BaseModel):
 @ai_youtube_router.post("/ai-agents/youtube/approve")
 async def approve(payload: ApproveIn, request: Request):
     """Approve exactly the versions the person saw, each for its own date and time."""
-    user = await agents._require(request)
+    user = await agents._member(request)
     done, skipped = 0, []
     for item in payload.items[:200]:
         try:
@@ -626,7 +632,7 @@ async def approve(payload: ApproveIn, request: Request):
 
 @ai_youtube_router.post("/ai-agents/youtube/posts/{yt_id}/unschedule")
 async def unschedule(yt_id: str, request: Request):
-    post, ch = await _own(yt_id, await agents._require(request))
+    post, ch = await _own(yt_id, await agents._member(request))
     _not_going_out(post)
     return _show(await _change(post, ["scheduled"], dict(UNAPPROVED), off=True), ch)
 
@@ -637,7 +643,7 @@ class ResolveIn(BaseModel):
 
 @ai_youtube_router.post("/ai-agents/youtube/posts/{yt_id}/resolve")
 async def resolve(yt_id: str, payload: ResolveIn, request: Request):
-    post, ch = await _own(yt_id, await agents._require(request))
+    post, ch = await _own(yt_id, await agents._member(request))
     if payload.is_live:
         return _show(await _change(post, ["check"], {"status": "published", "published_at": post["planned_at"], "error": ""}), ch)
     return _show(await _change(post, ["check"], dict(UNAPPROVED), off=True), ch)
@@ -646,7 +652,7 @@ async def resolve(yt_id: str, payload: ResolveIn, request: Request):
 @ai_youtube_router.delete("/ai-agents/youtube/posts/{yt_id}")
 async def delete(yt_id: str, request: Request):
     """Kept as deleted, so a copied reel does not come back. A video on YouTube stays there, private."""
-    post, _ = await _own(yt_id, await agents._require(request))
+    post, _ = await _own(yt_id, await agents._member(request))
     _not_going_out(post)
     await _change(post, EDITABLE, {"status": "deleted", "video": None, "thumb": None, "direct": None, "need_sync": False}, off=True)
     return {"deleted": True}
@@ -654,7 +660,7 @@ async def delete(yt_id: str, request: Request):
 
 @ai_youtube_router.post("/ai-agents/youtube/posts/{yt_id}/video-link")
 async def video_link(yt_id: str, request: Request):
-    post, _ = await _own(yt_id, await agents._require(request))
+    post, _ = await _own(yt_id, await agents._member(request))
     if (post["video"] or {}).get("status") != "ready":
         raise HTTPException(status_code=404, detail="This video is not kept here")
     return {"path": urlparse(await insta._public_link({"post_id": yt_id, "video": post["video"]}, "video")).path}
@@ -667,7 +673,7 @@ async def _bytes(media_id: str) -> bytes:
 
 @ai_youtube_router.get("/ai-agents/youtube/posts/{yt_id}/thumbnail")
 async def thumbnail(yt_id: str, request: Request):
-    post, _ = await _own(yt_id, await agents._require(request))
+    post, _ = await _own(yt_id, await agents._member(request))
     data = await _bytes(post["thumb"]["media_id"]) if post["thumb"] else b""
     if not data:
         raise HTTPException(status_code=404, detail="No thumbnail")
@@ -682,7 +688,7 @@ class DirectIn(BaseModel):
 
 
 async def _direct(yt_id: str, request: Request) -> tuple:
-    post, ch = await _own(yt_id, await agents._require(request))
+    post, ch = await _own(yt_id, await agents._member(request))
     if post["kind"] != "long":
         raise HTTPException(status_code=400, detail="Only a long video is uploaded this way")
     if post["status"] not in ("draft", "failed", "tested"):
