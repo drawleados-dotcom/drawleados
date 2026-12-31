@@ -386,6 +386,11 @@ async def claude_upload(token: str, n: int, request: Request):
 async def claude_upload_done(token: str):
     m = await _upload(token)
     video = await insta._finish(m["media_id"])
+    if m.get("yt_id"):
+        from ai_youtube import video_from_claude
+        await video_from_claude(m["yt_id"], video)
+        await agents.db.ai_media.update_one({"media_id": m["media_id"]}, {"$unset": {"upload_token": 1}})
+        return {"saved": True, "yt_id": m["yt_id"], "status": "the video is in; the user approves it in YouTube Agent"}
     post = await agents._move_post(m["post_id"], ["draft"], {"video": video})
     await agents.db.ai_media.update_one({"media_id": m["media_id"]}, {"$unset": {"upload_token": 1}})
     return {"saved": True, "post_id": post["post_id"], "status": "the video is in; the user approves the post in Instagram Agent"}
@@ -495,18 +500,22 @@ async def _tool_upload(args: dict) -> dict:
             raise HTTPException(status_code=409, detail="Only a reel that waits for approval can get a video")
         if post.get("plan") == "waiting":
             raise HTTPException(status_code=409, detail="The user has not said yes to this plan yet")
-        if not 1 <= size <= insta.VIDEO_MAX:
-            raise HTTPException(status_code=400, detail="size_bytes must be the exact file size, at most 300 MB")
-        token = secrets.token_urlsafe(32)
-        media_id = await insta._new_media(args.get("name") or "video.mp4", size, "Claude")
-        await agents.db.ai_media.update_one({"media_id": media_id}, {"$set": {"upload_token": _hash(token), "upload_until": agents._now() + UPLOAD_TTL, "post_id": post["post_id"]}})
-        url = f"{insta.SITE}/api/ai-agents/upload/{token}"
-        return {
-            "upload_url": url, "piece_bytes": insta.CHUNK, "works_for_hours": 3,
-            "how": f"Set FILE to the video. Run: split -b {insta.CHUNK} -a 4 \"$FILE\" piece_ && n=0 && for p in piece_*; do curl -fsS -X PUT --data-binary @\"$p\" -H 'Content-Type: application/octet-stream' {url}/$n || break; n=$((n+1)); done && curl -fsS -X POST {url}/finish",
-            "if_it_fails": "If this computer cannot reach the address, tell the user: allow os.drawlead.com in Claude's network settings, or upload the video by hand in Drawlead OS (open the post, Edit).",
-        }
+        return await upload_address(args.get("name"), size, post_id=post["post_id"])
     return await agents._agent_call(args, work)
+
+
+async def upload_address(name: Any, size: int, **whose) -> dict:
+    if not 1 <= size <= insta.VIDEO_MAX:
+        raise HTTPException(status_code=400, detail="size_bytes must be the exact file size, at most 300 MB")
+    token = secrets.token_urlsafe(32)
+    media_id = await insta._new_media(name or "video.mp4", size, "Claude")
+    await agents.db.ai_media.update_one({"media_id": media_id}, {"$set": {"upload_token": _hash(token), "upload_until": agents._now() + UPLOAD_TTL, **whose}})
+    url = f"{insta.SITE}/api/ai-agents/upload/{token}"
+    return {
+        "upload_url": url, "piece_bytes": insta.CHUNK, "works_for_hours": 3,
+        "how": f"Set FILE to the video. Run: split -b {insta.CHUNK} -a 4 \"$FILE\" piece_ && n=0 && for p in piece_*; do curl -fsS -X PUT --data-binary @\"$p\" -H 'Content-Type: application/octet-stream' {url}/$n || break; n=$((n+1)); done && curl -fsS -X POST {url}/finish",
+        "if_it_fails": "If this computer cannot reach the address, tell the user: allow os.drawlead.com in Claude's network settings, or upload the video by hand in Drawlead OS (open the post, Edit).",
+    }
 
 
 _S = {"type": "string"}

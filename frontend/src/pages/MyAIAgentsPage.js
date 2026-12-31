@@ -3,13 +3,14 @@ import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import {
   Sparkles, ListTodo, Building2, Instagram, Settings as SettingsIcon, Copy, Check, X, Pencil, Plus,
-  ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, Mail, MessageSquareReply, Search,
+  ExternalLink, Loader2, Linkedin, Trash2, AlertTriangle, Mail, MessageSquareReply, Search, Youtube,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import api from '../utils/api';
 import EmailAgent from '../components/aiAgents/EmailAgent';
 import ListEditor from '../components/aiAgents/ListEditor';
 import SocialAgent from '../components/aiAgents/SocialAgent';
+import YouTubeAgent from '../components/aiAgents/YouTubeAgent';
 import { copyText, errorText, when, useInstagramAccount, useStyles, PRIMARY, Tag, Empty } from '../components/aiAgents/shared';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -22,6 +23,7 @@ const TABS = [
   { key: 'prospects', label: 'Prospects', icon: Building2 },
   { key: 'linkedin', label: 'LinkedIn Agent', icon: Linkedin },
   { key: 'instagram', label: 'Instagram Agent', icon: Instagram },
+  { key: 'youtube', label: 'YouTube Agent', icon: Youtube },
   { key: 'email', label: 'Email Agent', icon: Mail },
   { key: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
@@ -41,6 +43,8 @@ const SIGN_IN_ERRORS = {
   denied: 'The sign-in was cancelled',
   invalid_state: 'The sign-in link expired. Please try again.',
   no_account: 'No Instagram account was shared. Press Connect again and choose your Instagram account.',
+  no_channel: 'This Google account has no YouTube channel. Press Connect again and choose the channel.',
+  no_permission: 'YouTube was not allowed. Press Connect again and tick the YouTube permission.',
 };
 const OLD_TABS = { posts: 'linkedin', analytics: 'linkedin' }; // links from before the agents had their own tabs
 
@@ -545,13 +549,13 @@ const MyAIAgentsPage = () => {
 
   // Back from the LinkedIn sign-in.
   useEffect(() => {
-    ['linkedin', 'instagram'].forEach((key) => {
+    ['linkedin', 'instagram', 'youtube'].forEach((key) => {
       const err = params.get(`${key}_error`);
       if (!err && !params.get(`${key}_connected`)) return;
-      const name = key === 'linkedin' ? 'LinkedIn' : 'Instagram';
+      const name = { linkedin: 'LinkedIn', instagram: 'Instagram', youtube: 'YouTube' }[key];
       if (err) toast.error(SIGN_IN_ERRORS[err] || `${name} sign-in failed. Please try again.`);
       else toast.success(`${name} connected`);
-      setParams({ tab: key, view: 'account', ...(params.get('account') && { account: params.get('account') }) }, { replace: true });
+      setParams({ tab: key, view: 'account', ...(params.get('account') && { account: params.get('account') }), ...(params.get('channel') && { channel: params.get('channel') }) }, { replace: true });
     });
   }, [params, setParams]);
 
@@ -588,6 +592,7 @@ const MyAIAgentsPage = () => {
             {tab === 'today' && <TodayTab data={data} reload={load} openProspect={setOpenId} goTo={goTo} />}
             {tab === 'prospects' && <ProspectsTab counts={data.counts} version={version} openProspect={(id, added) => { setOpenId(id); if (added) load(); }} />}
             {data.channels[tab] && <SocialAgent key={tab} channel={tab} data={data} onChanged={load} />}
+            {tab === 'youtube' && <YouTubeAgent />}
             {tab === 'email' && <EmailAgent data={data} onChanged={load} />}
             {tab === 'settings' && <SettingsTab onChanged={load} />}
           </>

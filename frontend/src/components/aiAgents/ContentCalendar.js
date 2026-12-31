@@ -43,13 +43,13 @@ const FORMAT = { text: 'Text', image: 'Image', carousel: 'Carousel', reel: 'Reel
 const THEMES = { dark: 'Dark', light: 'Light', green: 'Green' };
 const EDITABLE = ['draft', 'making', 'scheduled', 'failed', 'tested'];
 
-const istNow = () => new Date(Date.now() + 5.5 * 3600000).toISOString(); // "2027-01-05T09:30..." in India
-const toInstant = (date, time) => `${date}T${time}:00+05:30`;
+export const istNow = () => new Date(Date.now() + 5.5 * 3600000).toISOString(); // "2027-01-05T09:30..." in India
+export const toInstant = (date, time) => `${date}T${time}:00+05:30`;
 const isFuture = (p) => !!p.date && new Date(toInstant(p.date, p.time)) > new Date();
 const utcDay = (date) => new Date(`${date}T00:00:00Z`);
-const dayText = (date, opts) => utcDay(date).toLocaleDateString('en-GB', { timeZone: 'UTC', ...opts });
-const monthText = (month) => dayText(`${month}-01`, { month: 'long', year: 'numeric' });
-const addMonths = (month, n) => {
+export const dayText = (date, opts) => utcDay(date).toLocaleDateString('en-GB', { timeZone: 'UTC', ...opts });
+export const monthText = (month) => dayText(`${month}-01`, { month: 'long', year: 'numeric' });
+export const addMonths = (month, n) => {
   const [y, m] = month.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7);
 };
@@ -65,7 +65,7 @@ Call ai_agents_calendar for ${month} with ${where(channel, account)} first. I wa
 
 const reelPrompt = (account) => `Use the Drawlead tools to make my approved Instagram reels${account ? ` for account ${account}` : ''}.
 Call ai_agents_next_reel${account ? ` with account ${account}` : ''}. Make that reel from its plan and save it the way the tool says. Then call ai_agents_next_reel again and go on, without asking me in between, until no reel is left. At the end tell me which reel numbers are done.`;
-const openClaude = (text) => {
+export const openClaude = (text) => {
   navigator.clipboard?.writeText(text).catch(() => {});
   window.open(`https://claude.ai/new?q=${encodeURIComponent(text)}`, '_blank', 'noopener');
   toast.success('Claude is open in a new tab. The request is also copied, in case the box is empty.');
@@ -432,13 +432,13 @@ const PostRow = ({ post, checked, onCheck, onOpen, onApprove, busy }) => {
   );
 };
 
-const datesOf = (month) => {
+export const datesOf = (month) => {
   const first = utcDay(`${month}-01`);
   const n = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
   return Array.from({ length: n }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
 };
 
-const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
+export const MonthGrid = ({ month, posts, empty, onOpen, onAdd, badgeOf = badge }) => {
   const s = useStyles();
   const first = utcDay(`${month}-01`);
   const lead = (first.getUTCDay() + 6) % 7; // weeks start on Monday
@@ -453,9 +453,9 @@ const MonthGrid = ({ month, posts, empty, onOpen, onAdd }) => {
           <div key={date || `x${i}`} className={`min-h-[104px] p-1.5 border-r border-b space-y-1 ${s.border} ${date ? '' : s.soft}`}>
             {date && <span className={`inline-block text-xs tabular-nums px-1.5 py-0.5 rounded-full ${date === today ? 'bg-[#6366f1] text-white' : s.muted}`}>{Number(date.slice(8))}</span>}
             {date && posts.filter((p) => p.date === date).map((p) => (
-              <button key={p.post_id} type="button" onClick={() => onOpen(p.post_id)} title={`${p.series ? `${p.series}: ` : ''}${p.topic || 'Post'} (${badge(p).label})`}
+              <button key={p.post_id} type="button" onClick={() => onOpen(p.post_id)} title={`${p.series ? `${p.series}: ` : ''}${p.topic || 'Post'} (${badgeOf(p).label})`}
                 className={`flex items-center gap-1.5 w-full text-left text-xs rounded px-1.5 py-1 ${s.soft} ${s.text}`}>
-                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: badge(p).color }} />
+                <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: badgeOf(p).color }} />
                 <span className="tabular-nums shrink-0">{p.time}</span><span className="truncate">{p.topic || p.body}</span>
               </button>
             ))}

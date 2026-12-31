@@ -62,6 +62,7 @@ STATE_TTL = timedelta(minutes=15)
 
 VIDEO_MAX = 300 * 1024 * 1024  # Instagram's own limit for a Reel
 KIT_MAX = 50 * 1024 * 1024
+THUMB_MAX = 10 * 1024 * 1024
 CHUNK = 4 * 1024 * 1024
 LINK_TTL = timedelta(hours=3)
 PREPARE_MAX = 7 * 60  # seconds; must stay below agents.STUCK_AFTER
@@ -309,7 +310,11 @@ async def disconnect(request: Request, account: str = ""):
 class UploadIn(BaseModel):
     name: str
     size: int
-    kind: Literal["video", "kit"] = "video"  # kit: the zip Claude needs to make reels
+    kind: Literal["video", "kit", "thumbnail"] = "video"  # kit: the zip Claude needs to make reels; thumbnail: for YouTube
+
+
+def image_type(first: bytes) -> str:
+    return "image/jpeg" if first[:3] == b"\xff\xd8\xff" else "image/png" if first[:8] == b"\x89PNG\r\n\x1a\n" else ""
 
 
 def _is_video(first: bytes) -> bool:
@@ -326,7 +331,7 @@ async def _new_media(name: Any, size: int, by: str, **extra) -> str:
 
 async def ready_video(media_id: Any) -> dict:
     """The video part of a post, for a finished upload."""
-    m = await agents.db.ai_media.find_one({"media_id": str(media_id), "status": "ready", "kind": {"$ne": "kit"}})
+    m = await agents.db.ai_media.find_one({"media_id": str(media_id), "status": "ready", "kind": {"$nin": ["kit", "thumbnail"]}})
     if not m:
         raise HTTPException(status_code=400, detail="The video is not uploaded yet")
     return {"status": "ready", "media_id": m["media_id"], "name": m["name"], "size": m["size"]}
@@ -342,9 +347,9 @@ def linked_video(url: Any) -> dict:
 @ai_instagram_router.post("/ai-agents/media")
 async def start_upload(payload: UploadIn, request: Request):
     user = await agents._require(request)
-    kit = payload.kind == "kit"
-    if not 1 <= payload.size <= (KIT_MAX if kit else VIDEO_MAX):
-        raise HTTPException(status_code=400, detail="The kit can have at most 50 MB" if kit else "The video can have at most 300 MB")
+    most, name = {"kit": (KIT_MAX, "kit"), "thumbnail": (THUMB_MAX, "thumbnail")}.get(payload.kind, (VIDEO_MAX, "video"))
+    if not 1 <= payload.size <= most:
+        raise HTTPException(status_code=400, detail=f"The {name} can have at most {most // 1048576} MB")
     return {"media_id": await _new_media(payload.name, payload.size, user.get("name", ""), kind=payload.kind), "chunk": CHUNK}
 
 
@@ -371,7 +376,9 @@ async def _store_piece(which: dict, n: int, request: Request) -> dict:
         raise HTTPException(status_code=400, detail="This part of the video is incomplete")
     if n == 0 and m.get("kind") == "kit" and data[:4] != b"PK\x03\x04":
         raise HTTPException(status_code=400, detail="The kit must be a zip file")
-    if n == 0 and m.get("kind") != "kit" and not _is_video(bytes(data[:12])):
+    if n == 0 and m.get("kind") == "thumbnail" and not image_type(bytes(data[:12])):
+        raise HTTPException(status_code=400, detail="The thumbnail must be a JPG or PNG picture")
+    if n == 0 and m.get("kind") not in ("kit", "thumbnail") and not _is_video(bytes(data[:12])):
         raise HTTPException(status_code=400, detail="Only MP4 and MOV videos work")
     await agents.db.ai_media_chunks.update_one({"media_id": m["media_id"], "n": n}, {"$set": {"data": Binary(bytes(data))}}, upsert=True)
     return {"ok": True}
@@ -646,7 +653,8 @@ async def clean_up():
     async for p in db.ai_posts.find({"video.status": "ready", "status": "published", "published_at": {"$lt": now - KEEP_AFTER_POST}}).limit(50):
         await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"video": {"status": "removed", "name": p["video"]["name"]}}})
     async for m in db.ai_media.find({"created_at": {"$lt": now - KEEP_UNUSED}}):
-        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}) and not await db.ai_series.find_one({"reel_kit": m["media_id"]}):
+        if not await db.ai_posts.find_one({"video.media_id": m["media_id"]}) and not await db.ai_series.find_one({"reel_kit": m["media_id"]}) \
+                and not await db.youtube_posts.find_one({"$or": [{"video.media_id": m["media_id"]}, {"thumb.media_id": m["media_id"]}]}):
             await db.ai_media_chunks.delete_many({"media_id": m["media_id"]})
             await db.ai_media.delete_one({"media_id": m["media_id"]})
 

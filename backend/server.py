@@ -54,6 +54,7 @@ from ai_series import ai_series_router
 from ai_comments import ai_comments_router
 from ai_email import ai_email_router, email_loop
 from ai_instagram import ai_instagram_router, instagram_loop
+from ai_youtube import ai_youtube_router, youtube_loop
 from recruitment_routes import recruitment_router, init_recruitment_db
 from sales_kit_routes import sales_kit_router, init_sales_kit_db
 from client_portal_routes import client_portal_router, init_client_portal_db
@@ -394,6 +395,7 @@ async def startup_tasks():
     # Publishes approved LinkedIn posts when they are due (My AI Agents).
     asyncio.create_task(ai_agents_scheduler_loop())
     asyncio.create_task(instagram_loop())
+    asyncio.create_task(youtube_loop())
     asyncio.create_task(auto_reply_loop())
     asyncio.create_task(email_loop())
 
@@ -3155,6 +3157,7 @@ api_router.include_router(ai_agents_router)
 api_router.include_router(ai_comments_router)
 api_router.include_router(ai_analytics_router)
 api_router.include_router(ai_instagram_router)
+api_router.include_router(ai_youtube_router)
 api_router.include_router(ai_auto_reply_router)
 api_router.include_router(ai_series_router)
 api_router.include_router(ai_email_router)
