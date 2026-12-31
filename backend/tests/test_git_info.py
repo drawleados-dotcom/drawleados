@@ -254,7 +254,8 @@ def world(monkeypatch):
             await db[c].delete_many({})
         await core.ensure_indexes(db)
         for uid, role, desg in (("asha", "employee", "Developer"), ("ravi", "employee", "Developer"),
-                                ("boss", "super_admin", "CEO"), ("lead", "employee", "Web Lead")):
+                                ("boss", "super_admin", "CEO"), ("lead", "employee", "Web Lead"),
+                                ("ops", "employee", "Head of Operations")):
             await db.users.insert_one({"user_id": uid, "email": f"{uid}@example.com", "name": uid.title(), "role": role,
                                        "designation": desg, "is_active": True, "created_at": "2026-01-01T00:00:00+00:00"})
             await db.user_sessions.insert_one({"session_token": f"sess-{uid}", "user_id": uid,
@@ -604,6 +605,24 @@ def test_isolation_between_employees(shop):
     # admin and department lead see the team's
     assert len(tasks("boss")) == 2 and len(tasks("lead")) == 2
     assert call("GET", f"{API}/overview", "boss")["scope"] == "everyone"
+
+
+def test_operations_manages_git_info_like_an_admin(shop):
+    ready(shop)
+    scan("asha", shop)
+    assert call("GET", f"{API}/status", "ops")["is_admin"] is True
+    assert call("GET", f"{API}/status", "lead")["is_admin"] is False
+    call("PUT", f"{API}/settings", "lead", 403, json={"enabled": False})
+    call("PUT", f"{API}/settings", "ops", json={"enabled": False})
+    assert call("GET", f"{API}/status", "asha")["enabled"] is False
+    call("PUT", f"{API}/settings", "ops", json={"enabled": True})
+    assert call("GET", f"{API}/settings", "ops")["enabled"] is True
+    assert call("GET", f"{API}/audit", "ops")["items"]
+    assert call("GET", f"{API}/overview", "ops")["scope"] == "everyone"
+    assert len(call("GET", f"{API}/accounts", "ops")) == 2
+    assert [r["full_name"] for r in call("GET", f"{API}/repositories", "ops")] == ["acme/shop"]
+    # The grant is for the request only.
+    assert "module_access" not in run(db.users.find_one({"user_id": "ops"}))
 
 
 def test_admin_does_not_see_unmapped_personal_repositories(shop):

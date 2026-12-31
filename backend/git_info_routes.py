@@ -2,8 +2,8 @@
 Git Info — API. Every route is under /api/git-info.
 
 Who sees what: an employee sees their own GitHub accounts, the repositories
-those accounts can read, and their own imported tasks. Admin / Super Admin see
-every account, set-up repository and imported task. Credentials are never returned.
+those accounts can read, and their own imported tasks. Admin / Super Admin and
+Operations manage the feature and see every account, set-up repository and imported task. Credentials are never returned.
 """
 import base64
 import hashlib
@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
 import git_info_core as core
-from access import is_admin
+from access import has_module, is_admin
 from git_info_core import (
     AuthExpired, FULL_NAME_RE, GitHubClient, GitHubError, RateLimited, account_token, audit, config, decrypt,
     enqueue, get_settings, ist_iso, iso, missing_config, new_id, now, oauth_token, revoke_token, token_fields,
@@ -39,13 +39,32 @@ DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 # ------------------------------------------------------------------ helpers
+GIT_ADMIN = "git_info_admin"  # added to the signed-in user for this request only, never saved
+
+
+async def _is_operations(db, user) -> bool:
+    """Operations by designation title (the rule _task_scope uses) or by role.
+    Not the `operations` module: ordinary employees have that for My Tasks."""
+    if user.role in ("operations_admin", "operations_manager"):
+        return True
+    doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "designation": 1}) or {}
+    return "operation" in (doc.get("designation") or "").lower()
+
+
+def is_git_admin(user) -> bool:
+    """Admin / Super Admin, and Operations — inside Git Info only."""
+    return is_admin(user) or has_module(user, GIT_ADMIN)
+
+
 async def _ctx(request: Request, *, admin: bool = False, enabled: bool = False):
     from server import db, get_current_user
     user = await get_current_user(request)
-    if admin and not is_admin(user):
-        raise HTTPException(status_code=403, detail="Admin access required")
+    if not is_admin(user) and await _is_operations(db, user):
+        user = user.model_copy(update={"module_access": [*user.module_access, GIT_ADMIN]})
+    if admin and not is_git_admin(user):
+        raise HTTPException(status_code=403, detail="Admin or Operations access required")
     if enabled and not (await get_settings(db))["enabled"]:
-        raise HTTPException(status_code=409, detail="Git Info is switched off. An admin can turn it on in Git Info → Settings.")
+        raise HTTPException(status_code=409, detail="Git Info is switched off. An admin or Operations can turn it on in Git Info → Settings.")
     return db, user
 
 
@@ -58,7 +77,7 @@ def _github_http_error(e: GitHubError) -> HTTPException:
 
 async def _own_account(db, user, account_id: str, allow_admin: bool = False) -> dict:
     a = await db.git_accounts.find_one({"account_id": account_id}, {"_id": 0})
-    if not a or (a["user_id"] != user.user_id and not (allow_admin and is_admin(user))):
+    if not a or (a["user_id"] != user.user_id and not (allow_admin and is_git_admin(user))):
         raise HTTPException(status_code=404, detail="GitHub account not found")
     return a
 
@@ -71,7 +90,7 @@ async def _repo_scope(db, user) -> dict:
     """An admin doesn't see what else is on an employee's personal GitHub:
     only repositories someone has set up here, and the admin's own."""
     mine = {"linked_account_ids": {"$in": await _my_account_ids(db, user)}}
-    return {"$or": [{"configured_by": {"$ne": None}}, mine]} if is_admin(user) else mine
+    return {"$or": [{"configured_by": {"$ne": None}}, mine]} if is_git_admin(user) else mine
 
 
 async def _repo(db, user, repo_id: str, manage: bool = False) -> dict:
@@ -79,12 +98,12 @@ async def _repo(db, user, repo_id: str, manage: bool = False) -> dict:
     if not repo:
         raise HTTPException(status_code=404, detail="Repository not found")
     if manage and not _can_manage(repo, user):
-        raise HTTPException(status_code=403, detail="This repository was set up by another employee. Ask them or an admin to change it.")
+        raise HTTPException(status_code=403, detail="This repository was set up by another employee. Ask them, an admin or Operations to change it.")
     return repo
 
 
 def _can_manage(repo: dict, user) -> bool:
-    return is_admin(user) or repo.get("configured_by") in (None, user.user_id)
+    return is_git_admin(user) or repo.get("configured_by") in (None, user.user_id)
 
 
 async def _names(db, ids) -> dict:
@@ -98,7 +117,7 @@ async def _names(db, ids) -> dict:
 async def _deployment_scope(db, user) -> dict:
     """Deployments of repositories I can read, plus any that hold my own work
     (so history stays visible after I disconnect an account)."""
-    if is_admin(user):
+    if is_git_admin(user):
         return {}
     repos = await db.git_repositories.distinct("repo_id", await _repo_scope(db, user))
     mine = await db.git_tasks.distinct("git.deployment_id", {"assigned_to": user.user_id})
@@ -119,7 +138,7 @@ def _days(date_from: Optional[str], date_to: Optional[str]) -> dict:
 @git_info_router.get("/status")
 async def status(request: Request):
     db, user = await _ctx(request)
-    admin, settings, slug = is_admin(user), await get_settings(db), config()["slug"]
+    admin, settings, slug = is_git_admin(user), await get_settings(db), config()["slug"]
     return {
         "enabled": settings["enabled"], "configured": not missing_config(), "is_admin": admin,
         "missing_config": missing_config() if admin else [],
@@ -165,7 +184,7 @@ async def overview(request: Request):
     db, user = await _ctx(request)
     scope = await _repo_scope(db, user)
     deps, repo_q = await _deployment_scope(db, user), {**scope, "enabled": True}
-    own = {} if is_admin(user) else {"user_id": user.user_id}
+    own = {} if is_git_admin(user) else {"user_id": user.user_id}
     last = await db.git_repositories.find(
         {**scope, "last_success_at": {"$ne": None}}, {"last_success_at": 1}).sort("last_success_at", -1).to_list(1)
     return {
@@ -173,9 +192,9 @@ async def overview(request: Request):
         "repositories": await db.git_repositories.count_documents(repo_q),
         "successful_deployments": await db.git_deployments.count_documents({**deps, "status": "success"}),
         "failed_deployments": await db.git_deployments.count_documents({**deps, "status": {"$in": ["failed", "cancelled"]}}),
-        "auto_completed_tasks": await db.git_tasks.count_documents({} if is_admin(user) else {"assigned_to": user.user_id}),
+        "auto_completed_tasks": await db.git_tasks.count_documents({} if is_git_admin(user) else {"assigned_to": user.user_id}),
         "last_sync_at": last[0]["last_success_at"] if last else None,
-        "scope": "everyone" if is_admin(user) else "mine",
+        "scope": "everyone" if is_git_admin(user) else "mine",
     }
 
 
@@ -211,7 +230,7 @@ class AccountUpdate(BaseModel):
 @git_info_router.get("/accounts")
 async def list_accounts(request: Request):
     db, user = await _ctx(request)
-    q = {} if is_admin(user) else {"user_id": user.user_id}
+    q = {} if is_git_admin(user) else {"user_id": user.user_id}
     rows = await db.git_accounts.find(q, {"_id": 0}).sort([("connected", -1), ("created_at", 1)]).to_list(1000)
     names = await _names(db, [r["user_id"] for r in rows])
     for r in rows:
@@ -416,7 +435,7 @@ async def list_repositories(request: Request):
         {"project_id": {"$in": [r["project_id"] for r in rows if r.get("project_id")]}}, {"_id": 0, "project_id": 1, "name": 1})}
     logins = {a["account_id"]: a["login"] async for a in db.git_accounts.find(
         {"connected": True}, {"_id": 0, "account_id": 1, "login": 1, "user_id": 1})
-        if is_admin(user) or a["user_id"] == user.user_id}
+        if is_git_admin(user) or a["user_id"] == user.user_id}
     for r in rows:
         linked = r.pop("linked_account_ids", [])
         r.pop("public_link_ids", None)
@@ -453,7 +472,7 @@ async def add_public_repository(payload: PublicRepository, request: Request):
 
 async def _user_client(db, user, repo: dict) -> GitHubClient:
     q = {"account_id": {"$in": repo.get("linked_account_ids") or []}, "connected": True, "status": "connected"}
-    if not is_admin(user):
+    if not is_git_admin(user):
         q["user_id"] = user.user_id
     a = await db.git_accounts.find_one(q, {"_id": 0})
     if not a:
@@ -626,7 +645,7 @@ async def _decorate(db, user, rows: list):
         {"project_id": {"$in": [p for r in rows for p in (r.get("project_id"), (repos.get(r["repo_id"]) or {}).get("project_id")) if p]}},
         {"_id": 0, "project_id": 1, "name": 1})}
     mine = {}
-    if not is_admin(user):
+    if not is_git_admin(user):
         async for t in db.git_tasks.aggregate([
             {"$match": {"assigned_to": user.user_id, "git.deployment_id": {"$in": [r["deployment_id"] for r in rows]}}},
             {"$sort": {"task_id": 1}},
@@ -639,7 +658,7 @@ async def _decorate(db, user, rows: list):
         r["commit_url"] = f"{repo['html_url']}/commit/{r['sha']}" if repo else None
         r["project_name"] = projects.get(r.get("project_id")) or r.get("project_name") or projects.get(repo.get("project_id"))
         r["deployed_at_ist"] = ist_iso(r["deployed_at"])
-        if not is_admin(user):  # other people's work in a shared repository stays private
+        if not is_git_admin(user):  # other people's work in a shared repository stays private
             own = mine.get(r["deployment_id"])
             r["task_count"] = own["n"] if own else 0
             r["developers"] = [d for d in r.get("developers") or [] if d["user_id"] == user.user_id]
@@ -655,7 +674,7 @@ async def get_deployment(deployment_id: str, request: Request):
     if not d:
         raise HTTPException(status_code=404, detail="Deployment not found")
     await _decorate(db, user, [d])
-    q = {"git.deployment_id": deployment_id, **({} if is_admin(user) else {"assigned_to": user.user_id})}
+    q = {"git.deployment_id": deployment_id, **({} if is_git_admin(user) else {"assigned_to": user.user_id})}
     d["tasks"] = await _tasks_out(db, await db.git_tasks.find(q, {"_id": 0}).to_list(500))
     return d
 
@@ -684,7 +703,7 @@ async def _job(db, user, job_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Sync not found")
     repo = await _repo(db, user, job["repo_id"])
     if not _can_manage(repo, user) and job.get("requested_by") != user.user_id:
-        raise HTTPException(status_code=403, detail="Only the person who set up this repository or an admin can do that")
+        raise HTTPException(status_code=403, detail="Only the person who set up this repository, an admin or Operations can do that")
     return job
 
 
@@ -758,7 +777,7 @@ async def dismiss_review(review_id: str, request: Request):
     db, user = await _ctx(request)
     r, repo = await _review_item(db, user, review_id)
     if not _can_manage(repo, user):
-        raise HTTPException(status_code=403, detail="Only the person who set up this repository or an admin can do that")
+        raise HTTPException(status_code=403, detail="Only the person who set up this repository, an admin or Operations can do that")
     await db.git_review_items.update_one({"review_id": review_id}, {"$set": {"status": "dismissed", "updated_at": iso()}})
     await audit(db, "review_dismissed", user.user_id, repo["full_name"], kind=r["kind"])
     return {"message": "Dismissed"}

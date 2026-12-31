@@ -1,7 +1,7 @@
 # Git Info: setup, backup and rollback
 
 Git Info turns verified production deployments into completed tasks in My Tasks.
-It is off until an administrator switches it on in **Git Info → Settings**.
+It is off until an administrator or Operations switches it on in **Git Info → Settings**.
 
 It only writes to its own `git_*` collections. No existing record is changed and
 there is no migration to run.
@@ -69,7 +69,7 @@ This is a short restart of the whole OS backend, so do it at a quiet time.
 
 ## 4. Switch it on, starting small
 
-1. As an administrator, open **Git Info → Settings** and switch on **Git Info**.
+1. As an administrator or Operations, open **Git Info → Settings** and switch on **Git Info**.
    Decide on **AI summaries** at the same time: when on, commit messages, pull request
    text and file names go to the AI provider the OS already uses.
 2. Have one employee connect their account under **GitHub Accounts**, then use

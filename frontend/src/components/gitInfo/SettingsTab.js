@@ -76,7 +76,7 @@ export default function SettingsTab({ t, headers, status, onChanged }) {
         <li>Only successful production deployments create tasks. Failed, cancelled and staging ones don't.</li>
         <li>Work goes to the person who wrote the commit, not the person who deployed it.</li>
         <li>Imported tasks never add worked hours, start times or timers.</li>
-        <li>Git Info as a whole is switched on or off by an admin.</li>
+        <li>Git Info as a whole is switched on or off by an admin or Operations.</li>
       </ul>
     </Panel>
   );

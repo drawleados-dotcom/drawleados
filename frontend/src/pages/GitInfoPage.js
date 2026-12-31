@@ -76,7 +76,7 @@ export default function GitInfoPage() {
         {!s && !status.error && <Loader2 className="h-6 w-6 animate-spin text-[#6366f1]" />}
         {s && !s.enabled && (
           <div className={`rounded-xl border border-[#f59e0b]/50 bg-[#f59e0b]/10 p-4 text-sm ${t.textPrimary}`} data-testid="git-disabled-note">
-            Git Info is switched off. {s.is_admin ? 'Turn it on under Settings.' : 'An admin can turn it on.'}
+            Git Info is switched off. {s.is_admin ? 'Turn it on under Settings.' : 'An admin or Operations can turn it on.'}
           </div>
         )}
         {s && (
