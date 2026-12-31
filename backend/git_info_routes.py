@@ -622,10 +622,18 @@ async def scan_repository(repo_id: str, request: Request):
 # -------------------------------------------------- deployments, jobs, review
 @git_info_router.get("/deployments")
 async def list_deployments(request: Request, repo_id: str = "", project_id: str = "", status: str = "",
-                           date_from: str = "", date_to: str = "", page: int = 1, page_size: int = 25):
+                           developer: str = "", date_from: str = "", date_to: str = "", page: int = 1, page_size: int = 25):
     db, user = await _ctx(request)
     page, page_size = max(1, page), min(max(1, page_size), 100)
-    parts = [await _deployment_scope(db, user), {"status": status} if status else {"status": {"$ne": "superseded"}}]
+    scope = await _deployment_scope(db, user)
+    parts = [scope, {"status": status} if status else {"status": {"$ne": "superseded"}}]
+    # Colleagues' names are hidden from employees (_decorate), so only those who
+    # see everyone can filter by someone else.
+    everyone = is_git_admin(user)
+    if developer:
+        if not everyone and developer != user.user_id:
+            raise HTTPException(status_code=403, detail="You can only see your own work")
+        parts.append({"developers.user_id": developer})
     if repo_id:
         parts.append({"repo_id": repo_id})
     if project_id:
@@ -636,7 +644,11 @@ async def list_deployments(request: Request, repo_id: str = "", project_id: str 
     q = {"$and": [p for p in parts if p]}
     rows = await db.git_deployments.find(q, {"_id": 0, "plan": 0}).sort("deployed_at", -1).skip((page - 1) * page_size).to_list(page_size)
     await _decorate(db, user, rows)
-    return {"items": rows, "total": await db.git_deployments.count_documents(q), "page": page, "page_size": page_size}
+    out = {"items": rows, "total": await db.git_deployments.count_documents(q), "page": page, "page_size": page_size}
+    if everyone:
+        names = await _names(db, await db.git_deployments.distinct("developers.user_id", scope))
+        out["developers"] = sorted(({"user_id": k, "name": v} for k, v in names.items()), key=lambda d: d["name"].lower())
+    return out
 
 
 async def _decorate(db, user, rows: list):

@@ -52,7 +52,7 @@ function DeploymentDialog({ t, headers, id, onClose }) {
 }
 
 export function DeploymentsTab({ t, headers }) {
-  const [f, setF] = useState({ repo_id: '', status: '', date_from: '', date_to: '', page: 1 });
+  const [f, setF] = useState({ repo_id: '', developer: '', status: '', date_from: '', date_to: '', page: 1 });
   const state = useGitData('/deployments', headers, f);
   const repos = useGitData('/repositories', headers);
   const [open, setOpen] = useState(null);
@@ -62,6 +62,7 @@ export function DeploymentsTab({ t, headers }) {
     <Panel t={t} title="Deployment History" subtitle="Production deployments and the tasks they created."
       actions={<>
         <NativeSelect t={t} aria-label="Repository" value={f.repo_id} onChange={(e) => set({ repo_id: e.target.value })}><option value="">All repositories</option>{(repos.data || []).filter((r) => r.evidence).map((r) => <option key={r.repo_id} value={r.repo_id}>{r.full_name}</option>)}</NativeSelect>
+        {state.data?.developers && <NativeSelect t={t} aria-label="Developer" value={f.developer} onChange={(e) => set({ developer: e.target.value })} data-testid="git-filter-developer"><option value="">All developers</option>{state.data.developers.map((d) => <option key={d.user_id} value={d.user_id}>{d.name}</option>)}</NativeSelect>}
         <NativeSelect t={t} aria-label="Status" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="">All statuses</option>{[['success', 'Successful'], ['failed', 'Failed'], ['cancelled', 'Cancelled'], ['unverified', 'Unverified'], ['in_progress', 'In progress']].map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect>
         <Input type="date" aria-label="From date" value={f.date_from} onChange={(e) => set({ date_from: e.target.value })} className={input} />
         <Input type="date" aria-label="To date" value={f.date_to} onChange={(e) => set({ date_to: e.target.value })} className={input} />

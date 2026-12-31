@@ -1003,3 +1003,17 @@ def test_send_to_operations_fixes_times_and_can_be_decided():
     assert call("GET", pending, "ops") == []
     assert call("POST", send, "asha", json={"task_ids": ids}) == {"sent": 1}  # the rejected one, again
     assert ist_times("asha")[:2] == before
+
+
+def test_deployment_history_by_developer(shop):
+    ready(shop)
+    scan("asha", shop)
+    everything = call("GET", f"{API}/deployments", "ops")
+    assert [d["user_id"] for d in everything["developers"]] == ["asha", "ravi"]
+    mine = call("GET", f"{API}/deployments", "ops", params={"developer": "ravi"})
+    assert 0 < mine["total"] < everything["total"] and mine["developers"] == everything["developers"]
+    assert all("ravi" in [d["user_id"] for d in r["developers"]] for r in mine["items"])
+    # An employee can't use the filter to find out what a colleague worked on.
+    call("GET", f"{API}/deployments", "asha", 403, params={"developer": "ravi"})
+    own = call("GET", f"{API}/deployments", "asha", params={"developer": "asha"})
+    assert own["total"] and "developers" not in own
