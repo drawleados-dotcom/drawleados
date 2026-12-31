@@ -68,6 +68,8 @@ LINK_TTL = timedelta(hours=3)
 PREPARE_MAX = 7 * 60  # seconds; must stay below agents.STUCK_AFTER
 POLL = 5
 KEEP_AFTER_POST = timedelta(days=7)
+WATCH = timedelta(days=30)  # how long comments of a post are read
+NO_ID = {"instagram_media_id": {"$in": [None, ""]}}  # comments of such a post can't be read
 KEEP_UNUSED = timedelta(days=2)
 TICK_SECONDS = 20
 
@@ -633,19 +635,86 @@ async def check_tokens():
             logger.warning(f"Instagram token not checked: {type(e).__name__}")
             continue
         soon = ends < now + agents.TOKEN_WARN
+        scopes = [str(x) for x in info.get("scopes") or []] or a.get("permissions") or []
         await db.instagram_accounts.update_one({"user_id": a["user_id"], "ig_id": a["ig_id"], "access_token": a["access_token"]},
-                                               {"$set": {"token_expiry": ends, "expiry_warned": soon}})
+                                               {"$set": {"token_expiry": ends, "expiry_warned": soon, "permissions": scopes}})
+        lost = [p for p in REPLY_SCOPES if p in (a.get("permissions") or []) and p not in scopes]
+        if lost and not soon:
+            await agents._alert(a["user_id"], "Reconnect Instagram", f"Instagram took back a permission of {a['username']}: {', '.join(lost)}. Automatic replies stop until you reconnect it in Instagram Agent, Account.")
         if soon and not a.get("expiry_warned"):
             await agents._alert(a["user_id"], "Reconnect Instagram", f"The Instagram sign-in of {a['username']} has ended or ends within 7 days. Reconnect it in My AI Agents, Instagram Agent, Account.")
 
 
+def _same(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+async def link_post(acct: dict, post: dict, url: str = "") -> str:
+    """Find our post on the profile and remember its id, without which its comments are never read.
+    By the address the owner gave, else by its caption, and then only if exactly one post fits:
+    a wrong guess would send people the wrong link. Returns the problem, "" = linked."""
+    code = re.search(r"/(?:p|reel|reels|tv)/([\w-]+)", url)
+    taken = set(await agents.db.ai_posts.distinct("instagram_media_id", {"ig_id": acct["ig_id"], "post_id": {"$ne": post["post_id"]}}))
+    problem = "Instagram did not answer. The app tries again."
+    try:
+        found = await _call("GET", f"{acct['ig_id']}/media", acct["access_token"], raw=True, params={"fields": "id,caption,permalink", "limit": 50})
+        rows = [r for r in found.get("data") or [] if r.get("id") and str(r["id"]) not in taken]
+        rows = [r for r in rows if (f"/{code.group(1)}/" in f"{r.get('permalink') or ''}/" if code else _same(r.get("caption")) == _same(post["body"]))]
+        if len(rows) == 1:
+            live = await _live_post(acct, str(rows[0]["id"]), post["body"])
+            await agents.db.ai_posts.update_one({"post_id": post["post_id"]}, {"$set": {**live, "link_error": ""}, "$unset": {"comments_count": "", "comments_checked_at": ""}})
+            return ""
+        problem = "Several posts on Instagram have this caption." if rows else "It was not found on the Instagram profile."
+    except HTTPException as e:
+        problem = str(e.detail)
+    except InstagramUnclear:
+        pass
+    await agents.db.ai_posts.update_one({"post_id": post["post_id"]}, {"$set": {"link_error": problem}})
+    return problem
+
+
 async def fill_links():
-    since = agents._now() - timedelta(days=2)
-    async for p in agents.db.ai_posts.find({"channel": "instagram", "status": "published", "permalink": "", "published_at": {"$gt": since}}).limit(10):
+    """After every publish: the id and address of the live post must be known."""
+    db, now = agents.db, agents._now()
+    live = {"channel": "instagram", "status": "published", "gone_at": None}
+    async for p in db.ai_posts.find({**live, **NO_ID, "published_at": {"$gt": now - WATCH}}).sort("published_at", -1).limit(10):
         acct = await account(p.get("owner_id"), p.get("ig_id"))
-        found = await _live_post(acct, p.get("instagram_media_id") or "", p["body"]) if acct else {}
+        problem = await link_post(acct, p) if acct else "Instagram is not connected."
+        if problem and not p.get("link_warned"):
+            await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": {"link_warned": True}})
+            await agents._alert(p.get("owner_id"), "Comments on a post are not read", f"{p.get('topic') or 'A post'}: {problem} Open it in Instagram Agent, Auto Reply, and paste its address.")
+    async for p in db.ai_posts.find({**live, "instagram_media_id": {"$nin": [None, ""]}, "permalink": {"$in": [None, ""]}, "published_at": {"$gt": now - timedelta(days=2)}}).limit(10):
+        acct = await account(p.get("owner_id"), p.get("ig_id"))
+        found = await _live_post(acct, p["instagram_media_id"], p["body"]) if acct else {}
         if found.get("permalink"):
-            await agents.db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": found})
+            await db.ai_posts.update_one({"post_id": p["post_id"]}, {"$set": found})
+
+
+async def problems(a: dict) -> List[dict]:
+    """Everything that stops automatic replies of this account, for the red warning."""
+    db, now, out = agents.db, agents._now(), []
+    lost = [p for p in REPLY_SCOPES if a.get("permissions") and p not in a["permissions"]]
+    read_at = agents._aware(a.get("comments_read_at"))
+    if agents._aware(a["token_expiry"]) <= now:
+        out.append({"text": "The Instagram sign-in has ended. Press Reconnect in Account."})
+    elif read_at and read_at < now - timedelta(minutes=15):
+        out.append({"text": "Comments have not been checked for more than 15 minutes."})
+    if lost:
+        out.append({"text": f"Instagram does not allow the app: {', '.join(lost)}. Press Reconnect in Account and allow everything."})
+    if a.get("comments_error"):
+        out.append({"text": f"Comments could not be read: {a['comments_error']}"})
+    if a.get("inbox_error"):
+        out.append({"text": f"Messages could not be read, so an answer such as DONE gets no link: {a['inbox_error']}"})
+    async for p in db.ai_posts.find({"channel": "instagram", "status": "published", "ig_id": a["ig_id"], "owner_id": a["user_id"], "gone_at": None, "published_at": {"$gt": now - WATCH},
+                                     "$or": [NO_ID, {"comments_error": {"$nin": [None, ""]}}]}).limit(20):
+        why = p.get("comments_error") if p.get("instagram_media_id") else f"The app does not know this post on Instagram, so nobody gets a reply. {p.get('link_error') or 'It is being looked for.'}"
+        out.append({"text": f"{p.get('topic') or 'Post'}: {why}", "post_id": p["post_id"]})
+    mine = {"ig_id": a["ig_id"], "status": "waiting", "at": {"$gt": now - timedelta(days=7)}}
+    for states, text in ((["missed"], "found late, waiting for your OK"), (["failed", "unclear"], "with a failed automatic reply")):
+        n = await db.ai_instagram_comments.count_documents({**mine, "auto": {"$in": states}})
+        if n:
+            out.append({"text": f"{n} comment{'' if n == 1 else 's'} {text}. See Comments.", "view": "comments"})
+    return out
 
 
 async def clean_up():

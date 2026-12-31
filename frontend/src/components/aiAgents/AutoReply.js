@@ -17,7 +17,11 @@ const FIRST = {
   follow_message: 'Hi! Thanks for your comment. This is an automatic message.\n\nPlease follow us first. Tap "Follow", then come back and answer DONE. We will send you the link right away.',
   message: 'Hi! Thanks for your comment. This is an automatic message.\n\nHere is the link:\n{link}\n\nReply here if you have a question.',
 };
-const MESSAGE = { sent: 'Message sent', asked: 'Asked to follow', failed: 'Message failed', unclear: 'Check your messages', sending: 'Sending', none: 'Public reply only' };
+const MESSAGE = {
+  received: 'Received, no automatic reply', replied: 'Replied', asked: 'Asked to follow', sent: 'Link sent', failed: 'Failed', unclear: 'Check your messages',
+  missed: 'Found late, waiting for your OK', repeat: 'Already got the message', pending: 'Waiting to go out', sending: 'Sending', retrying: 'Sending', ignored: 'Ignored',
+};
+const BAD = ['failed', 'unclear', 'missed'];
 const postDay = (p) => (p.date ? `${new Date(`${p.date}T00:00`).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}, ${p.time}` : 'No date yet');
 const rate = (p) => (p.sent + p.asked ? `${Math.round((p.clicked / (p.sent + p.asked)) * 100)}%` : '–');
 
@@ -33,8 +37,9 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
   const [dirty, setDirty] = useState(!post.flow);
   const [busy, setBusy] = useState(false);
   const [people, setPeople] = useState([]);
+  const [address, setAddress] = useState('');
   useEffect(() => {
-    api.get(`/ai-agents/instagram/flows/${post.post_id}/people`).then((r) => setPeople(r.data)).catch(() => toast.error('Could not load the people'));
+    api.get(`/ai-agents/instagram/flows/${post.post_id}/people`).then((r) => setPeople(r.data)).catch(() => toast.error('Could not load the comments'));
   }, [post.post_id]);
   const on = !!post.flow?.enabled;
   const keywords = form.keywords.split(',').map((k) => k.trim()).filter(Boolean);
@@ -71,6 +76,18 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
       setBusy(false);
     }
   };
+  const linkPost = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/ai-agents/instagram/flows/${post.post_id}/link`, { url: address.trim() });
+      toast.success('Found. Its comments are read within about a minute.');
+      await onSaved();
+    } catch (e) {
+      toast.error(errorText(e, 'Could not find the post'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const preview = form.message.includes('{link}') || !form.link.trim() || !form.message.trim() ? form.message : `${form.message}\n{link}`;
   const label = `block text-sm font-medium ${s.text}`;
   const hint = `block text-xs font-normal ${s.muted}`;
@@ -97,6 +114,18 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
             {post.comments_error && <p className={`text-xs mt-1 break-words ${s.muted}`}>{post.comments_error}</p>}
           </div>
           <Button variant="outline" disabled={busy} onClick={checkAgain}>Check again</Button>
+        </div>
+      )}
+      {!post.gone && post.unlinked && (
+        <div role="alert" data-testid="post-unlinked" className="rounded-xl border border-red-500 p-5 space-y-3">
+          <div className="max-w-[60ch]">
+            <p className="text-sm font-medium text-red-500">The app does not know this post on Instagram</p>
+            <p className={`text-sm ${s.text}`}>So its comments are not read and nobody gets a reply. {post.link_error} Open the post on Instagram, copy its link and paste it here.</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Input type="url" aria-label="Address of the post on Instagram" className={`max-w-md ${s.input}`} placeholder="https://www.instagram.com/reel/..." value={address} onChange={(e) => setAddress(e.target.value)} />
+            <Button className={PRIMARY} disabled={busy || !address.trim()} onClick={linkPost}>Connect the post</Button>
+          </div>
         </div>
       )}
       {!post.gone && post.comments_error && <p role="alert" className="text-sm text-red-500 break-words">Comments on this post could not be read: {post.comments_error} The app keeps trying.</p>}
@@ -155,14 +184,16 @@ const Editor = ({ post, start, testMode, canReply, onBack, onSaved }) => {
       </div>
       {people.length > 0 && (
         <div className={`rounded-xl border p-5 overflow-x-auto ${s.card}`}>
-          <h3 className={`text-sm font-medium mb-2 ${s.text}`}>People ({people.length})</h3>
+          <h3 className={`text-sm font-medium mb-2 ${s.text}`}>Comments ({people.length})</h3>
           <table className={`w-full text-sm text-left ${s.text}`}>
-            <thead><tr className={`text-xs ${s.muted}`}>{['Person', 'Time', 'Message', 'Opened the link'].map((h) => <th key={h} className="font-medium py-2 pr-4 whitespace-nowrap">{h}</th>)}</tr></thead>
+            <thead><tr className={`text-xs ${s.muted}`}>{['Person', 'Comment', 'Time', 'Status', 'Opened the link'].map((h) => <th key={h} className="font-medium py-2 pr-4 whitespace-nowrap">{h}</th>)}</tr></thead>
             <tbody>{people.map((p, i) => (
               <tr key={i} className={`border-t ${s.border}`}>
                 <td className="py-2 pr-4">{p.username ? `@${p.username}` : 'Instagram user'}</td>
+                <td className="py-2 pr-4 max-w-[16rem] truncate">{p.text}</td>
                 <td className="py-2 pr-4 whitespace-nowrap">{when(p.at)}</td>
-                <td className={`py-2 pr-4 whitespace-nowrap ${['failed', 'unclear'].includes(p.message) ? 'text-red-500' : ''}`}>{MESSAGE[p.message] || p.message}</td>
+                <td className={`py-2 pr-4 min-w-[12rem] ${BAD.includes(p.message) ? 'text-red-500' : ''}`}>{MESSAGE[p.message] || p.message}{p.public_reply && ['asked', 'sent'].includes(p.message) && ', replied'}
+                  {p.error && <span className="block text-xs text-red-500 break-words">{p.error}</span>}</td>
                 <td className="py-2 whitespace-nowrap">{p.clicked_at ? when(p.clicked_at) : 'Not yet'}</td>
               </tr>))}</tbody>
           </table>
@@ -199,7 +230,9 @@ const AutoReply = ({ account }) => {
             <span className="min-w-0 flex-1">
               <span className="block text-sm font-medium break-words">{p.topic || 'Post without a title'}</span>
               <span className={`block text-xs ${s.muted}`}>{postDay(p)}{p.status === 'published' ? ', posted' : ''}{(p.flow?.keywords[0] || p.keyword) && `. Word: ${(p.flow?.keywords.length ? p.flow.keywords : [p.keyword]).join(', ')}`}{p.flow && (p.flow.any_comment || !p.flow.keywords.length) && '. Any comment'}</span>
-              {(p.comments > 0 || p.people > 0) && <span className={`block text-xs mt-0.5 tabular-nums ${s.muted}`}>{p.comments} comments, {p.asked > 0 ? `${p.asked} asked to follow, ` : ''}{p.sent} messages sent, {p.clicked} opened the link ({rate(p)})</span>}
+              {(p.comments > 0 || p.people > 0) && <span className={`block text-xs mt-0.5 tabular-nums ${s.muted}`}>{p.comments} comments, {p.asked > 0 ? `${p.asked} asked to follow, ` : ''}{p.sent} link messages sent, {p.clicked} opened the link ({rate(p)})</span>}
+              {(p.failed > 0 || p.missed > 0) && <span className="block text-xs mt-0.5 text-red-500">{[p.failed > 0 && `${p.failed} failed`, p.missed > 0 && `${p.missed} found late, waiting for your OK`].filter(Boolean).join(', ')}</span>}
+              {!p.gone && p.unlinked && <span className="block text-xs mt-0.5 text-red-500 break-words">The app does not know this post on Instagram. {p.link_error}</span>}
               {!p.gone && p.comments_error && <span className="block text-xs mt-0.5 text-red-500 break-words">Comments could not be read: {p.comments_error}</span>}
             </span>
             {p.gone ? <Tag color="#b45309">Not on Instagram</Tag> : p.flow ? <Tag color={p.flow.enabled ? '#15803d' : '#71717a'}>{p.flow.enabled ? 'On' : 'Off'}</Tag> : <span className="text-sm text-[#6366f1] shrink-0">Set up</span>}

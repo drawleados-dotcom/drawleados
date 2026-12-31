@@ -511,13 +511,14 @@ async def _calendar_state(posts: dict, test_mode: bool) -> dict:
 
 async def instagram_overview(user_id: str) -> dict:
     """What the Instagram screens need. In a project only its own accounts."""
-    from ai_instagram import REPLY_SCOPES
+    from ai_instagram import REPLY_SCOPES, problems
     accounts = await ig_accounts(user_id)
     unanswered = {"status": "waiting", "auto": {"$nin": ["pending", "sending"]}}
     rows = [{
         "ig_id": a["ig_id"], "name": a["username"], "connected": _aware(a["token_expiry"]) > _now(), "expires_at": a["token_expiry"],
         "can_reply": not a.get("permissions") or all(p in a["permissions"] for p in REPLY_SCOPES),
         "comments_waiting": await db.ai_instagram_comments.count_documents({**unanswered, "ig_id": a["ig_id"]}),
+        "problems": await problems(a),
         **{k: a[k] for k in IG_DEFAULTS}, "calendar": await _calendar_state(_on("instagram", a), ig_test_mode(a)),
     } for a in accounts]
     return {
@@ -1106,7 +1107,15 @@ async def resolve_check(post_id: str, payload: ResolveIn, request: Request):
     """After an unclear answer the person looks at the profile and says which it was."""
     await _member(request)
     fields = {"status": "published", "published_at": _now(), "error": ""} if payload.is_live else UNAPPROVED
-    return await _move_post(post_id, ["check"], fields)
+    shown = await _move_post(post_id, ["check"], fields)
+    if payload.is_live and shown["channel"] == "instagram":  # its comments are read only once its id is known
+        from ai_instagram import account, link_post
+        post = await _post(post_id)
+        acct = await account(post.get("owner_id"), post.get("ig_id"))
+        if acct:
+            await link_post(acct, post)
+            shown = _show(await _post(post_id))
+    return shown
 
 
 @ai_agents_router.delete("/posts/{post_id}")

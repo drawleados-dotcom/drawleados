@@ -1474,7 +1474,8 @@ def test_keyword_gets_one_message_then_a_reply(env):
     env.who["user"] = BOSS
     p = env.api.get("/ai-agents/instagram/flows").json()["posts"][0]
     assert (p["comments"], p["people"], p["sent"], p["clicked"]) == (4, 1, 1, 1)
-    assert env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]["clicks"] == 2
+    people = {p["username"]: p for p in env.api.get("/ai-agents/instagram/flows/ig1/people").json() if p["message"] != "repeat"}
+    assert people["sam"]["clicks"] == 2 and (people["sam"]["message"], people["jane"]["message"]) == ("sent", "received")
 
 
 def test_any_comment_gets_the_message(env):
@@ -1858,6 +1859,115 @@ def test_restart_while_sending_never_repeats(env):
                                                  "auto": "sending", "claimed_at": utc(minutes=-11)}))
     round_(env)
     assert not env.sent and insta_comments(env)["9"]["auto"] == "unclear"
+
+
+def profile(env, rows):
+    """The posts on the profile; comments and sending stay as in flow_env."""
+    before = ai_instagram._request
+
+    def request(method, url, token="", raw=False, **kw):
+        path = url.split("/v27.0/")[1]
+        if method == "GET" and path == "77/media":
+            return {"data": rows}
+        if method == "GET" and path in [r["id"] for r in rows]:
+            return next(r for r in rows if r["id"] == path)
+        return before(method, url, token, raw=raw, **kw)
+    env.monkeypatch.setattr(ai_instagram, "_request", request)
+
+
+def on_profile(mid, caption="Hi", count=1):
+    return {"id": mid, "caption": caption, "comments_count": count, "permalink": f"https://www.instagram.com/reel/{mid}/"}
+
+
+def one_post(env):
+    return run(env.db.ai_posts.find_one({"post_id": "ig1"}))
+
+
+def problems(env):
+    return " ".join(p["text"] for p in env.api.get("/ai-agents/overview").json()["instagram_accounts"][0]["problems"])
+
+
+def test_post_confirmed_by_hand_gets_its_comments_answered(env):
+    flow_env(env, [insta_comment()])
+    run(env.db.ai_posts.update_one({"post_id": "ig1"}, {"$set": {"status": "check"}, "$unset": {"instagram_media_id": 1, "permalink": 1}}))
+    profile(env, [on_profile("901", " Hi\n"), on_profile("902", "Other")])
+    assert env.api.post("/ai-agents/posts/ig1/resolve", json={"is_live": True}).json()["link"] == "https://www.instagram.com/reel/901/"
+    round_(env)
+    assert [p for p, _ in env.sent] == ["77/messages", "1/replies"]
+
+
+def test_post_without_id_is_repaired_or_shown(env):
+    flow_env(env, [insta_comment()])
+    run(env.db.ai_posts.update_one({"post_id": "ig1"}, {"$unset": {"instagram_media_id": 1, "permalink": 1}}))
+    profile(env, [on_profile("901"), on_profile("902")])  # two with this caption: never guess
+    run(ai_instagram.fill_links()), run(ai_instagram.fill_links())
+    round_(env)
+    assert not env.sent and not one_post(env).get("instagram_media_id") and len(env.alerts) == 1
+    assert "Several posts" in problems(env) and env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["unlinked"]
+    link = lambda url: env.api.post("/ai-agents/instagram/flows/ig1/link", json={"url": url}).status_code
+    assert (link("https://evil.com/reel/902/"), link("https://www.instagram.com/reel/999/"), link("https://www.instagram.com/drawlead/reel/902/?igsh=x")) == (400, 409, 200)
+    assert one_post(env)["instagram_media_id"] == "902" and link("https://www.instagram.com/reel/901/") == 409
+    round_(env)
+    assert [p for p, _ in env.sent] == ["77/messages", "1/replies"] and problems(env) == ""
+
+
+def test_the_id_of_another_post_is_never_taken(env):
+    flow_env(env, [])
+    run(env.db.ai_posts.insert_one({"post_id": "ig2", "channel": "instagram", "topic": "New", "body": "Hi", "status": "published", "owner_id": "u1", "ig_id": "77", "published_at": utc()}))
+    profile(env, [on_profile("900"), on_profile("905")])
+    run(ai_instagram.fill_links())
+    assert run(env.db.ai_posts.find_one({"post_id": "ig2"}))["instagram_media_id"] == "905"
+
+
+def test_comments_found_late_wait_for_the_owner(env):
+    comments = [insta_comment("1", at=utc(hours=-20)), insta_comment("2", who="ann", at=utc(days=-8)), insta_comment("3", who="bob")]
+    flow_env(env, comments)
+    run(env.db.ai_reply_flows.update_one({}, {"$set": {"enabled_at": utc(days=-9)}}))
+    round_(env)
+    c = insta_comments(env, "waiting")
+    assert (c["1"]["auto"], c["2"]["auto"], "3" in c) == ("missed", "missed", False) and "1 comment found late" in problems(env)
+    assert [p for p, _ in env.sent] == ["77/messages", "3/replies"]
+    ask = lambda: env.api.post("/ai-agents/instagram/missed/send", json={"comment_ids": ["1", "2", "3"]}).json()["started"]
+    assert (ask(), ask()) == (1, 0)  # the second is too old for Instagram
+    round_(env), round_(env)
+    assert [p for p, _ in env.sent][2:] == ["77/messages", "1/replies"]
+
+
+def test_comments_instagram_hides_are_a_problem(env):
+    comments = []
+    flow_env(env, comments)
+    profile(env, [on_profile("900", count=3)])
+    round_(env)
+    assert "counts 3 comments" in problems(env)
+    comments.append(insta_comment())
+    run(env.db.ai_posts.update_one({}, {"$set": {"comments_checked_at": utc(minutes=-6)}}))  # the count is the same, it is read anyway
+    round_(env)
+    assert problems(env) == "" and len(env.sent) == 2
+
+
+def test_failed_reply_shows_what_meta_said(env):
+    flow_env(env, [insta_comment()], messages=HTTPException(502, "Instagram said no: closed inbox"))
+    round_(env)
+    row = env.api.get("/ai-agents/instagram/flows/ig1/people").json()[0]
+    assert (row["message"], row["error"]) == ("failed", "Instagram said no: closed inbox")
+    assert env.api.get("/ai-agents/instagram/flows").json()["posts"][0]["failed"] == 1 and "failed automatic reply" in problems(env)
+
+
+def test_lost_permission_is_noticed(env):
+    flow_env(env, [])
+    run(env.db.instagram_accounts.update_one({}, {"$set": {"permissions": list(ai_instagram.REPLY_SCOPES), "tried_at": utc(days=-1)}}))
+    env.monkeypatch.setattr(ai_instagram, "_inspect", lambda t: {"is_valid": True, "scopes": ["instagram_manage_comments"], "expires_at": 0})
+    run(ai_instagram.check_tokens())
+    assert "instagram_manage_messages" in problems(env) and len(env.alerts) == 1
+
+
+def test_check_tool_reads_only_and_hides_the_token(env):
+    flow_env(env, [insta_comment()])
+    env.monkeypatch.setattr(ai_instagram, "_inspect", lambda t: {"is_valid": True, "scopes": [], "expires_at": 0, "app_id": "1"})
+    seen = tool("ai_agents_instagram_check")
+    assert (seen["posts"][0]["media_id"], seen["posts"][0]["comments_instagram_counts"], seen["posts"][0]["comments_instagram_returns"]) == ("900", 1, 1)
+    assert not env.sent and "SECRET" not in json.dumps(seen) and "error" in tool("ai_agents_instagram_check", user={**BOSS, "role": "employee"})
+    assert "ai_agents_instagram_check" in ai_engine.AGENT_TOOL_NAMES
 
 
 def test_hourly_limit_waits(env):

@@ -127,6 +127,15 @@ How it works:
   not try again; look in your Instagram messages.
 - Links are always buttons: *Open website*, *Open document* for files, or your own *Button text*. Only if Instagram refuses buttons, plain text goes out. They open `https://os.drawlead.com/api/go/...`, so the app can count who opened them.
 - Nothing is sent while Live posting is off.
+- After posting, the app must know the post on Instagram (its media id). If Instagram gave none, or you confirmed the
+  post by hand, the app finds it by its caption every 5 minutes. If none or several fit, a red warning asks you to
+  paste the post's address in Auto Reply. It never guesses.
+- Comments found more than 2 hours late are not answered by themselves: **Comments** lists them, **Send to ...** starts
+  the replies. Posts of the last 7 days with a running reply are read again every 5 minutes even if nothing seems new.
+- Auto Reply shows every comment with its status (received, replied, asked to follow, link sent, failed) and Meta's
+  error text. A red box in Instagram Agent lists everything that stops replies. Twice a day the sign-in and its
+  permissions are checked.
+- Claude can look for the cause with `ai_agents_instagram_check` (reads only).
 - Posts are read one by one, so a post that fails never stops the others; its error is shown next to it in
   Auto Reply. A post that was deleted or archived is marked *Not on Instagram* and no longer checked. If it is
   back, open it and press **Check again**.

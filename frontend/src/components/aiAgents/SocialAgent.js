@@ -213,6 +213,14 @@ const SocialAgent = ({ channel, data: all, onChanged, inProject = false }) => {
         <p className={`text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>{account.ig_id ? accountName(channel, account.name) : ACCOUNT[channel].name} is not connected, so posts cannot go out.{' '}
           {inProject ? 'A Super Admin can connect it in Accounts.' : <button type="button" className="text-[#6366f1] font-medium" onClick={() => setParams({ tab: channel, view: 'account' })}>Open Account</button>}</p>
       )}
+      {account.problems?.length > 0 && (
+        <div role="alert" data-testid="instagram-problems" className="rounded-xl border border-red-500 p-4 text-sm text-red-500">
+          <p className="font-medium">Automatic replies need your attention</p>
+          <ul className="list-disc pl-5 mt-1 space-y-1">{account.problems.map((p, i) => (
+            <li key={i} className="break-words">{p.text}{(p.post_id || p.view) && (
+              <button type="button" className="ml-2 underline font-medium" onClick={() => setParams({ tab: channel, view: p.view || 'replies', ...(p.post_id && { post: p.post_id }) })}>Open</button>)}</li>))}</ul>
+        </div>
+      )}
       {view === 'calendar' && <ContentCalendar key={key} channel={channel} data={data} onChanged={onChanged} />}
       {view === 'comments' && (channel === 'instagram' ? <InstagramComments key={key} account={account} onChanged={onChanged} /> : <Comments key={key} account={account} claude={claude} onChanged={onChanged} />)}
       {view === 'replies' && <AutoReply key={key} account={account} />}

@@ -8,6 +8,7 @@ import { Empty, errorText, PRIMARY, useStyles, when } from './shared';
 
 const REPLY_MAX = 300;
 const AUTO = {
+  missed: 'Found late. No automatic reply went out yet.',
   pending: 'Automatic reply is waiting to go out',
   sending: 'Automatic reply is going out',
   done: 'Answered automatically',
@@ -46,7 +47,7 @@ const CommentRow = ({ comment, instant, canSend, onChanged }) => {
           : <span className="truncate max-w-[16rem]">{comment.post}</span>}
       </div>
       <p className="text-sm mt-1 whitespace-pre-wrap break-words">{comment.text}</p>
-      {AUTO[comment.auto] && <p className={`text-xs mt-1 ${['failed', 'unclear'].includes(comment.auto) ? 'text-red-500' : s.muted}`}>{AUTO[comment.auto]}</p>}
+      {AUTO[comment.auto] && <p className={`text-xs mt-1 ${['failed', 'unclear', 'missed'].includes(comment.auto) ? 'text-red-500' : s.muted}`}>{AUTO[comment.auto]}</p>}
       {comment.error && <p className="text-xs mt-1 text-red-500 break-words">{comment.error}</p>}
       {comment.reply && <p className={`text-sm mt-2 rounded-lg px-3 py-2 whitespace-pre-wrap break-words ${s.soft}`}><span className={s.muted}>Your reply: </span>{comment.reply}</p>}
       {waiting && (
@@ -83,6 +84,18 @@ const InstagramComments = ({ account, onChanged }) => {
   }, [load]);
   if (!data) return <Loader2 className={`h-6 w-6 animate-spin mx-auto my-10 ${s.muted}`} />;
   const changed = async () => { await load(); onChanged(); };
+  // Instagram allows a message only within 7 days of the comment.
+  const missed = data.comments.filter((c) => c.auto === 'missed' && c.status === 'waiting' && Date.now() - new Date(c.at) < 7 * 864e5);
+  const sendMissed = async () => {
+    if (!window.confirm(`Send the automatic message and public reply to ${missed.length} comment(s)?\n\n${missed.map((c) => `@${c.username}: ${c.text}`.slice(0, 80)).slice(0, 15).join('\n')}${missed.length > 15 ? '\n…' : ''}`)) return;
+    try {
+      const r = await api.post('/ai-agents/instagram/missed/send', { comment_ids: missed.map((c) => c.comment_id) });
+      toast.success(`${r.data.started} on the way`);
+    } catch (e) {
+      toast.error(errorText(e, 'Could not send'));
+    }
+    await changed();
+  };
   return (
     <div className="space-y-4 max-w-3xl">
       <div className="flex flex-wrap items-center gap-2">
@@ -95,6 +108,12 @@ const InstagramComments = ({ account, onChanged }) => {
       {data.error && <p role="alert" className="text-sm text-red-500 break-words">Comments could not be read: {data.error}</p>}
       {data.inbox_error && <p role="alert" className="text-sm text-red-500 break-words">Messages could not be read, so an answer such as DONE gets no reply: {data.inbox_error}</p>}
       {data.test_mode && <p className={`text-sm rounded-lg px-3 py-2 ${s.soft} ${s.text}`}>Test mode is on, so replies cannot be sent. Turn on Live posting in Account.</p>}
+      {missed.length > 0 && (
+        <div className="rounded-xl border border-red-500 p-4 flex flex-wrap items-center justify-between gap-3" data-testid="missed-comments">
+          <p className={`text-sm max-w-[52ch] ${s.text}`}>{missed.length} comment{missed.length === 1 ? ' was' : 's were'} found late, so no automatic reply went out. Check the list, then send.</p>
+          <Button size="sm" className={PRIMARY} disabled={!account.connected || data.test_mode} onClick={sendMissed}><Send className="h-4 w-4 mr-1.5" />Send to {missed.length}</Button>
+        </div>
+      )}
       {data.comments.length === 0
         ? <Empty title={show === 'waiting' ? 'No comments waiting' : 'No comments yet'}>New comments on posts made from this app appear here within about a minute, for 30 days after posting.</Empty>
         : <ul className={`rounded-xl border px-4 ${s.card} ${s.text}`}>{data.comments.map((c) => <CommentRow key={c.comment_id} comment={c} instant={data.instant} canSend={account.connected && !data.test_mode} onChanged={changed} />)}</ul>}
