@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Lock } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import useAutoRefresh from '../../hooks/useAutoRefresh';
 import FinanceUnlockDialog from './FinanceUnlockDialog';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -11,11 +12,14 @@ const MASK = '₹ ****';
 const fmtMoney = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 const at = (iso) => new Date(`${iso}T00:00:00`);
 const short = (iso) => at(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+const round2 = (n) => Math.round(n * 100) / 100;
+const achievedIn = (m) => round2(m.weeks.reduce((n, w) => n + (w.achieved || 0), 0));
 const filled = (v) => v !== undefined && v !== null && v !== '';
 
 // Dashboard > Finance > Target: one card per month, its Friday–Thursday weeks
 // inside. Targets are typed in and locked; a locked week's figure is the
-// revenue target shown under Week Summary on the weekly table.
+// revenue target shown under Week Summary on the weekly table. Achieved comes
+// from that table's Income, so nothing is typed in for it here.
 export default function RevenueTargets({ isDark, isSuperAdmin }) {
   const now = new Date();
   const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -42,6 +46,7 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year]);
   useEffect(() => { load(); }, [load]);
+  useAutoRefresh(load); // typed values live in drafts, so a refresh can't lose them
 
   const changeYear = (by) => { setMonths(null); setOpenMonth(null); setDrafts({}); setUnlockToken(null); setYear((y) => y + by); };
   const dropDraft = (month) => setDrafts(({ [month]: _, ...rest }) => rest);
@@ -83,6 +88,53 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
   const muted = isDark ? 'text-[#a1a1aa]' : 'text-gray-500';
   const money = (n) => (showAmounts ? fmtMoney(n) : MASK);
 
+  // Target / Achieved / Balance with a progress bar; target null = not set yet.
+  const stats = (target, achieved, { big = false, testid } = {}) => {
+    const has = filled(target);
+    const balance = has ? round2(target - achieved) : null;
+    const percent = has && target > 0 ? Math.round((achieved / target) * 100) : null;
+    const size = big ? 'text-xl sm:text-2xl' : 'text-sm sm:text-base';
+    const label = `text-[10px] font-semibold uppercase tracking-wide ${muted}`;
+    const good = isDark ? 'text-emerald-400' : 'text-emerald-600';
+    const due = isDark ? 'text-amber-400' : 'text-amber-600';
+    return (
+      <div className="w-full space-y-2" data-testid={testid}>
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <p className={label}>Target</p>
+            <p className={`${size} font-bold ${has ? text : muted}`}>{has ? money(target) : 'Not set'}</p>
+          </div>
+          <div>
+            <p className={label}>Achieved{percent !== null && ` · ${percent}%`}</p>
+            <p className={`${size} font-bold ${good}`}>{money(achieved)}</p>
+          </div>
+          <div>
+            <p className={label}>{balance < 0 ? 'Extra' : 'Balance'}</p>
+            <p className={`${size} font-bold ${!has ? muted : balance > 0 ? due : good}`}>{has ? money(Math.abs(balance)) : '—'}</p>
+          </div>
+        </div>
+        <div className={`h-1.5 rounded-full overflow-hidden ${isDark ? 'bg-[#3f3f46]' : 'bg-gray-200'}`}>
+          <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, Math.max(0, percent || 0))}%` }} />
+        </div>
+      </div>
+    );
+  };
+
+  const yearCard = () => {
+    const set = months.filter((m) => m.locked);
+    const target = set.length ? round2(set.reduce((n, m) => n + m.income, 0)) : null;
+    const achieved = round2(months.reduce((n, m) => n + achievedIn(m), 0));
+    return (
+      <section className={`${card} border rounded-2xl p-5 space-y-3`}>
+        <p className={`text-base font-bold ${text}`}>
+          Total {year}
+          {set.length < 12 && <span className={`ml-2 text-xs font-normal ${muted}`}>Targets set for {set.length} of 12 months</span>}
+        </p>
+        {stats(target, achieved, { big: true, testid: 'target-year' })}
+      </section>
+    );
+  };
+
   const monthCard = (m) => {
     const open = openMonth === m.month;
     const editing = isSuperAdmin && (!m.locked || !!drafts[m.month]);
@@ -100,16 +152,13 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
 
     return (
       <section key={m.month} className={`${card} border rounded-2xl ${m.month === thisMonth ? 'border-l-4 border-l-indigo-500' : ''}`} data-testid={`target-month-${m.month}`}>
-        <button type="button" aria-expanded={open} onClick={() => setOpenMonth(open ? null : m.month)} className="w-full flex items-center gap-4 px-5 py-4 text-left" data-testid={`target-toggle-${m.month}`}>
+        <button type="button" aria-expanded={open} onClick={() => setOpenMonth(open ? null : m.month)} className="w-full flex items-center gap-x-4 gap-y-3 flex-wrap md:flex-nowrap px-5 py-4 text-left" data-testid={`target-toggle-${m.month}`}>
           <div className="flex-1 min-w-0">
             <p className={`text-base font-bold ${text}`}>{at(`${m.month}-01`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</p>
             <p className={`text-xs ${muted}`}>{m.weeks.length} weeks{m.month === thisMonth && ' · This month'}</p>
           </div>
-          <div className="text-right">
-            <p className={`text-[10px] font-semibold uppercase tracking-wide ${muted}`}>Revenue target</p>
-            <p className={`text-base font-bold ${m.locked ? text : muted}`}>{m.locked ? money(m.income) : 'Not set'}</p>
-          </div>
-          {m.locked && <Lock className="h-4 w-4 text-emerald-500 shrink-0" aria-label="Locked" />}
+          <div className="order-last md:order-none w-full md:w-[55%]">{stats(m.locked ? m.income : null, achievedIn(m), { testid: `target-stats-${m.month}` })}</div>
+          <span className="w-4 shrink-0">{m.locked && <Lock className="h-4 w-4 text-emerald-500" aria-label="Locked" />}</span>
           <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${muted} ${open ? 'rotate-180' : ''}`} />
         </button>
 
@@ -121,7 +170,7 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
                 <Input type="number" min="0" step="0.01" value={draft.income} onChange={(e) => change({ income: e.target.value })} className={input} data-testid="target-month-input" />
               </label>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[repeat(auto-fit,minmax(170px,1fr))] gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-3">
               {m.weeks.map((w, i) => (
                 <div key={w.start} className={`border rounded-xl p-3 space-y-2 ${inner}`}>
                   <div>
@@ -131,7 +180,19 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
                   {editing ? (
                     <Input type="number" min="0" step="0.01" placeholder="₹" aria-label={`Week ${i + 1} revenue target`} value={draft.weeks[w.start] ?? ''} onChange={(e) => change({ weeks: { [w.start]: e.target.value } })} className={input} data-testid={`target-week-${w.start}`} />
                   ) : (
-                    <p className={`text-lg font-bold ${text}`}>{filled(w.target) ? money(w.target) : '—'}</p>
+                    <dl className="text-sm space-y-1">
+                      {[
+                        ['Target', filled(w.target) ? money(w.target) : '—', text],
+                        ['Achieved', money(w.achieved), isDark ? 'text-emerald-400' : 'text-emerald-600'],
+                        [w.target - w.achieved < 0 ? 'Extra' : 'Balance', filled(w.target) ? money(Math.abs(round2(w.target - w.achieved))) : '—',
+                          w.target - w.achieved > 0 ? (isDark ? 'text-amber-400' : 'text-amber-600') : (isDark ? 'text-emerald-400' : 'text-emerald-600')],
+                      ].map(([name, value, color]) => (
+                        <div key={name} className="flex justify-between gap-2">
+                          <dt className={muted}>{name}</dt>
+                          <dd className={`font-semibold ${color}`}>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
                   )}
                 </div>
               ))}
@@ -180,7 +241,7 @@ export default function RevenueTargets({ isDark, isSuperAdmin }) {
         </Button>
       </div>
 
-      {months ? months.map(monthCard) : (
+      {months ? <>{yearCard()}{months.map(monthCard)}</> : (
         <div className={`${card} border rounded-2xl p-12 text-center space-y-3`}>
           <p className={muted}>{failed ? "Couldn't load the targets." : 'Loading targets…'}</p>
           {failed && <Button variant="outline" size="sm" onClick={load}>Retry</Button>}

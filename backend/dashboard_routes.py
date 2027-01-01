@@ -109,6 +109,49 @@ def _day_key(value):
         return None
 
 
+async def _cashflow_by_day(db, start: date, end: date):
+    """Cashbook income and expense per day, start to end inclusive.
+
+    Credit entries linked to an invoice (`invoice_id`) are grouped by that
+    invoice's `invoice_date` instead of the entry's own payment date;
+    unlinked credits (e.g. manual Cash In) and all debits use their own `date`.
+    """
+    start_dt = datetime.combine(start, datetime.min.time()).replace(tzinfo=timezone.utc)
+    end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time()).replace(tzinfo=timezone.utc)
+    income_by_day, expense_by_day = {}, {}
+
+    invoice_date_by_id = {
+        i["invoice_id"]: _day_key(i.get("invoice_date"))
+        async for i in db.invoices.find(
+            {"invoice_date": {"$gte": start_dt, "$lt": end_dt}},
+            {"_id": 0, "invoice_id": 1, "invoice_date": 1},
+        )
+    }
+    if invoice_date_by_id:
+        async for e in db.cashbook_entries.find(
+            {"kind": "credit", "invoice_id": {"$in": list(invoice_date_by_id)}},
+            {"_id": 0, "amount": 1, "invoice_id": 1},
+        ):
+            d = invoice_date_by_id.get(e.get("invoice_id"))
+            if d:
+                income_by_day[d] = income_by_day.get(d, 0) + float(e.get("amount", 0) or 0)
+
+    async for e in db.cashbook_entries.find(
+        {"date": {"$gte": start.isoformat(), "$lte": end.isoformat()}},
+        {"_id": 0, "date": 1, "kind": 1, "amount": 1, "invoice_id": 1},
+    ):
+        d = _day_key(e.get("date"))
+        if not d:
+            continue
+        amt = float(e.get("amount", 0) or 0)
+        if e.get("kind") == "credit":
+            if not e.get("invoice_id"):
+                income_by_day[d] = income_by_day.get(d, 0) + amt
+        elif e.get("kind") == "debit":
+            expense_by_day[d] = expense_by_day.get(d, 0) + amt
+    return income_by_day, expense_by_day
+
+
 @dashboard_router.get("/weekly")
 async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None, week_start_day: int = 1):
     from server import get_current_user, db
@@ -128,41 +171,8 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
     day_end_dt = datetime.combine(end + timedelta(days=1), datetime.min.time()).replace(tzinfo=timezone.utc)
     day_start_iso, day_end_iso = day_start_dt.isoformat(), day_end_dt.isoformat()
 
-    # ---- Finance: cashbook_entries (kind=credit/debit) grouped by date.
-    # Credit entries linked to an invoice (`invoice_id`) are grouped by that
-    # invoice's `invoice_date` instead of the entry's own payment date;
-    # unlinked credits (e.g. manual Cash In) and all debits use their own
-    # `date` as before. ----
-    income_by_day, expense_by_day = {}, {}
-
-    window_invoices = await db.invoices.find(
-        {"invoice_date": {"$gte": day_start_dt, "$lt": day_end_dt}},
-        {"_id": 0, "invoice_id": 1, "invoice_date": 1},
-    ).to_list(20000)
-    invoice_date_by_id = {i["invoice_id"]: _day_key(i.get("invoice_date")) for i in window_invoices}
-    if invoice_date_by_id:
-        async for e in db.cashbook_entries.find(
-            {"kind": "credit", "invoice_id": {"$in": list(invoice_date_by_id)}},
-            {"_id": 0, "amount": 1, "invoice_id": 1},
-        ):
-            d = invoice_date_by_id.get(e.get("invoice_id"))
-            if d:
-                income_by_day[d] = income_by_day.get(d, 0) + float(e.get("amount", 0) or 0)
-
-    cashbook_entries = await db.cashbook_entries.find(
-        {"date": {"$gte": start_iso, "$lte": end_iso}},
-        {"_id": 0, "date": 1, "kind": 1, "amount": 1, "invoice_id": 1},
-    ).to_list(20000)
-    for e in cashbook_entries:
-        d = _day_key(e.get("date"))
-        if not d:
-            continue
-        amt = float(e.get("amount", 0) or 0)
-        if e.get("kind") == "credit":
-            if not e.get("invoice_id"):
-                income_by_day[d] = income_by_day.get(d, 0) + amt
-        elif e.get("kind") == "debit":
-            expense_by_day[d] = expense_by_day.get(d, 0) + amt
+    # ---- Finance ----
+    income_by_day, expense_by_day = await _cashflow_by_day(db, start, end)
 
     # Manual In/Out typed on the tracker. Each side that is set replaces the
     # Cashbook total for that day; the Cashbook itself is never touched.
@@ -413,6 +423,21 @@ async def get_revenue_targets(request: Request, year: int):
 
     saved = {d["month"]: d async for d in db.dashboard_revenue_targets.find(
         {"month": {"$gte": f"{year}-01", "$lte": f"{year}-12"}}, {"_id": 0})}
+
+    # Achieved = the weekly table's Income, manual entries included, added up
+    # over each target week. A month is the sum of its weeks.
+    first_day = _month_fridays(year, 1)[0]
+    last_day = _month_fridays(year, 12)[-1] + timedelta(days=6)
+    income_by_day, _ = await _cashflow_by_day(db, first_day, last_day)
+    async for d in db.dashboard_finance_manual.find(
+        {"date": {"$gte": first_day.isoformat(), "$lte": last_day.isoformat()}, "income": {"$ne": None}},
+        {"_id": 0, "date": 1, "income": 1},
+    ):
+        income_by_day[d["date"]] = d["income"]
+
+    def _achieved(friday: date) -> float:
+        return round(sum(income_by_day.get((friday + timedelta(days=n)).isoformat(), 0) for n in range(7)), 2)
+
     months = []
     for m in range(1, 13):
         key = f"{year}-{m:02d}"
@@ -425,6 +450,7 @@ async def get_revenue_targets(request: Request, year: int):
                 "start": f.isoformat(),
                 "end": (f + timedelta(days=6)).isoformat(),
                 "target": (doc.get("weeks") or {}).get(f.isoformat()),
+                "achieved": _achieved(f),
             } for f in _month_fridays(year, m)],
         })
     return {"year": year, "months": months}
