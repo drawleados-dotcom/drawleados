@@ -9,9 +9,11 @@ defaulting to Tuesday (1) — no fixed anchor date, unlike the Cashbook's
 own Week Wise numbering.
 """
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, Dict
 from datetime import datetime, timedelta, date, timezone
+import hashlib
+import secrets
 
 dashboard_router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -35,6 +37,30 @@ class TargetsUpdate(BaseModel):
     sales: Optional[float] = None
     marketing_vinoth: Optional[Dict[str, float]] = None
     marketing_drawlead: Optional[Dict[str, float]] = None
+
+
+# How long one password entry keeps the Finance tracker open for manual edits.
+FINANCE_UNLOCK_MINUTES = 15
+
+
+class FinanceUnlockRequest(BaseModel):
+    password: str
+
+
+class FinanceDayUpdate(BaseModel):
+    """Manual In/Out for one day. None means "use the Cashbook figure"."""
+    unlock_token: str
+    income: Optional[float] = Field(default=None, ge=0, le=1e12)
+    expense: Optional[float] = Field(default=None, ge=0, le=1e12)
+
+
+def _require_super_admin(user):
+    if (getattr(user, "role", "") or "").lower() != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin only")
+
+
+def _hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _week_bounds(ref: date, week_start_day: int):
@@ -110,15 +136,31 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
         elif e.get("kind") == "debit":
             expense_by_day[d] = expense_by_day.get(d, 0) + amt
 
+    # Manual In/Out typed on the tracker. Each side that is set replaces the
+    # Cashbook total for that day; the Cashbook itself is never touched.
+    manual_by_day = {
+        m["date"]: m
+        async for m in db.dashboard_finance_manual.find(
+            {"date": {"$lte": end_iso}}, {"_id": 0, "date": 1, "income": 1, "expense": 1}
+        )
+    }
+
     # Cash in Bank — opening balance (sum of bank account initial balances)
-    # plus cumulative net cashflow from all history up to each day.
+    # plus cumulative net cashflow from all history up to each day. Manual
+    # days before this week carry forward in place of their Cashbook entries.
     accounts = await db.bank_accounts.find({}, {"_id": 0, "initial_balance": 1}).to_list(100)
     running_balance = sum(float(a.get("initial_balance", 0) or 0) for a in accounts)
     async for e in db.cashbook_entries.find(
-        {"date": {"$lt": start_iso}}, {"_id": 0, "kind": 1, "amount": 1}
+        {"date": {"$lt": start_iso}}, {"_id": 0, "date": 1, "kind": 1, "amount": 1}
     ):
+        side = "income" if e.get("kind") == "credit" else "expense"
+        if manual_by_day.get(_day_key(e.get("date")), {}).get(side) is not None:
+            continue
         amt = float(e.get("amount", 0) or 0)
-        running_balance += amt if e.get("kind") == "credit" else -amt
+        running_balance += amt if side == "income" else -amt
+    for d, m in manual_by_day.items():
+        if d < start_iso:
+            running_balance += (m.get("income") or 0) - (m.get("expense") or 0)
 
     # ---- Sales ----
     # Inbound Lead: every leads_v2 record created that day (added by any user
@@ -212,8 +254,12 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
     for i in range(7):
         d = start + timedelta(days=i)
         d_iso = d.isoformat()
-        inc = income_by_day.get(d_iso, 0)
-        exp = expense_by_day.get(d_iso, 0)
+        inc_auto = income_by_day.get(d_iso, 0)
+        exp_auto = expense_by_day.get(d_iso, 0)
+        manual = manual_by_day.get(d_iso, {})
+        inc_manual, exp_manual = manual.get("income"), manual.get("expense")
+        inc = inc_auto if inc_manual is None else inc_manual
+        exp = exp_auto if exp_manual is None else exp_manual
         cursor_balance += inc - exp
         days.append({
             "date": d_iso,
@@ -223,6 +269,10 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
                 "income": round(inc, 2),
                 "expense": round(exp, 2),
                 "cash_in_bank": round(cursor_balance, 2),
+                "income_auto": round(inc_auto, 2),
+                "expense_auto": round(exp_auto, 2),
+                "income_manual": inc_manual,
+                "expense_manual": exp_manual,
             },
             "sales": {
                 "inbound_lead": inbound_by_day.get(d_iso, 0),
@@ -256,6 +306,69 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
         "days": days,
         "week_summary": week_summary,
     }
+
+
+@dashboard_router.post("/finance/unlock")
+async def unlock_finance_edit(payload: FinanceUnlockRequest, request: Request):
+    """Re-check the signed-in Super Admin's own login password and open manual
+    editing for a short while. Wrong password is a 403, not a 401, so it is
+    never mistaken for an expired session."""
+    from server import get_current_user, db, verify_password
+    user = await get_current_user(request)
+    _require_super_admin(user)
+
+    user_doc = await db.users.find_one({"user_id": user.user_id}, {"_id": 0, "password_hash": 1})
+    password_hash = (user_doc or {}).get("password_hash")
+    if not password_hash or not verify_password(payload.password, password_hash):
+        raise HTTPException(status_code=403, detail="Incorrect password")
+
+    token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=FINANCE_UNLOCK_MINUTES)
+    # One live unlock per user; only the token's hash is stored.
+    await db.dashboard_finance_unlocks.update_one(
+        {"user_id": user.user_id},
+        {"$set": {"token_hash": _hash_token(token), "expires_at": expires_at.isoformat()}},
+        upsert=True,
+    )
+    return {"unlock_token": token, "expires_in": FINANCE_UNLOCK_MINUTES * 60}
+
+
+@dashboard_router.post("/finance/lock")
+async def lock_finance_edit(request: Request):
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    await db.dashboard_finance_unlocks.delete_one({"user_id": user.user_id})
+    return {"success": True}
+
+
+@dashboard_router.put("/finance/{day}")
+async def set_finance_day(day: str, payload: FinanceDayUpdate, request: Request):
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    _require_super_admin(user)
+
+    unlock = await db.dashboard_finance_unlocks.find_one(
+        {"user_id": user.user_id, "token_hash": _hash_token(payload.unlock_token)}, {"_id": 0}
+    )
+    if not unlock or datetime.fromisoformat(unlock["expires_at"]) < datetime.now(timezone.utc):
+        raise HTTPException(status_code=403, detail="Locked. Enter your password again to edit")
+
+    try:
+        day_iso = datetime.strptime(day, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Date must be YYYY-MM-DD")
+
+    if payload.income is None and payload.expense is None:
+        await db.dashboard_finance_manual.delete_one({"date": day_iso})
+    else:
+        await db.dashboard_finance_manual.update_one(
+            {"date": day_iso},
+            {"$set": {"income": payload.income, "expense": payload.expense,
+                      "updated_by": user.user_id,
+                      "updated_at": datetime.now(timezone.utc).isoformat()}},
+            upsert=True,
+        )
+    return {"date": day_iso, "income": payload.income, "expense": payload.expense}
 
 
 @dashboard_router.get("/targets")
