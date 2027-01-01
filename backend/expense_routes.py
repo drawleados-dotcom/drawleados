@@ -8,9 +8,9 @@ Expense & Cashflow Management Module
 """
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, List
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from bson import ObjectId
 import uuid
 
@@ -1074,42 +1074,99 @@ async def get_budget_monthly(request: Request, month: int, year: int, category_i
 
 
 
-# ============== WEEK WISE (Tue → Mon, anchor: Jan 20, 2026 = Week 01) ==============
+# ============== WEEK WISE (Week 01 starts Jan 20, 2026) ==============
 
-# Anchor: Tuesday Jan 20, 2026 is the start of Week 01. Weeks run Tue-Mon.
-_WEEK_ANCHOR = datetime(2026, 1, 20, tzinfo=timezone.utc)
-
-
-def _week_meta_for_number(week_number: int):
-    """Returns (start_dt, end_dt_exclusive) for the given 1-based week_number."""
-    start = _WEEK_ANCHOR + timedelta(days=(week_number - 1) * 7)
-    end_exclusive = start + timedelta(days=7)
-    return start, end_exclusive
+# Week 01 starts on Tuesday Jan 20, 2026 and weeks run Tue-Mon until a pinned
+# rule changes the start day from some date on. Weekdays: Monday=0 ... Sunday=6.
+_WEEK_ANCHOR = date(2026, 1, 20)
+_WEEK_START_DEFAULT = 1
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def _current_week_number() -> int:
-    now = datetime.now(timezone.utc)
-    if now < _WEEK_ANCHOR:
-        return 1
-    delta_days = (now - _WEEK_ANCHOR).days
-    return (delta_days // 7) + 1
+class WeekStartPin(BaseModel):
+    week_start_day: int = Field(ge=0, le=6)
+    from_date: date
+
+
+def _build_weeks(rules, today: date):
+    """All weeks from Week 01 through the one containing `today`, as
+    (start, end_exclusive) dates.
+
+    `rules` is a list of (from_date, week_start_day). Each applies from its
+    date until the next one, so changing the start day never moves an earlier
+    week. A new week always begins on the rule's date; the week it interrupts
+    (and the first one, if the date isn't on the chosen weekday) is shorter.
+    """
+    schedule = dict([(_WEEK_ANCHOR, _WEEK_START_DEFAULT), *rules])
+    dates = sorted(schedule)
+    weeks, start = [], _WEEK_ANCHOR
+    while start <= today or not weeks:
+        day = schedule[max(d for d in dates if d <= start)]
+        end = start + timedelta(days=(day - start.weekday()) % 7 or 7)
+        end = min([end, *(d for d in dates if d > start)])
+        weeks.append((start, end))
+        start = end
+    return weeks
+
+
+async def _week_rules():
+    return await db.finance_week_rules.find({}, {"_id": 0, "from_date": 1, "week_start_day": 1}).sort("from_date", 1).to_list(500)
+
+
+@expense_router.put("/weekly/start-day")
+async def pin_week_start_day(payload: WeekStartPin, request: Request):
+    """Make a weekday the default week start, from a date onwards."""
+    user = await get_current_user(request)
+    if not can_manage_finance(user):
+        raise HTTPException(status_code=403, detail="Only Admin or Finance can change the default week")
+    if payload.from_date < _WEEK_ANCHOR:
+        raise HTTPException(status_code=400, detail="Date must be 20 Jan 2026 (Week 01) or later")
+    await db.finance_week_rules.update_one(
+        {"from_date": payload.from_date.isoformat()},
+        {"$set": {"week_start_day": payload.week_start_day, "updated_by": user.get("user_id"),
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"rules": await _week_rules()}
+
+
+@expense_router.delete("/weekly/start-day/{from_date}")
+async def unpin_week_start_day(from_date: date, request: Request):
+    user = await get_current_user(request)
+    if not can_manage_finance(user):
+        raise HTTPException(status_code=403, detail="Only Admin or Finance can change the default week")
+    await db.finance_week_rules.delete_one({"from_date": from_date.isoformat()})
+    return {"rules": await _week_rules()}
 
 
 @expense_router.get("/weekly")
-async def get_weekly_summary(request: Request, week_number: Optional[int] = None):
+async def get_weekly_summary(request: Request, week_number: Optional[int] = None, week_start_day: Optional[int] = None):
     """Returns Income + Expense for a given week (default: current week) + a
     short list of all selectable weeks for navigation.
+
+    Weeks follow the pinned start days. `week_start_day` (Monday=0) instead
+    previews every week with that one start day, without saving anything.
 
     Income source : cashbook_entries with type='income' OR cashflow.type='credit'
     Expense source: expense_entries (all, regardless of paid status)
     """
     user = await get_current_user(request)
 
-    current_week = _current_week_number()
-    if not week_number:
-        week_number = current_week
+    if week_start_day is not None and not 0 <= week_start_day <= 6:
+        raise HTTPException(status_code=400, detail="week_start_day must be 0-6")
+    saved_rules = await _week_rules()
+    if week_start_day is None:
+        rules = [(date.fromisoformat(r["from_date"]), r["week_start_day"]) for r in saved_rules]
+    else:
+        rules = [(_WEEK_ANCHOR, week_start_day)]
+    week_bounds = [
+        tuple(datetime(d.year, d.month, d.day, tzinfo=timezone.utc) for d in bounds)
+        for bounds in _build_weeks(rules, datetime.now(_IST).date())
+    ]
+    current_week = len(week_bounds)
+    week_number = max(1, min(week_number or current_week, current_week))
 
-    start_dt, end_dt = _week_meta_for_number(week_number)
+    start_dt, end_dt = week_bounds[week_number - 1]
     # cashbook_entries stores `date` as an ISO date string ("YYYY-MM-DD").
     # We need string bounds for the $gte / $lt query to actually match.
     start_iso = start_dt.date().isoformat()
@@ -1189,8 +1246,7 @@ async def get_weekly_summary(request: Request, week_number: Optional[int] = None
 
     # Navigation list — show all weeks from anchor up to current_week
     weeks_nav = []
-    for wn in range(1, current_week + 1):
-        ws, we = _week_meta_for_number(wn)
+    for wn, (ws, we) in enumerate(week_bounds, start=1):
         weeks_nav.append({
             "week_number": wn,
             "start_date": ws.isoformat(),
@@ -1199,8 +1255,7 @@ async def get_weekly_summary(request: Request, week_number: Optional[int] = None
         })
 
     # Cumulative totals across ALL weeks from Week 01 through current_week
-    overall_start, _ = _week_meta_for_number(1)
-    _, overall_end = _week_meta_for_number(current_week)
+    overall_start, overall_end = week_bounds[0][0], week_bounds[-1][1]
     overall_start_iso = overall_start.date().isoformat()
     overall_end_iso = overall_end.date().isoformat()
 
@@ -1233,6 +1288,11 @@ async def get_weekly_summary(request: Request, week_number: Optional[int] = None
         "expense_entries": expense_entries,
         "weeks": weeks_nav,
         "current_week_number": current_week,
+        "week_rules": [
+            {"from_date": _WEEK_ANCHOR.isoformat(), "week_start_day": _WEEK_START_DEFAULT, "built_in": True},
+            *saved_rules,
+        ],
+        "can_pin": can_manage_finance(user),
         "cumulative": {
             "income": round(cum_income, 2),
             "expense": round(cum_expense, 2),

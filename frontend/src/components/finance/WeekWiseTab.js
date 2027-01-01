@@ -3,9 +3,10 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
 import {
   ChevronLeft, ChevronRight, TrendingUp, TrendingDown, Wallet,
-  Calendar, ArrowUpRight, ArrowDownRight,
+  Calendar, ArrowUpRight, ArrowDownRight, Pin, Trash2,
 } from 'lucide-react';
 import useAutoRefresh from '../../hooks/useAutoRefresh';
 
@@ -18,9 +19,18 @@ const fmtDate = (iso) => {
   } catch { return '—'; }
 };
 
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']; // index = backend value
+const fmtFullDate = (iso) => new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+const todayIso = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 /**
  * WeekWiseTab
- * Tue → Mon week view of cashbook income vs. expense. Week 01 starts Jan 20, 2026.
+ * Week view of cashbook income vs. expense. Week 01 starts Jan 20, 2026. The
+ * weekday a week starts on is pinned from a date onwards (earlier weeks keep
+ * theirs); the filter previews any other start day without saving it.
  */
 export default function WeekWiseTab({ isDark, bgCard, bgSecondary, bgInput, textPrimary, textSecondary, borderColor }) {
   const token = localStorage.getItem('session_token');
@@ -28,23 +38,68 @@ export default function WeekWiseTab({ isDark, bgCard, bgSecondary, bgInput, text
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeWeek, setActiveWeek] = useState(null); // null means current
+  const [startDay, setStartDay] = useState(''); // '' = the pinned default, else a preview
+  const [pin, setPin] = useState(null); // { day, from } while the dialog is open
+  const [savingPin, setSavingPin] = useState(false);
   const [innerTab, setInnerTab] = useState('income'); // 'income' | 'expense'
 
   const load = useCallback(async (showSpinner = false) => {
     try {
       if (showSpinner) setLoading(true);
-      const params = activeWeek ? `?week_number=${activeWeek}` : '';
-      const res = await axios.get(`${API}/api/expense/weekly${params}`, { headers });
+      const params = {};
+      if (activeWeek) params.week_number = activeWeek;
+      if (startDay !== '') params.week_start_day = startDay;
+      const res = await axios.get(`${API}/api/expense/weekly`, { headers, params });
       setData(res.data);
     } catch (e) {
       toast.error('Failed to load weekly data');
     } finally {
       if (showSpinner) setLoading(false);
     }
-  }, [activeWeek, headers]);
+  }, [activeWeek, startDay, headers]);
 
   useEffect(() => { load(true); }, [load]);
   useAutoRefresh(load);
+
+  const rules = data?.week_rules || [];
+  const ruleToday = rules.filter((r) => r.from_date <= todayIso()).pop();
+
+  // Week numbers mean different dates under another start day, so go back to
+  // the current week whenever it changes.
+  const changeStartDay = (value) => { setStartDay(value); setActiveWeek(null); };
+
+  const openPin = () => setPin({
+    day: startDay !== '' ? startDay : String(ruleToday?.week_start_day ?? 1),
+    from: todayIso(),
+  });
+
+  const updateRules = async (request, message) => {
+    setSavingPin(true);
+    try {
+      await request();
+      toast.success(message);
+      setPin(null);
+      // Changing either of these reloads by itself; otherwise reload here.
+      if (startDay === '' && activeWeek === null) await load();
+      else changeStartDay('');
+    } catch (e) {
+      const detail = e.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Could not save the default week');
+    } finally {
+      setSavingPin(false);
+    }
+  };
+  const savePin = (e) => {
+    e.preventDefault();
+    updateRules(
+      () => axios.put(`${API}/api/expense/weekly/start-day`, { week_start_day: Number(pin.day), from_date: pin.from }, { headers }),
+      `Weeks start on ${WEEKDAYS[pin.day]} from ${fmtFullDate(pin.from)}`,
+    );
+  };
+  const removePin = (from) => updateRules(
+    () => axios.delete(`${API}/api/expense/weekly/start-day/${from}`, { headers }),
+    'Default removed',
+  );
 
   const currentWeek = data?.current_week_number || 1;
   const viewedWeek = data?.week_number || 1;
@@ -139,7 +194,7 @@ export default function WeekWiseTab({ isDark, bgCard, bgSecondary, bgInput, text
             <div className="text-center">
               <p className={`text-2xl font-bold ${textPrimary}`}>{data?.label}</p>
               <p className={`text-xs ${textSecondary}`}>
-                {fmtDate(data?.start_date)} → {fmtDate(data?.end_date)}, {new Date(data?.start_date).getFullYear()}
+                {fmtDate(data?.start_date)} → {fmtDate(data?.end_date)}, {new Date(data?.end_date).getFullYear()}
               </p>
             </div>
             <Button
@@ -157,6 +212,25 @@ export default function WeekWiseTab({ isDark, bgCard, bgSecondary, bgInput, text
               </Badge>
             )}
           </div>
+          <div className="flex items-center gap-2 flex-wrap">
+          {/* Week start filter + pin */}
+          <select
+            className={`text-sm rounded-lg border ${borderColor} ${bgInput || bgSecondary} ${textPrimary} px-3 py-2`}
+            value={startDay}
+            onChange={(e) => changeStartDay(e.target.value)}
+            aria-label="Week starts on"
+            data-testid="weekwise-start-day"
+          >
+            <option value="">Default{ruleToday ? ` (${WEEKDAYS[ruleToday.week_start_day]})` : ''}</option>
+            {WEEKDAYS.map((name, i) => (
+              <option key={name} value={String(i)}>{name} – {WEEKDAYS[(i + 6) % 7]}</option>
+            ))}
+          </select>
+          {data?.can_pin && (
+            <Button variant="outline" size="sm" className="h-9 gap-1.5" onClick={openPin} title="Set the default week start" data-testid="weekwise-pin">
+              <Pin className="h-3.5 w-3.5" /> Pin default
+            </Button>
+          )}
           {/* Week dropdown */}
           <select
             className={`text-sm rounded-lg border ${borderColor} ${bgInput || bgSecondary} ${textPrimary} px-3 py-2`}
@@ -170,8 +244,65 @@ export default function WeekWiseTab({ isDark, bgCard, bgSecondary, bgInput, text
               </option>
             ))}
           </select>
+          </div>
         </div>
       </div>
+
+      <Dialog open={!!pin} onOpenChange={(o) => !o && setPin(null)}>
+        <DialogContent className={`max-w-md ${isDark ? 'bg-[#18181b] border-[#27272a]' : 'bg-white'}`}>
+          <DialogHeader>
+            <DialogTitle className={textPrimary}>Default week start</DialogTitle>
+            <DialogDescription className={textSecondary}>
+              Applies from the date you pick, for everyone. Weeks before it stay as they are.
+            </DialogDescription>
+          </DialogHeader>
+          {pin && (
+            <form onSubmit={savePin} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <label className={`text-xs font-medium space-y-1 ${textSecondary}`}>
+                  <span className="block">Week starts on</span>
+                  <select
+                    className={`w-full text-sm rounded-lg border ${borderColor} ${bgInput || bgSecondary} ${textPrimary} px-3 py-2`}
+                    value={pin.day}
+                    onChange={(e) => setPin((p) => ({ ...p, day: e.target.value }))}
+                    data-testid="weekwise-pin-day"
+                  >
+                    {WEEKDAYS.map((name, i) => <option key={name} value={String(i)}>{name}</option>)}
+                  </select>
+                </label>
+                <label className={`text-xs font-medium space-y-1 ${textSecondary}`}>
+                  <span className="block">From date</span>
+                  <input
+                    type="date"
+                    required
+                    min={rules[0]?.from_date}
+                    className={`w-full text-sm rounded-lg border ${borderColor} ${bgInput || bgSecondary} ${textPrimary} px-3 py-2`}
+                    value={pin.from}
+                    onChange={(e) => setPin((p) => ({ ...p, from: e.target.value }))}
+                    data-testid="weekwise-pin-from"
+                  />
+                </label>
+              </div>
+              <div className={`rounded-lg border ${borderColor} divide-y ${isDark ? 'divide-[#27272a]' : 'divide-gray-200'}`}>
+                {rules.map((r) => (
+                  <div key={`${r.from_date}-${r.built_in ? 'base' : 'pin'}`} className={`flex items-center justify-between px-3 py-2 text-sm ${textPrimary}`}>
+                    <span>From {fmtFullDate(r.from_date)}: {WEEKDAYS[r.week_start_day]}</span>
+                    {!r.built_in && (
+                      <button type="button" disabled={savingPin} onClick={() => removePin(r.from_date)} className="p-1 text-rose-500 hover:opacity-70" title="Remove" aria-label={`Remove the default from ${fmtFullDate(r.from_date)}`} data-testid={`weekwise-unpin-${r.from_date}`}>
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setPin(null)}>Cancel</Button>
+                <Button type="submit" size="sm" disabled={!pin.from || savingPin} data-testid="weekwise-pin-save">{savingPin ? 'Saving…' : 'Pin'}</Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Summary cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
