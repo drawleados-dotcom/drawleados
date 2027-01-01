@@ -6,6 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import WeeklyChallengeTracker from '../components/dashboard/WeeklyChallengeTracker';
 import LapsOverviewCard from '../components/dashboard/LapsOverviewCard';
+import MarketingPosted from '../components/dashboard/MarketingPosted';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -158,6 +159,13 @@ const Dashboard = () => {
   // LinkedIn OAuth connect redirects back here with ?linkedin_connected=true
   // or ?linkedin_error=... (see backend/linkedin_routes.py's callback).
   const [searchParams, setSearchParams] = useSearchParams();
+  // Marketing: for the Super Admin and the team of a social media project.
+  const [hasMarketing, setHasMarketing] = useState(false);
+  useEffect(() => {
+    axios.get(`${API}/api/ai-agents/social/access`, { headers: { Authorization: `Bearer ${localStorage.getItem('session_token')}` } })
+      .then((r) => setHasMarketing(r.data.can_manage || r.data.projects > 0)).catch(() => {});
+  }, []);
+  const marketing = hasMarketing && searchParams.get('tab') === 'marketing';
   useEffect(() => {
     if (searchParams.get('linkedin_connected') === 'true') {
       toast.success('LinkedIn connected');
@@ -330,6 +338,23 @@ const Dashboard = () => {
           <p className={mutedClass}>Here's your business overview</p>
         </div>
 
+        {hasMarketing && (
+          <nav className={`flex gap-6 border-b ${isDark ? 'border-[#27272a]' : 'border-gray-200'}`} aria-label="Dashboard">
+            {[[false, 'Overview'], [true, 'Marketing']].map(([on, label]) => (
+              <button key={label} type="button" aria-current={marketing === on ? 'page' : undefined} onClick={() => setSearchParams(on ? { tab: 'marketing' } : {})} data-testid={`dashboard-tab-${label.toLowerCase()}`}
+                className={`-mb-px pb-2.5 text-sm font-medium border-b-2 ${marketing === on ? 'border-[#6366f1] text-[#6366f1]' : `border-transparent ${mutedClass}`}`}>{label}</button>
+            ))}
+          </nav>
+        )}
+
+        {marketing ? (
+          <div className="space-y-4">
+            <nav className="flex gap-1" aria-label="Marketing">
+              <button type="button" aria-current="page" className={`text-sm px-3 py-1.5 rounded-md font-medium ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'} ${textClass}`}>Social Media</button>
+            </nav>
+            <MarketingPosted isDark={isDark} />
+          </div>
+        ) : (<>
         {/* LAPS Overview — Leads/Appointment/Proposal Shared/Sales, its own
             full date filter (Today/Yesterday/This Week/Month/Year/Custom) */}
         <LapsOverviewCard isDark={isDark} />
@@ -561,6 +586,7 @@ const Dashboard = () => {
 
         {/* 24 Weeks Challenge — Finance / Sales / Marketing weekly tracker, kept last */}
         <WeeklyChallengeTracker isDark={isDark} isAdmin={isAdmin} />
+        </>)}
       </div>
 
       {/* HR card popup — people behind the clicked number */}

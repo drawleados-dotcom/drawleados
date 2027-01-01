@@ -14,11 +14,11 @@ Collection: social_projects.
 """
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
 import ai_agents_routes as agents
@@ -149,6 +149,99 @@ async def summary(project: dict, month: str) -> dict:
         c["undated"] = await db.youtube_posts.count_documents({**mine, "planned_at": None})
         out["youtube"] = c
     return {"all": {k: sum(c[k] for c in out.values()) for k in COUNTS}, "platforms": {k: out[k] for k in KINDS if k in out}}
+
+
+# ============================ what went out: Dashboard, Marketing ============================
+
+PLATFORM_ORDER = ("linkedin", "youtube", "instagram")
+TARGETS = {"key": "social_targets"}  # in ai_agent_settings: posts a week per account
+
+
+def _weeks(month: str) -> List[datetime]:
+    """The Fridays of a month. A week runs Friday to Thursday and belongs to the month of its Friday."""
+    first = agents._month_range(month)[0]
+    day, out = first + timedelta(days=(4 - first.weekday()) % 7), []
+    while day.month == first.month:
+        out.append(day)
+        day += timedelta(days=7)
+    return out
+
+
+async def _accounts(query: dict) -> List[dict]:
+    """Instagram, YouTube and LinkedIn accounts in one shape."""
+    db = agents.db
+    out = [{"kind": "linkedin", "id": a.get("li_id"), "name": a.get("linkedin_name") or "LinkedIn", "on": bool(a.get("is_active"))} async for a in db.linkedin_oauth_tokens.find(query, {"_id": 0})]
+    out += [{"kind": "youtube", "id": a["channel_id"], "name": a.get("title") or "YouTube", "on": bool(a.get("is_active"))} async for a in db.youtube_channels.find(query, {"_id": 0})]
+    return out + [{"kind": "instagram", "id": a["ig_id"], "name": f"@{a.get('username') or ''}", "on": bool(a.get("is_active"))} async for a in db.instagram_accounts.find(query, {"_id": 0})]
+
+
+@ai_projects_router.get("/posted")
+async def posted(request: Request, month: str = ""):
+    """How many posts went out on each day, per account. Counts itself: nobody types anything in."""
+    user, db = await _user(request), agents.db
+    now = datetime.now(agents.IST)
+    friday = now - timedelta(days=(now.weekday() - 4) % 7)
+    month = month or friday.strftime("%Y-%m")
+    weeks = _weeks(month)
+    span = {"$gte": weeks[0], "$lt": weeks[-1] + timedelta(days=7)}
+    counts: dict = {}
+
+    def add(kind, account, when):
+        days = counts.setdefault((kind, account), {})
+        date = agents._aware(when).astimezone(agents.IST).strftime("%Y-%m-%d")
+        days[date] = days.get(date, 0) + 1
+    async for p in db.ai_posts.find({"status": "published", "published_at": span}, {"_id": 0, "channel": 1, "ig_id": 1, "published_at": 1}):
+        add("instagram" if p.get("channel") == "instagram" else "linkedin", p.get("ig_id"), p["published_at"])
+    async for p in db.youtube_posts.find({"status": "published", "published_at": span}, {"_id": 0, "channel_id": 1, "published_at": 1}):
+        add("youtube", p["channel_id"], p["published_at"])
+
+    boss, known = agents.is_super_admin(user), {}
+    for a in await _accounts({}):  # the same account can be connected by two people
+        old = known.get((a["kind"], a["id"]))
+        if not old or a["on"]:
+            known[(a["kind"], a["id"])] = a
+
+    def column(a: dict) -> dict:
+        return {"kind": a["kind"], "id": a["id"], "name": a["name"], "connected": a["on"], "days": counts.get((a["kind"], a["id"]), {})}
+
+    def columns(keys) -> List[dict]:
+        # A disconnected account stays only while it has posts to show.
+        found = [column(known[k]) for k in keys if k in known]
+        return [c for c in found if c["connected"] or c["days"]]
+    projects = await db.social_projects.find(_visible(user), {"_id": 0}).sort("created_at", 1).to_list(200)
+    groups, used = [], set()
+    for p in projects:
+        keys = [(kind, i) for kind in PLATFORM_ORDER for i in p[KINDS[kind]]]
+        used.update(keys)
+        groups.append({"id": p["project_id"], "name": p["name"], "accounts": columns(keys)})
+    if boss:
+        mine = [(a["kind"], a["id"]) for a in await _accounts({"user_id": user["user_id"], "is_active": True})]
+        groups.append({"id": "other", "name": "Not in a project", "accounts": columns(k for k in mine if k not in used)})
+    groups = [g for g in groups if g["accounts"]]
+    shown = {a["id"] for g in groups for a in g["accounts"]}
+    saved = (await db.ai_agent_settings.find_one(TARGETS) or {}).get("targets") or []
+    return {"month": month, "today": now.strftime("%Y-%m-%d"), "can_manage": boss, "groups": groups,
+            "targets": {t["account_id"]: t["posts"] for t in saved if t["account_id"] in shown},
+            "weeks": [[(w + timedelta(days=n)).strftime("%Y-%m-%d") for n in range(7)] for w in weeks]}
+
+
+class TargetIn(BaseModel):
+    account_id: str
+    posts: int = Field(ge=0, le=999)
+
+
+class TargetsIn(BaseModel):
+    targets: List[TargetIn]
+
+
+@ai_projects_router.put("/targets")
+async def save_targets(payload: TargetsIn, request: Request):
+    """Posts a week each account should have."""
+    await _user(request, admin=True)
+    old = (await agents.db.ai_agent_settings.find_one(TARGETS) or {}).get("targets") or []
+    new = {**{t["account_id"]: t["posts"] for t in old}, **{t.account_id: t.posts for t in payload.targets}}
+    await agents.db.ai_agent_settings.update_one(TARGETS, {"$set": {"targets": [{"account_id": k, "posts": v} for k, v in new.items()]}}, upsert=True)
+    return {"saved": True}
 
 
 # ============================ projects ============================

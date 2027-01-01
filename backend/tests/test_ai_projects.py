@@ -560,3 +560,42 @@ def test_a_client_on_linkedin_gets_no_drawlead_logo_or_link(two, monkeypatch):
     assert two.api.post(f"/ai-agents/posts/{p['post_id']}/comments", json={"text": "Sam Price?"}).json()["added"] == 1
     c = run(two.db.ai_comments.find_one({}))
     assert "drawlead" not in c["private_message"] and "Business OS" not in asked[0] and "A rice shop" in asked[0]
+
+
+# ---- Dashboard, Marketing: what went out
+
+def test_posted_counts_per_day_and_account(two):
+    ist = lambda d, h: datetime(2027, 1, d, h, tzinfo=agents.IST)
+    sent = lambda n, channel, account, when, status="published": {"post_id": n, "channel": channel, "ig_id": account, "status": status, "published_at": when}
+    run(two.db.ai_posts.insert_many([
+        sent("a", "instagram", "ig1", ist(1, 0)), sent("b", "instagram", "ig1", ist(1, 23)), sent("c", "instagram", "ig1", ist(7, 12)),
+        sent("d", "instagram", "ig2", ist(8, 1)), sent("e", "linkedin", "li_a", ist(2, 9)), sent("f", "instagram", "ig1", ist(1, 9), "scheduled"),
+        sent("g", "instagram", "ig1", ist(1, 0) - timedelta(minutes=1)), sent("h", "instagram", "ig1", datetime(2027, 2, 4, 23, tzinfo=agents.IST))]))
+    run(two.db.youtube_posts.insert_one({"yt_id": "y", "channel_id": "UC1", "status": "published", "published_at": ist(3, 18), "source_id": "y"}))
+    r = two.api.get("/ai-agents/social/posted?month=2027-01").json()
+    assert [(w[0], w[-1]) for w in r["weeks"]][::4] == [("2027-01-01", "2027-01-07"), ("2027-01-29", "2027-02-04")] and len(r["weeks"]) == 5
+    first, second = r["groups"]
+    assert [(a["kind"], a["days"]) for a in first["accounts"]] == [
+        ("linkedin", {"2027-01-02": 1}), ("youtube", {"2027-01-03": 1}), ("instagram", {"2027-01-01": 2, "2027-01-07": 1, "2027-02-04": 1})]
+    assert [a["days"] for a in second["accounts"]] == [{}, {}, {"2027-01-08": 1}]
+    assert two.api.get("/ai-agents/social/posted?month=2027-02").json()["weeks"][0][0] == "2027-02-05"  # no week twice
+    assert two.api.get("/ai-agents/social/posted?month=x").status_code == 400
+
+
+def test_posted_accounts_outside_a_project_and_disconnected_ones(two):
+    run(two.db.social_projects.update_one({"project_id": two.second}, {"$set": {"yt_ids": []}}))
+    run(two.db.instagram_accounts.update_one({"ig_id": "ig2"}, {"$set": {"is_active": False}}))
+    groups = lambda: {g["name"]: [a["id"] for a in g["accounts"]] for g in two.api.get("/ai-agents/social/posted?month=2027-01").json()["groups"]}
+    assert groups()["Not in a project"] == ["UC2"] and "ig2" not in sum(groups().values(), [])
+    run(two.db.ai_posts.insert_one({"post_id": "p", "channel": "instagram", "ig_id": "ig2", "status": "published", "published_at": datetime(2027, 1, 5, tzinfo=agents.IST)}))
+    assert "ig2" in sum(groups().values(), [])
+
+
+def test_posted_shows_the_team_only_its_project(two):
+    save = lambda: two.api.put("/ai-agents/social/targets", json={"targets": [{"account_id": "ig1", "posts": 7}, {"account_id": "ig2", "posts": 3}]}).status_code
+    assert save() == 200
+    as_(two, RAVI)
+    r = two.api.get("/ai-agents/social/posted").json()
+    assert [g["id"] for g in r["groups"]] == [two.first] and r["targets"] == {"ig1": 7} and not r["can_manage"] and save() == 403
+    as_(two, MEENA)
+    assert two.api.get("/ai-agents/social/posted").json()["groups"] == []
