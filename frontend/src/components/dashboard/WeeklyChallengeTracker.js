@@ -238,6 +238,8 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
   const summary = data.week_summary || {};
   const t = targets || {};
   const canEdit = isSuperAdmin && !!unlockToken;
+  // Day and Date stay narrow; the three amount columns share the rest equally.
+  const amountWidth = canEdit ? 'w-[23%]' : 'w-[26%]';
 
   return (
     <div className={`${bgCard} border rounded-2xl p-4 space-y-4`} data-testid="weekly-challenge-tracker">
@@ -317,15 +319,15 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
         <table className="border-collapse w-full">
           <thead>
             <tr>
-              <th className={thCls} rowSpan={2}>Day</th>
-              <th className={thCls} rowSpan={2}>Date</th>
+              <th className={`${thCls} w-[12%]`} rowSpan={2}>Day</th>
+              <th className={`${thCls} w-[10%]`} rowSpan={2}>Date</th>
               <th className={thGroupCls('finance')} colSpan={3}>Finance</th>
-              {canEdit && <th className={thCls} rowSpan={2}>Edit</th>}
+              {canEdit && <th className={`${thCls} w-[9%]`} rowSpan={2}>Edit</th>}
             </tr>
             <tr>
-              <th className={thSubCls('finance')}>Income</th>
-              <th className={thSubCls('finance')}>Expense</th>
-              <th className={thSubCls('finance')}>Cash in Bank</th>
+              <th className={`${thSubCls('finance')} ${amountWidth}`}>Income</th>
+              <th className={`${thSubCls('finance')} ${amountWidth}`}>Expense</th>
+              <th className={`${thSubCls('finance')} ${amountWidth}`}>Cash in Bank</th>
             </tr>
           </thead>
           <tbody>

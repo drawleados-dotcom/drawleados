@@ -165,7 +165,12 @@ const Dashboard = () => {
     axios.get(`${API}/api/ai-agents/social/access`, { headers: { Authorization: `Bearer ${localStorage.getItem('session_token')}` } })
       .then((r) => setHasMarketing(r.data.can_manage || r.data.projects > 0)).catch(() => {});
   }, []);
-  const marketing = hasMarketing && searchParams.get('tab') === 'marketing';
+  const tabs = [
+    ['overview', 'Overview'],
+    ...(hasMarketing ? [['marketing', 'Marketing']] : []),
+    ...(isAdmin ? [['finance', 'Finance']] : []),
+  ];
+  const activeTab = tabs.some(([key]) => key === searchParams.get('tab')) ? searchParams.get('tab') : 'overview';
   useEffect(() => {
     if (searchParams.get('linkedin_connected') === 'true') {
       toast.success('LinkedIn connected');
@@ -338,16 +343,18 @@ const Dashboard = () => {
           <p className={mutedClass}>Here's your business overview</p>
         </div>
 
-        {hasMarketing && (
+        {tabs.length > 1 && (
           <nav className={`flex gap-6 border-b ${isDark ? 'border-[#27272a]' : 'border-gray-200'}`} aria-label="Dashboard">
-            {[[false, 'Overview'], [true, 'Marketing']].map(([on, label]) => (
-              <button key={label} type="button" aria-current={marketing === on ? 'page' : undefined} onClick={() => setSearchParams(on ? { tab: 'marketing' } : {})} data-testid={`dashboard-tab-${label.toLowerCase()}`}
-                className={`-mb-px pb-2.5 text-sm font-medium border-b-2 ${marketing === on ? 'border-[#6366f1] text-[#6366f1]' : `border-transparent ${mutedClass}`}`}>{label}</button>
+            {tabs.map(([key, label]) => (
+              <button key={key} type="button" aria-current={activeTab === key ? 'page' : undefined} onClick={() => setSearchParams(key === 'overview' ? {} : { tab: key })} data-testid={`dashboard-tab-${key}`}
+                className={`-mb-px pb-2.5 text-sm font-medium border-b-2 ${activeTab === key ? 'border-[#6366f1] text-[#6366f1]' : `border-transparent ${mutedClass}`}`}>{label}</button>
             ))}
           </nav>
         )}
 
-        {marketing ? (
+        {activeTab === 'finance' ? (
+          <WeeklyChallengeTracker isDark={isDark} isSuperAdmin={user?.role === 'super_admin'} />
+        ) : activeTab === 'marketing' ? (
           <div className="space-y-4">
             <nav className="flex gap-1" aria-label="Marketing">
               <button type="button" aria-current="page" className={`text-sm px-3 py-1.5 rounded-md font-medium ${isDark ? 'bg-[#27272a]' : 'bg-gray-100'} ${textClass}`}>Social Media</button>
