@@ -559,8 +559,8 @@ const Dashboard = () => {
           </CardContent>
         </Card>
 
-        {/* 24 Weeks Challenge — Finance / Sales / Marketing weekly tracker, kept last */}
-        <WeeklyChallengeTracker isDark={isDark} isAdmin={isAdmin} />
+        {/* Weekly Finance tracker, kept last */}
+        <WeeklyChallengeTracker isDark={isDark} isSuperAdmin={user?.role === 'super_admin'} />
       </div>
 
       {/* HR card popup — people behind the clicked number */}

@@ -3,17 +3,10 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { ChevronLeft, ChevronRight, Pencil, Save, X } from 'lucide-react';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import { ChevronLeft, ChevronRight, Eye, EyeOff, Lock, LockOpen, Pencil, RotateCcw, Save, X } from 'lucide-react';
 
 const API = process.env.REACT_APP_BACKEND_URL;
-
-const PLATFORMS = [
-  { id: 'instagram', label: 'Insta' },
-  { id: 'facebook', label: 'FB' },
-  { id: 'x', label: 'X' },
-  { id: 'linkedin', label: 'LinkedIn' },
-  { id: 'youtube', label: 'YouTube' },
-];
 
 const WEEKDAYS = [
   { value: 0, label: 'Monday' },
@@ -25,7 +18,12 @@ const WEEKDAYS = [
   { value: 6, label: 'Sunday' },
 ];
 
-const todayIso = () => new Date().toISOString().slice(0, 10);
+const MASK = '₹ ****';
+
+// Local calendar date — toISOString() would give the UTC day, which is
+// yesterday for local midnight in India.
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const todayIso = () => isoDate(new Date());
 const fmtMoney = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`;
 const fmtShortDate = (iso) => {
   try {
@@ -33,7 +31,7 @@ const fmtShortDate = (iso) => {
   } catch { return iso; }
 };
 
-export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
+export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
   const token = localStorage.getItem('session_token');
   const headers = { Authorization: `Bearer ${token}` };
 
@@ -49,6 +47,25 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
   const [editingTargets, setEditingTargets] = useState(false);
   const [targetDraft, setTargetDraft] = useState(null);
   const [savingTargets, setSavingTargets] = useState(false);
+
+  // Amounts start hidden on every visit; the eye button reveals them.
+  const [showAmounts, setShowAmounts] = useState(false);
+  const money = (n) => (showAmounts ? fmtMoney(n) : MASK);
+
+  // Manual In/Out editing — open only while we hold an unlock token, which the
+  // server issues against the Super Admin's own login password.
+  const [unlockToken, setUnlockToken] = useState(null);
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [password, setPassword] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
+  const [dayDraft, setDayDraft] = useState(null); // { date, income, expense } | null
+  const [savingDay, setSavingDay] = useState(false);
+
+  const lock = useCallback(() => {
+    setUnlockToken(null);
+    setDayDraft(null);
+    setEditingTargets(false);
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -80,10 +97,62 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
     localStorage.setItem('dashboard_week_start_day', String(weekStartDay));
   }, [weekStartDay]);
 
+  // A half-typed row shouldn't follow the user to another week.
+  useEffect(() => { setDayDraft(null); }, [refDate, weekStartDay]);
+
+  const closeUnlock = () => { setUnlockOpen(false); setPassword(''); };
+
+  const submitUnlock = async (e) => {
+    e.preventDefault();
+    setUnlocking(true);
+    try {
+      const res = await axios.post(`${API}/api/dashboard/finance/unlock`, { password }, { headers });
+      setUnlockToken(res.data.unlock_token);
+      closeUnlock();
+      toast.success(`Unlocked for ${Math.round(res.data.expires_in / 60)} minutes`);
+    } catch (err) {
+      setPassword('');
+      toast.error(err.response?.data?.detail || 'Could not unlock');
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  const lockNow = () => {
+    lock();
+    axios.post(`${API}/api/dashboard/finance/lock`, {}, { headers }).catch(() => { /* expires by itself */ });
+  };
+
+  const startEditDay = (day) => setDayDraft({
+    date: day.date,
+    income: day.finance.income_manual ?? '',
+    expense: day.finance.expense_manual ?? '',
+  });
+
+  const saveDay = async (date, income, expense) => {
+    // Blank = no manual value, so that side goes back to the Cashbook figure.
+    const toValue = (v) => (v === '' || v === null ? null : Number(v));
+    setSavingDay(true);
+    try {
+      await axios.put(`${API}/api/dashboard/finance/${date}`, {
+        unlock_token: unlockToken, income: toValue(income), expense: toValue(expense),
+      }, { headers });
+      setDayDraft(null);
+      toast.success('Saved');
+      await load();
+    } catch (err) {
+      const detail = err.response?.data?.detail;
+      toast.error(typeof detail === 'string' ? detail : 'Enter a valid amount');
+      if (err.response?.status === 403) lock();
+    } finally {
+      setSavingDay(false);
+    }
+  };
+
   const shiftWeek = (deltaDays) => {
     const d = new Date(`${refDate}T00:00:00`);
     d.setDate(d.getDate() + deltaDays);
-    setRefDate(d.toISOString().slice(0, 10));
+    setRefDate(isoDate(d));
   };
 
   const startEditTargets = () => {
@@ -112,14 +181,8 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
   const incomeText = isDark ? 'text-emerald-400' : 'text-emerald-600';
   const expenseText = isDark ? 'text-red-400' : 'text-red-600';
 
-  // One accent per table section — carried through its group header, sub-header,
-  // metric pills, and the summary/target rows so a color always maps to the
-  // same section at a glance.
   const SECTION = {
-    finance: { solid: 'bg-emerald-500', tint: isDark ? 'bg-emerald-500/10' : 'bg-emerald-50', border: 'border-b-emerald-500', pill: isDark ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-700' },
-    sales: { solid: 'bg-orange-500', tint: isDark ? 'bg-orange-500/10' : 'bg-orange-50', border: 'border-b-orange-500', pill: isDark ? 'bg-orange-500/20 text-orange-400' : 'bg-orange-100 text-orange-700' },
-    vinoth: { solid: 'bg-sky-500', tint: isDark ? 'bg-sky-500/10' : 'bg-sky-50', border: 'border-b-sky-500', pill: isDark ? 'bg-sky-500/20 text-sky-400' : 'bg-sky-100 text-sky-700' },
-    drawlead: { solid: 'bg-violet-500', tint: isDark ? 'bg-violet-500/10' : 'bg-violet-50', border: 'border-b-violet-500', pill: isDark ? 'bg-violet-500/20 text-violet-400' : 'bg-violet-100 text-violet-700' },
+    finance: { solid: 'bg-emerald-500', tint: isDark ? 'bg-emerald-500/10' : 'bg-emerald-50', border: 'border-b-emerald-500' },
   };
 
   const thCls = `text-center p-2 text-[10px] font-semibold uppercase tracking-wide ${textSecondary} border ${borderColor} whitespace-nowrap`;
@@ -127,22 +190,30 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
   const thSubCls = (section) => `text-center p-2 text-[10px] font-semibold uppercase tracking-wide ${textSecondary} border ${borderColor} border-b-2 ${SECTION[section].border} ${SECTION[section].tint} whitespace-nowrap`;
   const tdCls = `text-center p-2 text-sm ${textPrimary} border ${borderColor} whitespace-nowrap`;
 
-  // Count columns (Sales, Marketing) render as a colored pill when there's
-  // activity that day, and a muted "0" otherwise — so the eye lands on days
-  // with something to see instead of a grid full of zeroes.
-  const pill = (value, section) => {
-    const v = value ?? 0;
-    if (!v) return <span className={`text-sm ${textSecondary}`}>0</span>;
-    return (
-      <span className={`inline-flex min-w-[26px] justify-center px-2 py-0.5 rounded-full text-xs font-bold ${SECTION[section].pill}`}>
-        {v}
-      </span>
-    );
-  };
-  const strongPill = (value, section) => (
-    <span className={`inline-flex min-w-[30px] justify-center px-2.5 py-0.5 rounded-full text-xs font-bold text-white ${SECTION[section].solid}`}>
-      {value ?? 0}
+  const manualTag = (
+    <span
+      className={`ml-1.5 rounded px-1 py-0.5 text-[9px] font-semibold uppercase align-middle ${isDark ? 'bg-amber-500/20 text-amber-400' : 'bg-amber-100 text-amber-700'}`}
+      title="Typed in by hand, in place of the Cashbook figure"
+    >
+      Manual
     </span>
+  );
+  const dayInput = (side, autoValue, label) => (
+    <Input
+      type="number"
+      min="0"
+      step="0.01"
+      value={dayDraft[side]}
+      placeholder={`Cashbook: ${money(autoValue)}`}
+      onChange={(e) => setDayDraft((p) => ({ ...p, [side]: e.target.value }))}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !savingDay) saveDay(dayDraft.date, dayDraft.income, dayDraft.expense);
+        if (e.key === 'Escape') setDayDraft(null);
+      }}
+      aria-label={label}
+      className="h-8 text-xs text-center min-w-[130px]"
+      data-testid={`weekly-tracker-${side}-input`}
+    />
   );
 
   if (loading && !data) {
@@ -166,6 +237,7 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
   const days = data.days || [];
   const summary = data.week_summary || {};
   const t = targets || {};
+  const canEdit = isSuperAdmin && !!unlockToken;
 
   return (
     <div className={`${bgCard} border rounded-2xl p-4 space-y-4`} data-testid="weekly-challenge-tracker">
@@ -188,6 +260,29 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
           </Button>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs gap-1.5"
+            onClick={() => setShowAmounts((v) => !v)}
+            aria-pressed={showAmounts}
+            data-testid="weekly-tracker-mask"
+          >
+            {showAmounts ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {showAmounts ? 'Hide amounts' : 'Show amounts'}
+          </Button>
+          {isSuperAdmin && (
+            <Button
+              variant="outline"
+              size="sm"
+              className={`h-8 text-xs gap-1.5 ${canEdit ? 'border-amber-500 text-amber-600' : ''}`}
+              onClick={() => (canEdit ? lockNow() : setUnlockOpen(true))}
+              data-testid="weekly-tracker-lock"
+            >
+              {canEdit ? <LockOpen className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5" />}
+              {canEdit ? 'Lock' : 'Unlock to edit'}
+            </Button>
+          )}
           <Input
             type="date"
             value={refDate}
@@ -225,23 +320,12 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
               <th className={thCls} rowSpan={2}>Day</th>
               <th className={thCls} rowSpan={2}>Date</th>
               <th className={thGroupCls('finance')} colSpan={3}>Finance</th>
-              <th className={thGroupCls('sales')} colSpan={5}>Sales</th>
-              <th className={thGroupCls('vinoth')} colSpan={6}>Marketing – Vinoth</th>
-              <th className={thGroupCls('drawlead')} colSpan={6}>Marketing – Drawlead</th>
+              {canEdit && <th className={thCls} rowSpan={2}>Edit</th>}
             </tr>
             <tr>
               <th className={thSubCls('finance')}>Income</th>
               <th className={thSubCls('finance')}>Expense</th>
               <th className={thSubCls('finance')}>Cash in Bank</th>
-              <th className={thSubCls('sales')}>Inbound Lead</th>
-              <th className={thSubCls('sales')}>Outbound Prospect</th>
-              <th className={thSubCls('sales')}>One to One</th>
-              <th className={thSubCls('sales')}>Appointment</th>
-              <th className={thSubCls('sales')}>Sales</th>
-              {PLATFORMS.map((p) => <th key={`v-${p.id}`} className={thSubCls('vinoth')}>{p.label}</th>)}
-              <th className={thSubCls('vinoth')}>Total Posted</th>
-              {PLATFORMS.map((p) => <th key={`d-${p.id}`} className={thSubCls('drawlead')}>{p.label}</th>)}
-              <th className={thSubCls('drawlead')}>Total Posted</th>
             </tr>
           </thead>
           <tbody>
@@ -250,6 +334,8 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
               const rowCls = day.is_today
                 ? `${isDark ? 'bg-indigo-500/10' : 'bg-indigo-50'}`
                 : `${zebra} ${isDark ? 'hover:bg-white/5' : 'hover:bg-gray-100/70'} transition-colors`;
+              const editing = canEdit && dayDraft?.date === day.date;
+              const hasManual = day.finance.income_manual != null || day.finance.expense_manual != null;
               const dayCellCls = `${tdCls} font-semibold ${day.is_today ? 'border-l-4 border-l-indigo-500' : ''}`;
               return (
                 <tr key={day.date} className={rowCls} data-testid={`weekly-tracker-row-${day.date}`}>
@@ -258,18 +344,44 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
                     {day.is_today && <span className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-indigo-500 align-middle" />}
                   </td>
                   <td className={tdCls}>{fmtShortDate(day.date)}</td>
-                  <td className={`${tdCls} font-semibold ${incomeText}`}>{fmtMoney(day.finance.income)}</td>
-                  <td className={`${tdCls} font-semibold ${expenseText}`}>{fmtMoney(day.finance.expense)}</td>
-                  <td className={`${tdCls} font-semibold`}>{fmtMoney(day.finance.cash_in_bank)}</td>
-                  <td className={tdCls}>{pill(day.sales.inbound_lead, 'sales')}</td>
-                  <td className={tdCls}>{pill(day.sales.outbound_prospect, 'sales')}</td>
-                  <td className={tdCls}>{pill(day.sales.one_to_one, 'sales')}</td>
-                  <td className={tdCls}>{pill(day.sales.appointment, 'sales')}</td>
-                  <td className={tdCls}>{pill(day.sales.sales, 'sales')}</td>
-                  {PLATFORMS.map((p) => <td key={`v-${p.id}`} className={tdCls}>{pill(day.marketing_vinoth?.[p.id], 'vinoth')}</td>)}
-                  <td className={tdCls} data-testid={`weekly-tracker-vinoth-posted-${day.date}`}>{strongPill(day.marketing_vinoth_posted_total, 'vinoth')}</td>
-                  {PLATFORMS.map((p) => <td key={`d-${p.id}`} className={tdCls}>{pill(day.marketing_drawlead?.[p.id], 'drawlead')}</td>)}
-                  <td className={tdCls} data-testid={`weekly-tracker-drawlead-posted-${day.date}`}>{strongPill(day.marketing_drawlead_posted_total, 'drawlead')}</td>
+                  <td className={`${tdCls} font-semibold ${incomeText}`}>
+                    {editing ? dayInput('income', day.finance.income_auto, `Income for ${day.day_name}`) : (
+                      <>{money(day.finance.income)}{day.finance.income_manual != null && manualTag}</>
+                    )}
+                  </td>
+                  <td className={`${tdCls} font-semibold ${expenseText}`}>
+                    {editing ? dayInput('expense', day.finance.expense_auto, `Expense for ${day.day_name}`) : (
+                      <>{money(day.finance.expense)}{day.finance.expense_manual != null && manualTag}</>
+                    )}
+                  </td>
+                  <td className={`${tdCls} font-semibold`}>{money(day.finance.cash_in_bank)}</td>
+                  {canEdit && (
+                    <td className={tdCls}>
+                      <div className="flex items-center justify-center gap-2">
+                        {editing ? (
+                          <>
+                            <button type="button" disabled={savingDay} onClick={() => saveDay(day.date, dayDraft.income, dayDraft.expense)} className="p-1 text-emerald-500 hover:opacity-70" title="Save" aria-label="Save" data-testid="weekly-tracker-save-day">
+                              <Save className="h-4 w-4" />
+                            </button>
+                            <button type="button" onClick={() => setDayDraft(null)} className="p-1 hover:opacity-70" title="Cancel" aria-label="Cancel">
+                              <X className="h-4 w-4" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button type="button" onClick={() => startEditDay(day)} className="p-1 hover:opacity-70" title="Edit this day" aria-label={`Edit ${day.day_name}`} data-testid={`weekly-tracker-edit-${day.date}`}>
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            {hasManual && (
+                              <button type="button" disabled={savingDay} onClick={() => saveDay(day.date, null, null)} className="p-1 hover:opacity-70" title="Go back to the Cashbook figures" aria-label={`Reset ${day.day_name} to Cashbook`} data-testid={`weekly-tracker-reset-${day.date}`}>
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -279,18 +391,10 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
               <td className={tdCls} colSpan={2}>
                 <span className={isDark ? 'text-amber-400' : 'text-amber-700'}>WEEK SUMMARY</span>
               </td>
-              <td className={`${tdCls} ${incomeText}`}>{fmtMoney(summary.finance?.income)}</td>
-              <td className={`${tdCls} ${expenseText}`}>{fmtMoney(summary.finance?.expense)}</td>
+              <td className={`${tdCls} ${incomeText}`}>{money(summary.finance?.income)}</td>
+              <td className={`${tdCls} ${expenseText}`}>{money(summary.finance?.expense)}</td>
               <td className={tdCls}>—</td>
-              <td className={tdCls}>{strongPill(summary.sales?.inbound_lead, 'sales')}</td>
-              <td className={tdCls}>{strongPill(summary.sales?.outbound_prospect, 'sales')}</td>
-              <td className={tdCls}>{strongPill(summary.sales?.one_to_one, 'sales')}</td>
-              <td className={tdCls}>{strongPill(summary.sales?.appointment, 'sales')}</td>
-              <td className={tdCls}>{strongPill(summary.sales?.sales, 'sales')}</td>
-              {PLATFORMS.map((p) => <td key={`v-sum-${p.id}`} className={tdCls}>{summary.marketing_vinoth?.[p.id] ?? 0}</td>)}
-              <td className={tdCls}>{strongPill(summary.marketing_vinoth_posted_total, 'vinoth')}</td>
-              {PLATFORMS.map((p) => <td key={`d-sum-${p.id}`} className={tdCls}>{summary.marketing_drawlead?.[p.id] ?? 0}</td>)}
-              <td className={tdCls}>{strongPill(summary.marketing_drawlead_posted_total, 'drawlead')}</td>
+              {canEdit && <td className={tdCls} />}
             </tr>
 
             {/* Target row (editable) */}
@@ -298,7 +402,7 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
               <td className={tdCls} colSpan={2}>
                 <div className="flex items-center justify-center gap-1">
                   TARGET
-                  {isAdmin && !editingTargets && (
+                  {canEdit && !editingTargets && (
                     <button type="button" onClick={startEditTargets} className="p-0.5 hover:opacity-70" title="Edit targets" data-testid="weekly-tracker-edit-targets">
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -320,44 +424,47 @@ export default function WeeklyChallengeTracker({ isDark, isAdmin }) {
                   <td className={`${tdCls} ${SECTION.finance.tint}`}><Input type="number" value={targetDraft.income ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, income: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}><Input type="number" value={targetDraft.expense ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, expense: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}>—</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}><Input type="number" value={targetDraft.inbound_lead ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, inbound_lead: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}><Input type="number" value={targetDraft.outbound_prospect ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, outbound_prospect: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}><Input type="number" value={targetDraft.one_to_one ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, one_to_one: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}><Input type="number" value={targetDraft.appointment ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, appointment: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}><Input type="number" value={targetDraft.sales ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, sales: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
-                  {PLATFORMS.map((p) => (
-                    <td key={`v-t-${p.id}`} className={`${tdCls} ${SECTION.vinoth.tint}`}>
-                      <Input type="number" value={targetDraft.marketing_vinoth?.[p.id] ?? 0} onChange={(e) => setTargetDraft((prev) => ({ ...prev, marketing_vinoth: { ...prev.marketing_vinoth, [p.id]: Number(e.target.value) } }))} className="h-7 text-xs text-center" />
-                    </td>
-                  ))}
-                  <td className={`${tdCls} ${SECTION.vinoth.tint}`}>—</td>
-                  {PLATFORMS.map((p) => (
-                    <td key={`d-t-${p.id}`} className={`${tdCls} ${SECTION.drawlead.tint}`}>
-                      <Input type="number" value={targetDraft.marketing_drawlead?.[p.id] ?? 0} onChange={(e) => setTargetDraft((prev) => ({ ...prev, marketing_drawlead: { ...prev.marketing_drawlead, [p.id]: Number(e.target.value) } }))} className="h-7 text-xs text-center" />
-                    </td>
-                  ))}
-                  <td className={`${tdCls} ${SECTION.drawlead.tint}`}>—</td>
                 </>
               ) : (
                 <>
-                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{fmtMoney(t.income)}</td>
-                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{fmtMoney(t.expense)}</td>
+                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{money(t.income)}</td>
+                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{money(t.expense)}</td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}>—</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}>{t.inbound_lead ?? 0}</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}>{t.outbound_prospect ?? 0}</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}>{t.one_to_one ?? 0}</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}>{t.appointment ?? 0}</td>
-                  <td className={`${tdCls} ${SECTION.sales.tint}`}>{t.sales ?? 0}</td>
-                  {PLATFORMS.map((p) => <td key={`v-t-${p.id}`} className={`${tdCls} ${SECTION.vinoth.tint}`}>{t.marketing_vinoth?.[p.id] ?? 0}</td>)}
-                  <td className={`${tdCls} ${SECTION.vinoth.tint}`}>—</td>
-                  {PLATFORMS.map((p) => <td key={`d-t-${p.id}`} className={`${tdCls} ${SECTION.drawlead.tint}`}>{t.marketing_drawlead?.[p.id] ?? 0}</td>)}
-                  <td className={`${tdCls} ${SECTION.drawlead.tint}`}>—</td>
                 </>
               )}
+              {canEdit && <td className={tdCls} />}
             </tr>
           </tbody>
         </table>
       </div>
+
+      <Dialog open={unlockOpen} onOpenChange={(o) => !o && closeUnlock()}>
+        <DialogContent className={`max-w-sm ${isDark ? 'bg-[#18181b] border-[#27272a]' : 'bg-white'}`}>
+          <DialogHeader>
+            <DialogTitle className={textPrimary}>Unlock manual edit</DialogTitle>
+            <DialogDescription className={textSecondary}>Enter your Drawlead OS login password.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={submitUnlock} className="space-y-4">
+            <Input
+              type="password"
+              autoFocus
+              autoComplete="current-password"
+              aria-label="Password"
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className={`${bgSecondary} border ${borderColor} ${textPrimary}`}
+              data-testid="weekly-tracker-password"
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" size="sm" onClick={closeUnlock}>Cancel</Button>
+              <Button type="submit" size="sm" disabled={!password || unlocking} data-testid="weekly-tracker-unlock-submit">
+                {unlocking ? 'Checking…' : 'Unlock'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
