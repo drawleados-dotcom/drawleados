@@ -7,6 +7,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import WeeklyChallengeTracker from '../components/dashboard/WeeklyChallengeTracker';
 import LapsOverviewCard from '../components/dashboard/LapsOverviewCard';
 import MarketingPosted from '../components/dashboard/MarketingPosted';
+import RevenueTargets from '../components/dashboard/RevenueTargets';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -171,6 +172,7 @@ const Dashboard = () => {
     ...(isAdmin ? [['finance', 'Finance']] : []),
   ];
   const activeTab = tabs.some(([key]) => key === searchParams.get('tab')) ? searchParams.get('tab') : 'overview';
+  const financeView = searchParams.get('view') === 'target' ? 'target' : 'weekly';
   useEffect(() => {
     if (searchParams.get('linkedin_connected') === 'true') {
       toast.success('LinkedIn connected');
@@ -353,7 +355,17 @@ const Dashboard = () => {
         )}
 
         {activeTab === 'finance' ? (
-          <WeeklyChallengeTracker isDark={isDark} isSuperAdmin={user?.role === 'super_admin'} />
+          <div className="space-y-4">
+            <nav className="flex gap-1" aria-label="Finance">
+              {[['weekly', 'Weekly'], ['target', 'Target']].map(([key, label]) => (
+                <button key={key} type="button" aria-current={financeView === key ? 'page' : undefined} onClick={() => setSearchParams(key === 'weekly' ? { tab: 'finance' } : { tab: 'finance', view: key })} data-testid={`dashboard-finance-${key}`}
+                  className={`text-sm px-3 py-1.5 rounded-md font-medium ${financeView === key ? `${isDark ? 'bg-[#27272a]' : 'bg-gray-100'} ${textClass}` : mutedClass}`}>{label}</button>
+              ))}
+            </nav>
+            {financeView === 'target'
+              ? <RevenueTargets isDark={isDark} isSuperAdmin={user?.role === 'super_admin'} />
+              : <WeeklyChallengeTracker isDark={isDark} isSuperAdmin={user?.role === 'super_admin'} />}
+          </div>
         ) : activeTab === 'marketing' ? (
           <div className="space-y-4">
             <nav className="flex gap-1" aria-label="Marketing">

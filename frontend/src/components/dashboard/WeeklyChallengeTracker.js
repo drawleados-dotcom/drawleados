@@ -3,7 +3,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import FinanceUnlockDialog from './FinanceUnlockDialog';
 import { ChevronLeft, ChevronRight, Eye, EyeOff, Lock, LockOpen, Pencil, RotateCcw, Save, X } from 'lucide-react';
 
 const API = process.env.REACT_APP_BACKEND_URL;
@@ -18,6 +18,9 @@ const WEEKDAYS = [
   { value: 6, label: 'Sunday' },
 ];
 
+// New key: the old one holds Tuesday for everyone who opened the page before
+// weeks moved to Friday.
+const WEEK_START_KEY = 'dashboard_finance_week_start_day';
 const MASK = '₹ ****';
 
 // Local calendar date — toISOString() would give the UTC day, which is
@@ -37,8 +40,8 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
 
   const [refDate, setRefDate] = useState(todayIso());
   const [weekStartDay, setWeekStartDay] = useState(() => {
-    const saved = localStorage.getItem('dashboard_week_start_day');
-    return saved !== null ? Number(saved) : 1; // Tuesday default
+    const saved = localStorage.getItem(WEEK_START_KEY);
+    return saved !== null ? Number(saved) : 4; // Friday, like the revenue target weeks
   });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -56,8 +59,6 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
   // server issues against the Super Admin's own login password.
   const [unlockToken, setUnlockToken] = useState(null);
   const [unlockOpen, setUnlockOpen] = useState(false);
-  const [password, setPassword] = useState('');
-  const [unlocking, setUnlocking] = useState(false);
   const [dayDraft, setDayDraft] = useState(null); // { date, income, expense } | null
   const [savingDay, setSavingDay] = useState(false);
 
@@ -94,29 +95,11 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
   useEffect(() => { loadTargets(); }, [loadTargets]);
 
   useEffect(() => {
-    localStorage.setItem('dashboard_week_start_day', String(weekStartDay));
+    localStorage.setItem(WEEK_START_KEY, String(weekStartDay));
   }, [weekStartDay]);
 
   // A half-typed row shouldn't follow the user to another week.
   useEffect(() => { setDayDraft(null); }, [refDate, weekStartDay]);
-
-  const closeUnlock = () => { setUnlockOpen(false); setPassword(''); };
-
-  const submitUnlock = async (e) => {
-    e.preventDefault();
-    setUnlocking(true);
-    try {
-      const res = await axios.post(`${API}/api/dashboard/finance/unlock`, { password }, { headers });
-      setUnlockToken(res.data.unlock_token);
-      closeUnlock();
-      toast.success(`Unlocked for ${Math.round(res.data.expires_in / 60)} minutes`);
-    } catch (err) {
-      setPassword('');
-      toast.error(err.response?.data?.detail || 'Could not unlock');
-    } finally {
-      setUnlocking(false);
-    }
-  };
 
   const lockNow = () => {
     lock();
@@ -423,13 +406,13 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
               </td>
               {editingTargets ? (
                 <>
-                  <td className={`${tdCls} ${SECTION.finance.tint}`}><Input type="number" value={targetDraft.income ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, income: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
+                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{data.revenue_target != null ? <span title="Set on the Target tab">{money(data.revenue_target)}</span> : <Input type="number" value={targetDraft.income ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, income: Number(e.target.value) }))} className="h-7 text-xs text-center" />}</td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}><Input type="number" value={targetDraft.expense ?? 0} onChange={(e) => setTargetDraft((p) => ({ ...p, expense: Number(e.target.value) }))} className="h-7 text-xs text-center" /></td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}>—</td>
                 </>
               ) : (
                 <>
-                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{money(t.income)}</td>
+                  <td className={`${tdCls} ${SECTION.finance.tint}`}>{money(data.revenue_target ?? t.income)}</td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}>{money(t.expense)}</td>
                   <td className={`${tdCls} ${SECTION.finance.tint}`}>—</td>
                 </>
@@ -440,33 +423,7 @@ export default function WeeklyChallengeTracker({ isDark, isSuperAdmin }) {
         </table>
       </div>
 
-      <Dialog open={unlockOpen} onOpenChange={(o) => !o && closeUnlock()}>
-        <DialogContent className={`max-w-sm ${isDark ? 'bg-[#18181b] border-[#27272a]' : 'bg-white'}`}>
-          <DialogHeader>
-            <DialogTitle className={textPrimary}>Unlock manual edit</DialogTitle>
-            <DialogDescription className={textSecondary}>Enter your Drawlead OS login password.</DialogDescription>
-          </DialogHeader>
-          <form onSubmit={submitUnlock} className="space-y-4">
-            <Input
-              type="password"
-              autoFocus
-              autoComplete="current-password"
-              aria-label="Password"
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className={`${bgSecondary} border ${borderColor} ${textPrimary}`}
-              data-testid="weekly-tracker-password"
-            />
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={closeUnlock}>Cancel</Button>
-              <Button type="submit" size="sm" disabled={!password || unlocking} data-testid="weekly-tracker-unlock-submit">
-                {unlocking ? 'Checking…' : 'Unlock'}
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <FinanceUnlockDialog isDark={isDark} open={unlockOpen} onClose={() => setUnlockOpen(false)} onUnlocked={setUnlockToken} />
     </div>
   );
 }

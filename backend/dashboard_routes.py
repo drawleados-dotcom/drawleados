@@ -10,7 +10,7 @@ own Week Wise numbering.
 """
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
-from typing import Optional, Dict
+from typing import Annotated, Optional, Dict
 from datetime import datetime, timedelta, date, timezone
 import hashlib
 import secrets
@@ -59,8 +59,36 @@ def _require_super_admin(user):
         raise HTTPException(status_code=403, detail="Super Admin only")
 
 
+class RevenueTargetUpdate(BaseModel):
+    """A month's revenue target and one for each of its weeks, keyed by the
+    week's Friday. The token is needed only to change a month already locked."""
+    unlock_token: Optional[str] = None
+    income: float = Field(ge=0, le=1e12)
+    weeks: Dict[str, Annotated[float, Field(ge=0, le=1e12)]]
+
+
+def _month_fridays(year: int, month: int):
+    """Target weeks run Friday to Thursday and belong to the month of their
+    Friday (same rule as the Marketing tab), so a month has 4 or 5."""
+    day = date(year, month, 1)
+    day += timedelta(days=(4 - day.weekday()) % 7)
+    fridays = []
+    while day.month == month:
+        fridays.append(day)
+        day += timedelta(days=7)
+    return fridays
+
+
 def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+async def _require_unlock(db, user, token: Optional[str]):
+    unlock = await db.dashboard_finance_unlocks.find_one(
+        {"user_id": user.user_id, "token_hash": _hash_token(token or "")}, {"_id": 0}
+    )
+    if not unlock or datetime.fromisoformat(unlock["expires_at"]) < datetime.now(timezone.utc):
+        raise HTTPException(status_code=403, detail="Locked. Enter your password again to edit")
 
 
 def _week_bounds(ref: date, week_start_day: int):
@@ -299,7 +327,14 @@ async def get_weekly_dashboard(request: Request, date_str: Optional[str] = None,
         "marketing_drawlead_posted_total": sum(day["marketing_drawlead_posted_total"] for day in days),
     }
 
+    # Revenue target locked for this week on Finance > Target. Those weeks start
+    # on Friday; any other 7-day view uses the one it shares most days with.
+    middle = start + timedelta(days=3)
+    friday = middle - timedelta(days=(middle.weekday() - 4) % 7)
+    target_doc = await db.dashboard_revenue_targets.find_one({"month": friday.strftime("%Y-%m")}, {"_id": 0, "weeks": 1})
+
     return {
+        "revenue_target": ((target_doc or {}).get("weeks") or {}).get(friday.isoformat()),
         "week_start_day": week_start_day,
         "start_date": start_iso,
         "end_date": end_iso,
@@ -347,11 +382,7 @@ async def set_finance_day(day: str, payload: FinanceDayUpdate, request: Request)
     user = await get_current_user(request)
     _require_super_admin(user)
 
-    unlock = await db.dashboard_finance_unlocks.find_one(
-        {"user_id": user.user_id, "token_hash": _hash_token(payload.unlock_token)}, {"_id": 0}
-    )
-    if not unlock or datetime.fromisoformat(unlock["expires_at"]) < datetime.now(timezone.utc):
-        raise HTTPException(status_code=403, detail="Locked. Enter your password again to edit")
+    await _require_unlock(db, user, payload.unlock_token)
 
     try:
         day_iso = datetime.strptime(day, "%Y-%m-%d").date().isoformat()
@@ -369,6 +400,58 @@ async def set_finance_day(day: str, payload: FinanceDayUpdate, request: Request)
             upsert=True,
         )
     return {"date": day_iso, "income": payload.income, "expense": payload.expense}
+
+
+@dashboard_router.get("/revenue-targets")
+async def get_revenue_targets(request: Request, year: int):
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    if (getattr(user, "role", "") or "").lower() not in {"super_admin", "admin"}:
+        raise HTTPException(status_code=403, detail="Admin only")
+    if not 2020 <= year <= 2100:
+        raise HTTPException(status_code=400, detail="Year must be between 2020 and 2100")
+
+    saved = {d["month"]: d async for d in db.dashboard_revenue_targets.find(
+        {"month": {"$gte": f"{year}-01", "$lte": f"{year}-12"}}, {"_id": 0})}
+    months = []
+    for m in range(1, 13):
+        key = f"{year}-{m:02d}"
+        doc = saved.get(key) or {}
+        months.append({
+            "month": key,
+            "locked": bool(doc),
+            "income": doc.get("income"),
+            "weeks": [{
+                "start": f.isoformat(),
+                "end": (f + timedelta(days=6)).isoformat(),
+                "target": (doc.get("weeks") or {}).get(f.isoformat()),
+            } for f in _month_fridays(year, m)],
+        })
+    return {"year": year, "months": months}
+
+
+@dashboard_router.put("/revenue-targets/{month}")
+async def lock_revenue_targets(month: str, payload: RevenueTargetUpdate, request: Request):
+    """Save and lock a month. Once locked, changing it needs the password."""
+    from server import get_current_user, db
+    user = await get_current_user(request)
+    _require_super_admin(user)
+    try:
+        first = datetime.strptime(month, "%Y-%m").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Month must be YYYY-MM")
+    month = first.strftime("%Y-%m")
+    if set(payload.weeks) != {f.isoformat() for f in _month_fridays(first.year, first.month)}:
+        raise HTTPException(status_code=400, detail="Enter a target for every week of the month")
+    if await db.dashboard_revenue_targets.find_one({"month": month}, {"_id": 1}):
+        await _require_unlock(db, user, payload.unlock_token)
+    await db.dashboard_revenue_targets.update_one(
+        {"month": month},
+        {"$set": {"income": payload.income, "weeks": payload.weeks, "updated_by": user.user_id,
+                  "updated_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True,
+    )
+    return {"success": True}
 
 
 @dashboard_router.get("/targets")
